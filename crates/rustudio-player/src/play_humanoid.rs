@@ -391,6 +391,13 @@ impl Game {
         else {
             return out;
         };
+        // The character can leave the DOM (a replicated delete: a round's
+        // reset, a death) before the Player's next Character arrives and
+        // replaces it here: nothing of it is stepped meanwhile
+        // (descendants_of on the removed model panicked the gameplay thread).
+        if [model, root, humanoid].iter().any(|r| self.doc.dom.get_by_ref(*r).is_none()) {
+            return out;
+        }
         out.humanoid = humanoid;
         {
             let _scope = rustudio_core::bench::scope("hum_body_refresh");
@@ -1099,6 +1106,41 @@ mod anchored_root_tests {
             game.run_luau(Side::Server, "local a = _G.anch; assert(a.root.Position.Y < a.y1 - 4, 'stayed at ' .. a.root.Position.Y)"),
             None
         );
+    }
+
+    /// A character can leave the DOM (a replicated delete)
+    /// before the Player's next Character replaces it: Play keeps stepping.
+    /// The controller used to walk the removed model and panicked the
+    /// gameplay thread (`descendants_of`).
+    #[test]
+    fn a_character_removed_from_the_dom_is_not_stepped() {
+        let mut game = Game::new(None);
+        game.start_play(RunMode::Play, &mut (), false, None);
+        let ctx = egui::Context::default();
+        let tick = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        tick(&mut game, 30);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local plr = game:GetService("Players"):GetPlayers()[1]
+                if not plr.Character then plr:LoadCharacter() end
+            "#),
+            None
+        );
+        tick(&mut game, 60);
+        let model = game.play.as_ref().and_then(|s| s.character.as_ref()).map(|c| c.model).expect("a character");
+        // (a replicated delete: no Lua, no respawn)
+        if game.doc.dom.get_by_ref(model).is_some() {
+            game.doc.dom.destroy(model);
+        } else {
+            let other = game.play.as_mut().and_then(|s| s.other_doc.as_mut()).expect("the other side's DataModel");
+            other.dom.destroy(model);
+        }
+        tick(&mut game, 5);
+        assert!(game.is_playing());
     }
 
     /// A character welded by a Motor6D to a moving Anchored part stays locked
