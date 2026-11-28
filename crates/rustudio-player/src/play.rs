@@ -4053,6 +4053,7 @@ impl Game {
                         // plugin_host/widgets_ui.rs lays them out)
                         let old = std::mem::replace(&mut w.input.gui_layout, gui_layout);
                         host.keep_play_layout(&old, &mut w.input.gui_layout);
+                        w.input.gui_layout_gen = w.input.gui_layout_gen.wrapping_add(1).max(1);
                     }
                     w.input.menu_open = menu_open;
                     w.input.virtual_pad = virtual_pad;

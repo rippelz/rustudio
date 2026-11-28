@@ -24,7 +24,8 @@ use crate::runtime::*;
 
 #[path = "gui_input_path2d.rs"]
 mod path2d;
-
+#[path = "gui_style_match.rs"]
+mod style_match;
 
 /// (method, base class), each one a function in gui_input.luau keyed
 /// "Base.Method" (Path2D's are Rust, in gui_input_path2d.rs).
@@ -1019,6 +1020,11 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                 4 => "input_styles_index",
                 5 => "input_styles_match",
                 6 => "input_styles_apply",
+                7 => "input_styles_recheck",
+                8 => "input_styles_write",
+                9 => "input_styles_restore",
+                10 => "input_styles_pseudo",
+                11 => "input_styles_links",
                 _ => return Err(rt_err("unknown GUI step phase")),
             };
             let _scope = rustudio_core::bench::scope(name);
@@ -1116,15 +1122,120 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             Ok((nodes, classes, names, tag_sets))
         })?,
     )?;
+    // Native StyleSheet selector matcher: walks the root once in Rust and
+    // returns only matched Instances for rules that apply properties or
+    // create pseudo-children.
+    g.set(
+        "style_match_root",
+        lua.create_function(|lua, (root, rules, focused): (Value, Table, Vec<Value>)| {
+            style_match::match_root(lua, root, rules, focused)
+        })?,
+    )?;
+    // The StyleLinks that apply this restyle, as `{ link, sheet, root, covered }`:
+    // a link with a StyleSheet, a Parent and in the DataModel. `covered` when
+    // another link to the same sheet styles the same root (earlier in the
+    // list) or an ancestor of it, so its pass matches this subtree too.
+    // Native because CoreGui carries hundreds of links and the pairwise
+    // IsDescendantOf check cost ~1 ms per restyle in Luau.
+    g.set(
+        "style_links",
+        lua.create_function(|lua, list: Vec<Value>| {
+            let entries: Vec<(Ref, Ref, Ref, bool)> = {
+                let w = world(lua)?;
+                let d = w.d();
+                let dm = d.dom.root_ref();
+                let k_sheet = rbx_dom_weak::ustr("StyleSheet");
+                let live: Vec<(Ref, Ref, Ref)> = list
+                    .iter()
+                    .filter_map(opt_inst)
+                    .filter_map(|link| {
+                        let inst = d.dom.get_by_ref(link)?;
+                        let sheet = match inst.properties.get(&k_sheet) {
+                            Some(Variant::Ref(s)) if d.dom.get_by_ref(*s).is_some() => *s,
+                            _ => return None,
+                        };
+                        let root = inst.parent();
+                        (root.is_some() && d.is_ancestor(dm, link)).then_some((link, sheet, root))
+                    })
+                    .collect();
+                let mut roots: rustc_hash::FxHashMap<Ref, rustc_hash::FxHashSet<Ref>> = Default::default();
+                for &(_, sheet, root) in &live {
+                    roots.entry(sheet).or_default().insert(root);
+                }
+                let mut seen: rustc_hash::FxHashSet<(Ref, Ref)> = Default::default();
+                live.into_iter()
+                    .map(|(link, sheet, root)| {
+                        let same_root = !seen.insert((sheet, root));
+                        let set = &roots[&sheet];
+                        let mut covered = same_root;
+                        let mut cur = d.dom.get_by_ref(root).map(|i| i.parent());
+                        while let Some(p) = cur.filter(|p| p.is_some() && !covered) {
+                            covered = set.contains(&p);
+                            cur = d.dom.get_by_ref(p).map(|i| i.parent());
+                        }
+                        (link, sheet, root, covered)
+                    })
+                    .collect()
+            };
+            let out = lua.create_table_with_capacity(entries.len(), 0)?;
+            for (i, (link, sheet, root, covered)) in entries.into_iter().enumerate() {
+                let e = lua.create_table_with_capacity(0, 4)?;
+                e.raw_set("link", inst_value(lua, link)?)?;
+                e.raw_set("sheet", inst_value(lua, sheet)?)?;
+                e.raw_set("root", inst_value(lua, root)?)?;
+                e.raw_set("covered", covered)?;
+                out.raw_set(i + 1, e)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    // Property-write tracking for the StyleSheet apply loop: returns
+    // `(all, dirty_table)` of instances written since the last restyle, so
+    // untouched styled nodes skip `inst[k]` reads.
+    g.set(
+        "style_dirty_props",
+        lua.create_function(|lua, ()| {
+            let mut dirty_refs: rustc_hash::FxHashSet<Ref> = Default::default();
+            let ok = {
+                let mut w = world(lua)?;
+                w.dm().visit_marks_for(rustudio_core::doc::Reader::StyleProps, |mark| match *mark {
+                    rustudio_core::doc::Mark::Prop(r, _) | rustudio_core::doc::Mark::Tree(r) => {
+                        dirty_refs.insert(r);
+                    }
+                })
+            };
+            let tbl = lua.create_table_with_capacity(0, dirty_refs.len())?;
+            if ok {
+                for r in dirty_refs {
+                    tbl.raw_set(inst_value(lua, r)?, true)?;
+                }
+            }
+            Ok((!ok, tbl))
+        })?,
+    )?;
+    g.set(
+        "style_props_discard",
+        lua.create_function(|lua, ()| {
+            let mut w = world(lua)?;
+            w.dm().discard_marks_for(rustudio_core::doc::Reader::StyleProps);
+            Ok(())
+        })?,
+    )?;
     // Style application depends on the linked roots and their sheets, not
-    // on edits elsewhere in the DataModel. Include relatives in the old
-    // tree to notice an entire styled subtree moving out.
+    // on edits elsewhere in the DataModel. Track linked UI trees separately
+    // from watched StyleSheets so UI-only edits (e.g. Esc menu toggle) keep
+    // cached sheet rules intact, and skip non-UI script/CorePackages subtrees.
+    // A sheet's rules depend only on its own subtree (rules, queries, tokens)
+    // and the sheets it derives from, which are watched roots themselves, so
+    // edits above a sheet (a CoreGui ScreenGui toggling) never invalidate them.
     #[derive(Default)]
     struct StyleWatch {
         document: u64,
-        roots: rustc_hash::FxHashSet<Ref>,
-        members: rustc_hash::FxHashSet<Ref>,
-        ancestors: rustc_hash::FxHashSet<Ref>,
+        tree_roots: rustc_hash::FxHashSet<Ref>,
+        tree_members: rustc_hash::FxHashSet<Ref>,
+        tree_ancestors: rustc_hash::FxHashSet<Ref>,
+        sheet_roots: rustc_hash::FxHashSet<Ref>,
+        sheet_members: rustc_hash::FxHashSet<Ref>,
     }
     let watch = std::rc::Rc::new(std::cell::RefCell::new(StyleWatch::default()));
     let reader = watch.clone();
@@ -1132,64 +1243,122 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "style_watch_changed",
         lua.create_function(move |lua, ()| {
+            let _scope = rustudio_core::bench::scope("input_style_watch_changed");
             let mut w = world(lua)?;
             let d = w.dm();
             let watch = reader.borrow();
             if watch.document != d.id {
-                return Ok(true);
+                return Ok((true, true));
             }
             let rustudio_core::doc::Marks::Some(marks) = d.take_style_marks() else {
                 rustudio_core::bench::add("input_style_journal_miss", 0.0, 1);
-                return Ok(true);
+                return Ok((true, true));
             };
-            Ok(marks.iter().any(|&mark| match mark {
-                rustudio_core::doc::Mark::Tree(r) => {
-                    if watch.members.contains(&r) || watch.ancestors.contains(&r) {
-                        return true;
-                    }
-                    // A new member can enter an old watched root. Walk its
-                    // parent chain once instead of once per StyleLink/sheet.
-                    let mut current = r;
-                    while let Some(inst) = d.dom.get_by_ref(current) {
-                        let parent = inst.parent();
-                        if watch.roots.contains(&parent) {
-                            return true;
-                        }
-                        if parent.is_none() {
+            let mut any_changed = false;
+            let mut sheets_changed = false;
+            // Ancestors already walked from an earlier mark: a React commit
+            // marks hundreds of siblings under the same parents.
+            let mut walked: rustc_hash::FxHashSet<Ref> = rustc_hash::FxHashSet::default();
+            for &mark in &marks {
+                match mark {
+                    rustudio_core::doc::Mark::Tree(r) => {
+                        if watch.sheet_members.contains(&r) {
+                            any_changed = true;
+                            sheets_changed = true;
                             break;
                         }
-                        current = parent;
+                        if !any_changed && (watch.tree_members.contains(&r) || watch.tree_ancestors.contains(&r)) {
+                            any_changed = true;
+                        }
+                        // A new member can enter an old watched root.
+                        let mut current = r;
+                        while let Some(inst) = d.dom.get_by_ref(current) {
+                            let parent = inst.parent();
+                            if parent.is_none() || !walked.insert(parent) {
+                                break;
+                            }
+                            if watch.sheet_roots.contains(&parent) {
+                                any_changed = true;
+                                sheets_changed = true;
+                                break;
+                            }
+                            if watch.tree_roots.contains(&parent) {
+                                any_changed = true;
+                            }
+                            current = parent;
+                        }
+                        if sheets_changed {
+                            break;
+                        }
                     }
-                    false
+                    rustudio_core::doc::Mark::Prop(r, _) => {
+                        if watch.sheet_members.contains(&r) {
+                            any_changed = true;
+                            sheets_changed = true;
+                            break;
+                        }
+                        if watch.tree_members.contains(&r) || watch.tree_ancestors.contains(&r) {
+                            any_changed = true;
+                        }
+                    }
                 }
-                rustudio_core::doc::Mark::Prop(r, _) => {
-                    watch.members.contains(&r) || watch.ancestors.contains(&r)
-                }
-            }))
+            }
+            Ok((any_changed, sheets_changed))
         })?,
     )?;
     g.set(
         "style_watch_reset",
-        lua.create_function(move |lua, roots: Vec<Value>| {
-            let roots = read_roots(roots);
+        lua.create_function(move |lua, (tree_roots, sheet_roots): (Vec<Value>, Option<Vec<Value>>)| {
+            let tree_roots = read_roots(tree_roots);
+            let sheet_roots = read_roots(sheet_roots.unwrap_or_default());
             let mut w = world(lua)?;
             let d = w.dm();
             let mut watch = watch.borrow_mut();
             let _scope = rustudio_core::bench::scope("input_style_watch_reset");
-            watch.members.clear();
-            watch.ancestors.clear();
-            for &root in &roots {
-                if d.dom.get_by_ref(root).is_none() { continue; }
-                watch.members.extend(d.dom.descendants_of(root).map(|inst| inst.referent()));
+            watch.tree_members.clear();
+            watch.tree_ancestors.clear();
+            watch.sheet_members.clear();
+            let mut stack: Vec<Ref> = Vec::new();
+            for &root in &tree_roots {
+                if d.dom.get_by_ref(root).is_none() {
+                    continue;
+                }
+                stack.push(root);
+                while let Some(r) = stack.pop() {
+                    let Some(inst) = d.dom.get_by_ref(r) else { continue };
+                    if style_match::skip_non_ui_class(inst.class.as_str()) {
+                        continue;
+                    }
+                    if !watch.tree_members.insert(r) {
+                        continue;
+                    }
+                    stack.extend_from_slice(inst.children());
+                }
                 let mut ancestor = root;
                 while let Some(parent) = d.dom.get_by_ref(ancestor).map(|inst| inst.parent()).filter(Ref::is_some) {
-                    if !watch.ancestors.insert(parent) { break; }
+                    if !watch.tree_ancestors.insert(parent) {
+                        break;
+                    }
                     ancestor = parent;
+                }
+            }
+            for &root in &sheet_roots {
+                if d.dom.get_by_ref(root).is_none() {
+                    continue;
+                }
+                stack.push(root);
+                while let Some(r) = stack.pop() {
+                    let Some(inst) = d.dom.get_by_ref(r) else { continue };
+                    if !watch.sheet_members.insert(r) {
+                        continue;
+                    }
+                    stack.extend_from_slice(inst.children());
                 }
             }
             watch.document = d.id;
             d.take_style_marks();
-            watch.roots = roots;
+            watch.tree_roots = tree_roots;
+            watch.sheet_roots = sheet_roots;
             Ok(())
         })?,
     )?;

@@ -261,6 +261,8 @@ pub struct World {
     /// Since the last touch turned the keyboard flip off on this device,
     /// MouseEnabled / KeyboardEnabled change silently.
     pub kbm_quiet: bool,
+    /// Last `input.gui_layout_gen` checked by `ext::fire_layout_changes`.
+    pub layout_gen_seen: u64,
     /// GUI instances with live connections or waiters.
     pub gui_listening: rustc_hash::FxHashSet<Ref>,
     pub layout_listening: rustc_hash::FxHashSet<Ref>,
@@ -785,6 +787,7 @@ impl World {
             orientation_due: false,
             kbm_seen: None,
             kbm_quiet: false,
+            layout_gen_seen: 0,
             gui_listening: Default::default(),
             layout_listening: Default::default(),
             listen_new: Default::default(),
@@ -3964,7 +3967,9 @@ fn newindex_routed(
         "Name" => {
             let s = match &value {
                 Value::String(s) => s.to_str()?.to_string(),
+                // Studio converts a number, as for any string property.
                 Value::Number(n) => n.to_string(),
+                Value::Integer(n) => n.to_string(),
                 _ => return Err(bad_assign("Name", "string", &value)),
             };
             let pname = Value::String(lua.create_string("Name")?);
@@ -7577,7 +7582,9 @@ impl Runtime {
                 w.input.sound_len.remove(x);
                 w.input.sound_playing.remove(x);
                 w.input.sound_paused.remove(x);
-                w.input.gui_layout.remove(x);
+                if w.input.gui_layout.remove(x).is_some() && w.input.gui_layout_gen != 0 {
+                    w.input.gui_layout_gen = w.input.gui_layout_gen.wrapping_add(1).max(1);
+                }
             }
             freed.extend_from_slice(&subtree);
         }

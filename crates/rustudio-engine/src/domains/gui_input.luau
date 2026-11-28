@@ -78,6 +78,7 @@ end
 local tracked = { StyleLink = {}, InputContext = {}, ProximityPrompt = {}, HapticEffect = {}, Adorn = {} }
 local tracking = false
 local styles_dirty = true
+local sheets_dirty = true
 local style_recheck_frames = 0
 __rs_styles_dirty = function()
     styles_dirty = true
@@ -1551,7 +1552,6 @@ local rule_trans = {}
 local sheet_derives = {}
 local query_conds = {}
 local pseudo_kids = {} -- parent_inst → { [ClassName] = child_inst }
-local pseudo_prefixes = {} -- alt → prefix step array (never mutate alt!)
 local function props_of(r)
     local t = rule_props[r]
     if not t then t = {} rule_props[r] = t end
@@ -1622,6 +1622,7 @@ methods["StyleBase.InsertStyleRule"] = function(base, rule, priority)
     if priority ~= nil then rule.Priority = tonumber(priority) or 0 end
     rule.Parent = base
     styles_dirty = true
+    sheets_dirty = true
     fire(base, "StyleRulesChanged")
 end
 methods["StyleBase.SetStyleRules"] = function(base, rules)
@@ -1634,6 +1635,7 @@ methods["StyleBase.SetStyleRules"] = function(base, rules)
     for _, r in existing do r.Parent = nil end
     for _, r in rules do r.Parent = base end
     styles_dirty = true
+    sheets_dirty = true
     fire(base, "StyleRulesChanged")
 end
 methods["StyleSheet.GetDerives"] = function(s) return copy(sheet_derives[s] or {}) end
@@ -1646,6 +1648,7 @@ methods["StyleSheet.SetDerives"] = function(s, list)
     end
     sheet_derives[s] = copy(list)
     styles_dirty = true
+    sheets_dirty = true
 end
 local function conds_of(q)
     local t = query_conds[q]
@@ -1657,6 +1660,7 @@ methods["StyleQuery.GetConditions"] = function(q) return copy(conds_of(q)) end
 methods["StyleQuery.SetCondition"] = function(q, name, v)
     conds_of(q)[tostring(name)] = v
     styles_dirty = true
+    sheets_dirty = true
 end
 methods["StyleQuery.SetConditions"] = function(q, t)
     if type(t) ~= "table" then error("Unable to cast value to Dictionary", 0) end
@@ -1664,6 +1668,7 @@ methods["StyleQuery.SetConditions"] = function(q, t)
     for k, v in t do o[tostring(k)] = v end
     query_conds[q] = o
     styles_dirty = true
+    sheets_dirty = true
 end
 -- Active when it is in a styled tree and its size conditions hold for the
 -- screen (MinSize / MaxSize / AspectRatioRange).
@@ -1729,93 +1734,7 @@ local function parse_selector(s)
     selector_cache[s] = alts
     return alts
 end
--- Per-restyle caches of native reads (ClassName, Name, tags, Parent) for the
--- styleable nodes, so matching a sheet against a big CoreGui tree does table
--- lookups instead of tens of thousands of IsA / HasTag / Parent calls.
--- `sx` is nil outside step_styles.
 local NO_TOKEN = {}
-local sx = nil -- { cls = {}, name = {}, tags = {}, par = {}, inroot = {} }
-local isa_cache = {} -- ClassName → { class → bool } (IsA depends only on the class)
-local function isa_fast(o, cls)
-    local cn = sx and sx.cls[o]
-    if not cn then return o:IsA(cls) end
-    local m = isa_cache[cn]
-    if not m then m = {} isa_cache[cn] = m end
-    local v = m[cls]
-    if v == nil then v = o:IsA(cls) m[cls] = v end
-    return v
-end
-local function parent_fast(o)
-    if not sx then return o.Parent end
-    local p = sx.par[o]
-    if p == nil then p = o.Parent or false sx.par[o] = p end
-    return p or nil
-end
-local function compound_matches(c, o)
-    if c.class and not isa_fast(o, c.class) then return false end
-    local ts = sx and sx.tags[o]
-    if c.name then
-        local nm = if ts then sx.name[o] else o.Name
-        if nm ~= c.name then return false end
-    end
-    if ts then
-        for _, t in c.tags do
-            if not ts[t] then return false end
-        end
-    else
-        for _, t in c.tags do
-            if not o:HasTag(t) then return false end
-        end
-    end
-    if #c.states > 0 then
-        if not isa_fast(o, "GuiObject") then return false end
-        local st = get["GuiObject.GuiState"](o).Name:lower()
-        for _, s in c.states do
-            if s == "focus" then
-                if focused ~= o and selected ~= o and gs_state.selected_core ~= o then return false end
-            elseif s ~= st then
-                return false
-            end
-        end
-    end
-    return true
-end
--- Does `steps` (right-most last) match o, with every step inside `root`?
--- `scope`: the instances a nested rule's parent matched (nil: the root).
-local function steps_match(steps, o, root, scopes)
-    local root_parent = parent_fast(root)
-    local inroot = sx and sx.inroot
-    local function within(p)
-        if p == root or (inroot and inroot[p]) then return true end
-        return p:IsDescendantOf(root)
-    end
-    local function from(i, node)
-        local c = steps[i]
-        if not compound_matches(c, node) then return false end
-        if i == 1 then
-            if scopes then
-                if c.rel == "self" then return scopes[node] == true end
-                local p = parent_fast(node)
-                if c.rel == "child" then return p ~= nil and scopes[p] == true end
-                while p and p ~= root_parent do
-                    if scopes[p] then return true end
-                    p = parent_fast(p)
-                end
-                return false
-            end
-            if c.rel == "child" then return parent_fast(node) == root end
-            return within(node)
-        end
-        local p = parent_fast(node)
-        if c.rel == "child" then return p ~= nil and from(i - 1, p) end
-        while p and within(p) do
-            if from(i - 1, p) then return true end
-            p = parent_fast(p)
-        end
-        return false
-    end
-    return from(#steps, o)
-end
 local styled = {} -- inst → { prop → original value }
 local style_targets = {} -- inst → { prop → value } last applied
 local style_overridden = setmetatable({}, { __mode = "k" }) -- inst → { prop → last script override }
@@ -1864,35 +1783,66 @@ local function hidden_plugin_gui(inst)
     end
     return false
 end
+local sheet_cache = {} -- persistent StyleSheet → { rules, sheets, anchored, order, rule_idx, tok }; cleared only on sheet mutations
+local function get_prop(o, k) return o[k] end
+local function set_prop(o, k, v) o[k] = v end
+local function eq_val(a, b) return a == b end
+local function get_parent(o) return o.Parent end
+local function destroy_inst(o) o:Destroy() end
+local function play_style_tween(inst, info, k, val)
+    svc("TweenService"):Create(inst, info, { [k] = val }):Play()
+end
+local function is_default_prop(inst, k, cur)
+    local cn = inst.ClassName
+    local cd = step_styles_defaults[cn]
+    if cd == nil then
+        local ok_n, dummy = pcall(Instance.new, cn)
+        cd = ok_n and { _inst = dummy } or false
+        step_styles_defaults[cn] = cd
+    end
+    if not cd then return false end
+    local dv = cd[k]
+    if dv == nil then
+        local ok_d, v = pcall(get_prop, cd._inst, k)
+        dv = ok_d and { v } or false
+        cd[k] = dv
+    end
+    if not dv then return false end
+    local ok_eq, eq = pcall(eq_val, cur, dv[1])
+    return ok_eq and eq
+end
 local function style_watch_roots(links)
-    local roots = {}
+    local tree_roots, sheet_roots = {}, {}
     for link in links do
-        table.insert(roots, link)
+        table.insert(tree_roots, link)
         if link.Parent and not hidden_plugin_gui(link) then
-            table.insert(roots, link.Parent)
+            table.insert(tree_roots, link.Parent)
         end
     end
-    for sheet in watched_sheets do table.insert(roots, sheet) end
-    return roots
+    for sheet in watched_sheets do table.insert(sheet_roots, sheet) end
+    return tree_roots, sheet_roots
 end
 local function step_styles(style_rev, w, h, hover_sig)
     local links = tracked.StyleLink
     if next(links) == nil and next(styled) == nil then
         if next(watched_sheets) then
             table.clear(watched_sheets)
-            G.style_watch_reset({})
+            table.clear(sheet_cache)
+            G.style_watch_reset({}, {})
         end
         styles_dirty = false
+        sheets_dirty = false
         return
     end
     if style_recheck_frames > 0 then
+        G.profile_step(7, function()
         style_recheck_frames -= 1
         for inst, props in style_targets do
-            if not pcall(function() return inst.Parent end) then continue end
+            if not pcall(get_parent, inst) then continue end
             for k, last_val in props do
-                local ok_c, cur = pcall(function() return inst[k] end)
+                local ok_c, cur = pcall(get_prop, inst, k)
                 if ok_c then
-                    local ok_eq, same = pcall(function() return cur == last_val end)
+                    local ok_eq, same = pcall(eq_val, cur, last_val)
                     if not (ok_eq and same) then
                         styles_dirty = true
                         break
@@ -1903,11 +1853,11 @@ local function step_styles(style_rev, w, h, hover_sig)
         end
         if not styles_dirty then
             for inst, props in style_overridden do
-                if not pcall(function() return inst.Parent end) then continue end
+                if not pcall(get_parent, inst) then continue end
                 for k, ov_val in props do
-                    local ok_c, cur = pcall(function() return inst[k] end)
+                    local ok_c, cur = pcall(get_prop, inst, k)
                     if ok_c then
-                        local ok_eq, same = pcall(function() return cur == ov_val end)
+                        local ok_eq, same = pcall(eq_val, cur, ov_val)
                         if not (ok_eq and same) then
                             styles_dirty = true
                             break
@@ -1917,6 +1867,7 @@ local function step_styles(style_rev, w, h, hover_sig)
                 if styles_dirty then break end
             end
         end
+        end)
     end
     local need = styles_dirty
         or w ~= last_style_w
@@ -1924,15 +1875,25 @@ local function step_styles(style_rev, w, h, hover_sig)
         or (styles_need_hover and hover_sig ~= last_hover_sig)
     if not need then
         if style_rev == last_style_rev then return end
-        if not G.style_watch_changed() then
+        local changed, sc = G.style_watch_changed()
+        if sc then sheets_dirty = true end
+        if not changed then
             last_style_rev = style_rev
             return
         end
+    elseif style_rev ~= last_style_rev then
+        local _, sc = G.style_watch_changed()
+        if sc then sheets_dirty = true end
+    end
+    if sheets_dirty then
+        table.clear(sheet_cache)
+        sheets_dirty = false
     end
     styles_dirty = false
     last_style_rev, last_style_w, last_style_h, last_hover_sig = style_rev, w, h, hover_sig
     styles_need_hover = false
-    local want = {} -- inst → { prop → { value, transition } }
+    local want = {} -- inst → { prop → value }
+    local want_tr = {} -- inst → { prop → TweenInfo } (sparse)
     table.clear(watched_sheets)
     local pseudo_wanted = {} -- parent → { [cls] = true }
     local pseudo_mutated = false
@@ -1940,7 +1901,7 @@ local function step_styles(style_rev, w, h, hover_sig)
         local map = pseudo_kids[parent]
         local pk = map and map[cls]
         if pk then
-            local ok_p, pp = pcall(function() return pk.Parent end)
+            local ok_p, pp = pcall(get_parent, pk)
             if ok_p and pp == parent then
                 pseudo_wanted[parent] = pseudo_wanted[parent] or {}
                 pseudo_wanted[parent][cls] = true
@@ -1965,18 +1926,17 @@ local function step_styles(style_rev, w, h, hover_sig)
         return inst
     end
     local screen = Vector2.new(w, h - 58)
-    sx = { cls = {}, name = {}, tags = {}, par = {}, inroot = nil }
-    -- Rules per sheet, read once per restyle (CoreScripts link one sheet
-    -- from ~20 places).
-    local sheet_memo = {}
+    -- Rules per sheet, cached across restyles until a sheet/rule/derive/query changes.
     local function sheet_rules(sheet)
-        local mm = sheet_memo[sheet]
+        local mm = sheet_cache[sheet]
         if mm then return mm end
         local rules, sheets = {}, {}
         G.profile_step(3, collect_rules, sheet, rules, sheets, {})
         local anchored = false
+        local rule_idx = {}
         for i, e in rules do
             local r = e.rule
+            rule_idx[r] = i
             e.seq = i
             e.sel = r.Selector or ""
             e.query = r:FindFirstAncestorWhichIsA("StyleQuery")
@@ -1987,176 +1947,111 @@ local function step_styles(style_rev, w, h, hover_sig)
                 end
             end
         end
-        mm = { rules = rules, sheets = sheets, anchored = anchored }
-        sheet_memo[sheet] = mm
+        for _, e in rules do
+            if e.parent then e.parent_idx = rule_idx[e.parent] end
+        end
+        local order = table.clone(rules)
+        table.sort(order, function(a, b)
+            if a.priority ~= b.priority then return a.priority < b.priority end
+            return a.seq < b.seq
+        end)
+        -- The matcher's view of each rule, shared by every link to this sheet;
+        -- `active` / `emit` are refreshed once per restyle (queries, props).
+        local specs = table.create(#rules)
+        for i, e in rules do
+            specs[i] = { sel = e.sel, parent = e.parent_idx, active = true, emit = false }
+        end
+        mm = { rules = rules, sheets = sheets, anchored = anchored, order = order, specs = specs, tok = {} }
+        sheet_cache[sheet] = mm
         return mm
     end
     -- A link is redundant when another link to the same sheet styles the
     -- same parent or an ancestor: that pass matches this subtree too and
     -- sets the same values (unless a top-level selector is anchored to the
     -- root with ">" or "&").
-    local active_links = {}
+    local active_links
+    G.profile_step(11, function()
+    local list = {}
     for link in links do
-        local sheet, root = link.StyleSheet, link.Parent
-        if sheet and root and not hidden_plugin_gui(link) and link:IsDescendantOf(game) then
-            table.insert(active_links, { link = link, sheet = sheet, root = root })
-        end
+        if not hidden_plugin_gui(link) then table.insert(list, link) end
     end
-    for i, a in active_links do
-        if sheet_rules(a.sheet).anchored then continue end
-        for j, b in active_links do
-            if i ~= j and b.sheet == a.sheet then
-                if (b.root == a.root and j < i) or (b.root ~= a.root and a.root:IsDescendantOf(b.root)) then
-                    a.skip = true
-                    break
-                end
-            end
-        end
+    active_links = G.style_links(list)
+    for _, a in active_links do
+        a.skip = a.covered and not sheet_rules(a.sheet).anchored
     end
+    end)
+    local focused_list = {}
+    if focused then table.insert(focused_list, focused) end
+    if selected then table.insert(focused_list, selected) end
+    if gs_state.selected_core then table.insert(focused_list, gs_state.selected_core) end
+    local refreshed = {} -- mm → true once its specs match this restyle
     for _, al in active_links do
         local sheet, root = al.sheet, al.root
         local mm = sheet_rules(sheet)
         for _, item in mm.sheets do watched_sheets[item] = true end
         if not al.skip then
-            local rules, sheets = mm.rules, mm.sheets
-            local nodes, n_cls, n_name, n_tags = G.style_index(root)
-            local by_tag, by_name, by_cls = {}, {}, {}
-            local inroot = {}
-            sx.inroot = inroot
-            G.profile_step(4, function()
-            local s_cls, s_name, s_tags = sx.cls, sx.name, sx.tags
-            for i, n in nodes do
-                inroot[n] = true
-                local cn, nm = n_cls[i], n_name[i]
-                s_cls[n] = cn
-                s_name[n] = nm
-                s_tags[n] = n_tags[i]
-                local ln = by_name[nm]
-                if ln then table.insert(ln, n) else by_name[nm] = { n } end
-                local lc = by_cls[cn]
-                if lc then table.insert(lc, n) else by_cls[cn] = { n } end
-                for tg in s_tags[n] do
-                    local lt = by_tag[tg]
-                    if lt then table.insert(lt, n) else by_tag[tg] = { n } end
+            local rules, sheets, order, tok = mm.rules, mm.sheets, mm.order, mm.tok
+            local specs = mm.specs
+            if not refreshed[mm] then
+                refreshed[mm] = true
+                for i, e in rules do
+                    local s = specs[i]
+                    local q = e.query
+                    s.active = not q or query_active(q, screen)
+                    local props = rule_props[e.rule]
+                    s.emit = props ~= nil and next(props) ~= nil
                 end
             end
-            end)
-            -- Candidates for a compound: by #Name, else the rarest .tag,
-            -- else every node whose class IsA the compound's class.
-            local cls_cands = {}
-            local function cands_for(st)
-                if st.name then return by_name[st.name] end
-                if st.tags[1] then
-                    local best
-                    for _, tg in st.tags do
-                        local lt = by_tag[tg]
-                        if not lt then return nil end
-                        if not best or #lt < #best then best = lt end
+            local matched_by_idx, pseudo_by_idx, need_hover = G.style_match_root(root, specs, focused_list)
+            if need_hover then styles_need_hover = true end
+            -- Materialise pseudo-children for ::ClassName rules.
+            if next(pseudo_by_idx) then
+                G.profile_step(10, function()
+                for i, hosts in pseudo_by_idx do
+                    local list = matched_by_idx[i]
+                    if not list then list = {} matched_by_idx[i] = list end
+                    for _, pair in hosts do
+                        local pk = get_or_make_pseudo(pair[1], pair[2])
+                        if pk then table.insert(list, pk) end
                     end
-                    return best
                 end
-                if st.class then
-                    local got = cls_cands[st.class]
-                    if not got then
-                        got = {}
-                        for _, lc in by_cls do
-                            if isa_fast(lc[1], st.class) then
-                                for _, n in lc do table.insert(got, n) end
-                            end
-                        end
-                        cls_cands[st.class] = got
-                    end
-                    return got
-                end
-                return nodes
+                end)
             end
-            -- Matches per rule (nested rules match inside their parent's).
-            local matched = {}
-            local order = table.clone(rules)
-            G.profile_step(5, function()
-            for _, e in order do
-                local r = e.rule
-                local active = true
-                local q = e.query
-                if q and not query_active(q, screen) then active = false end
-                local m = {}
-                local selector = active and e.sel
-                if selector and selector ~= "" then
-                    local scopes = e.parent and matched[e.parent] or nil
-                    if e.parent == nil or (scopes and next(scopes) ~= nil) then
-                        for _, alt in parse_selector(selector) do
-                            for _, st in alt do
-                                if #st.states > 0 then styles_need_hover = true end
-                            end
-                            local last = alt[#alt]
-                            if last.rel == "pseudo" and last.class then
-                                if #alt == 1 then
-                                    if scopes then
-                                        for n in scopes do
-                                            if isa_fast(n, "GuiBase2d") then
-                                                local pk = get_or_make_pseudo(n, last.class)
-                                                if pk then m[pk] = true end
-                                            end
-                                        end
-                                    end
-                                else
-                                    local prefix = pseudo_prefixes[alt]
-                                    if not prefix then
-                                        prefix = {}
-                                        for pi = 1, #alt - 1 do prefix[pi] = alt[pi] end
-                                        pseudo_prefixes[alt] = prefix
-                                    end
-                                    local cands = cands_for(prefix[#prefix])
-                                    if cands then
-                                        for _, n in cands do
-                                            if isa_fast(n, "GuiBase2d") and steps_match(prefix, n, root, scopes) then
-                                                local pk = get_or_make_pseudo(n, last.class)
-                                                if pk then m[pk] = true end
-                                            end
-                                        end
-                                    end
-                                end
-                            else
-                                local cands = cands_for(last)
-                                if cands then
-                                    for _, n in cands do
-                                        if not m[n] and steps_match(alt, n, root, scopes) then m[n] = true end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-                matched[r] = m
-            end
-            end)
-            table.sort(order, function(a, b)
-                if a.priority ~= b.priority then return a.priority < b.priority end
-                return a.seq < b.seq
-            end)
-            local tok = mm.tok
-            if not tok then tok = {} mm.tok = tok end
             G.profile_step(6, function()
             for _, e in order do
-                local r = e.rule
-                local props = rule_props[r]
-                if props and next(props) then
-                    local tr = rule_trans[r] or {}
-                    for n in matched[r] do
-                        local t = want[n] or {}
-                        want[n] = t
-                        for k, v in props do
-                            local val = v
-                            if type(v) == "string" and string.sub(v, 1, 1) == "$" then
-                                val = tok[v]
-                                if val == nil then
-                                    val = resolve_token(v, sheets)
-                                    if val == nil then val = NO_TOKEN end
-                                    tok[v] = val
+                local nodes = matched_by_idx[e.seq]
+                if nodes then
+                    local r = e.rule
+                    local props = rule_props[r]
+                    if props and next(props) then
+                        local tr = rule_trans[r]
+                        local def_tr = tr and tr["*"]
+                        for _, n in nodes do
+                            local t = want[n]
+                            if not t then t = {} want[n] = t end
+                            for k, v in props do
+                                local val = v
+                                if type(v) == "string" and string.sub(v, 1, 1) == "$" then
+                                    val = tok[v]
+                                    if val == nil then
+                                        val = resolve_token(v, sheets)
+                                        if val == nil then val = NO_TOKEN end
+                                        tok[v] = val
+                                    end
+                                    if val == NO_TOKEN then val = nil end
                                 end
-                                if val == NO_TOKEN then val = nil end
+                                if val ~= nil then
+                                    t[k] = val
+                                    local tw = (tr and tr[k]) or def_tr
+                                    if tw then
+                                        local wt = want_tr[n]
+                                        if not wt then wt = {} want_tr[n] = wt end
+                                        wt[k] = tw
+                                    elseif want_tr[n] then
+                                        want_tr[n][k] = nil
+                                    end
+                                end
                             end
-                            if val ~= nil then t[k] = { val, tr[k] or tr["*"] } end
                         end
                     end
                 end
@@ -2164,84 +2059,75 @@ local function step_styles(style_rev, w, h, hover_sig)
             end)
         end
     end
-    sx = nil
-    -- Cache per-class defaults so StyleRules never overwrite explicitly set
-    -- instance properties (measured in Studio 0.747: direct property writes
-    -- always take precedence over StyleRule properties).
-    local class_defaults = step_styles_defaults
-    local function is_default_prop(inst, k, cur)
-        local cn = inst.ClassName
-        local cd = class_defaults[cn]
-        if cd == nil then
-            local ok_n, dummy = pcall(Instance.new, cn)
-            cd = ok_n and { _inst = dummy } or false
-            class_defaults[cn] = cd
-        end
-        if not cd then return false end
-        local dv = cd[k]
-        if dv == nil then
-            local ok_d, v = pcall(function() return cd._inst[k] end)
-            dv = ok_d and { v } or false
-            cd[k] = dv
-        end
-        if not dv then return false end
-        local ok_eq, eq = pcall(function() return cur == dv[1] end)
-        return ok_eq and eq
-    end
+    local all_props, dirty_props = G.style_dirty_props()
+    local recheck = all_props or style_recheck_frames > 0
     -- Apply, remembering originals; restore what nothing sets any more.
+    G.profile_step(8, function()
     for inst, props in want do
-        local orig = styled[inst] or {}
-        styled[inst] = orig
-        local last = style_targets[inst] or {}
-        style_targets[inst] = last
-        for k, e in props do
-            local ok_c, cur = pcall(function() return inst[k] end)
+        local orig = styled[inst]
+        if not orig then orig = {} styled[inst] = orig end
+        local last = style_targets[inst]
+        if not last then last = {} style_targets[inst] = last end
+        local inst_dirty = recheck or dirty_props[inst] == true
+        local inst_ov = style_overridden[inst]
+        local inst_tr = want_tr[inst]
+        for k, val in props do
+            if not inst_dirty then
+                if orig[k] ~= nil and last[k] == val then
+                    continue
+                end
+                if orig[k] == nil and inst_ov and inst_ov[k] ~= nil then
+                    continue
+                end
+            end
+            local ok_c, cur = pcall(get_prop, inst, k)
             if ok_c then
                 if orig[k] == nil then
                     -- Only style properties still at their class default.
                     if is_default_prop(inst, k, cur) then
                         orig[k] = { cur }
-                        if style_overridden[inst] then style_overridden[inst][k] = nil end
+                        if inst_ov then inst_ov[k] = nil end
                     else
-                        local ov = style_overridden[inst] or {}
-                        style_overridden[inst] = ov
-                        ov[k] = cur
+                        if not inst_ov then inst_ov = {} style_overridden[inst] = inst_ov end
+                        inst_ov[k] = cur
                     end
                 elseif last[k] ~= nil then
                     -- If a script explicitly wrote a different value, yield to it;
                     -- if it reset the property back to its class default (e.g. React
                     -- clearing a hover prop), re-apply the StyleSheet value.
-                    local ok_eq, same = pcall(function() return cur == last[k] end)
+                    local ok_eq, same = pcall(eq_val, cur, last[k])
                     if not (ok_eq and same) then
                         if is_default_prop(inst, k, cur) then
                             orig[k] = { cur }
                             last[k] = nil
-                            if style_overridden[inst] then style_overridden[inst][k] = nil end
+                            if inst_ov then inst_ov[k] = nil end
                         else
                             orig[k] = nil
                             last[k] = nil
-                            local ov = style_overridden[inst] or {}
-                            style_overridden[inst] = ov
-                            ov[k] = cur
+                            if not inst_ov then inst_ov = {} style_overridden[inst] = inst_ov end
+                            inst_ov[k] = cur
                         end
                     end
                 end
             end
-            if orig[k] and last[k] ~= e[1] then
-                last[k] = e[1]
-                if e[2] then
-                    pcall(function() svc("TweenService"):Create(inst, e[2], { [k] = e[1] }):Play() end)
+            if orig[k] and last[k] ~= val then
+                last[k] = val
+                local tw = inst_tr and inst_tr[k]
+                if tw then
+                    pcall(play_style_tween, inst, tw, k, val)
                 else
-                    pcall(function() inst[k] = e[1] end)
+                    pcall(set_prop, inst, k, val)
                 end
             end
         end
     end
+    end)
+    G.profile_step(9, function()
     for inst, orig in styled do
-        local props = want[inst] or {}
+        local props = want[inst]
         for k, o in orig do
-            if props[k] == nil then
-                if inst.Parent then pcall(function() inst[k] = o[1] end) end
+            if not props or props[k] == nil then
+                if inst.Parent then pcall(set_prop, inst, k, o[1]) end
                 orig[k] = nil
                 if style_targets[inst] then style_targets[inst][k] = nil end
             end
@@ -2251,12 +2137,13 @@ local function step_styles(style_rev, w, h, hover_sig)
             style_targets[inst] = nil
         end
     end
+    end)
     -- Clean up pseudo-children no longer matched by any ::ClassName rule.
     for parent, map in pseudo_kids do
         local keep = pseudo_wanted[parent]
         for cls, pk in map do
             if not (keep and keep[cls]) then
-                pcall(function() pk:Destroy() end)
+                pcall(destroy_inst, pk)
                 map[cls] = nil
                 styled[pk] = nil
                 style_targets[pk] = nil
@@ -2265,13 +2152,15 @@ local function step_styles(style_rev, w, h, hover_sig)
         end
         if next(map) == nil then pseudo_kids[parent] = nil end
     end
+    G.style_props_discard()
     local _, new_srev = G.style_state()
     if pseudo_mutated then
         last_style_rev = new_srev
     elseif new_srev ~= last_style_rev then
         styles_dirty = true
     end
-    G.style_watch_reset(style_watch_roots(links))
+    local tree_roots, sheet_roots = style_watch_roots(links)
+    G.style_watch_reset(tree_roots, sheet_roots)
 end
 
 ---------------------------------------------------------- ParticleEmitter2D

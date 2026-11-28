@@ -133,9 +133,11 @@ pub enum Reader {
     StepPhysics = 25,
     /// Solver joint marks for WorldRoot:StepPhysics.
     StepPhysicsJoints = 26,
+    /// Property writes observed by the StyleSheet applier (`gui_input.rs`).
+    StyleProps = 27,
 }
 
-const JOURNAL_READERS: usize = Reader::StepPhysicsJoints as usize + 1;
+const JOURNAL_READERS: usize = Reader::StyleProps as usize + 1;
 
 /// What a reader gets back: everything changed (rebuild), or the new marks.
 pub enum Marks {
