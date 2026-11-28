@@ -897,6 +897,16 @@ fn joint_pose_moves(
             pose_walk(d, g, edits, seeds, arrived, &mut posed, &mut writes);
             continue;
         }
+        // The sender already posed what it replicated: when the arriving
+        // side's CFrame is where its joint puts it, no part has to move.
+        // Several boundaries used to force a root walk over the whole
+        // assembly for every streamed piece (a welded map loaded
+        // quadratically), though the common case is exactly this no-op.
+        if let Some(t) = arrived {
+            if arrival_pose_matches(d, g, *joint, &edits[joint], t) {
+                continue;
+            }
+        }
         let members = g.assembly(a);
         let mut roots: Vec<_> = members.iter().copied().filter(|p| anchored(d, *p)).collect();
         if roots.is_empty() {
@@ -911,8 +921,9 @@ fn joint_pose_moves(
 }
 
 /// A single existing boundary part can carry the new parts using its
-/// client pose. Multiple boundaries or a new root need the ordinary root
-/// walk to preserve precedence when their joint offsets disagree.
+/// client pose. Several boundaries mean a piece welded into the map on
+/// more than one side; the sender posed it, so no seed (and no walk). A
+/// new root still needs the ordinary root walk.
 fn arrival_seeds(
     d: &Document,
     g: &Graph,
@@ -942,13 +953,67 @@ fn arrival_seeds(
         for &neighbor in g.rigid.get(&part).into_iter().flatten() {
             if !arrived.contains(&neighbor) {
                 if boundary.is_some_and(|previous| previous != neighbor) {
-                    return None;
+                    // Welded into the map on several sides: a streamed
+                    // piece. Every side was posed by the sender, so the
+                    // replicated CFrames are the answer; walking the whole
+                    // assembly per piece was quadratic (a 4,500-part
+                    // welded place walked 8M parts in one Play frame).
+                    // The character case (a hand's accessory) has one
+                    // boundary.
+                    return Some(Vec::new());
                 }
                 boundary = Some(neighbor);
             }
         }
     }
     boundary.map(|part| vec![part])
+}
+
+/// Whether a replicated joint's arriving side already sits where the joint
+/// puts it (the sender posed it): activating the joint would then move
+/// nothing, so the assembly walk can be skipped. Both sides old keep the
+/// ordinary root walk's precedence; both arrived need no old part.
+fn arrival_pose_matches(
+    d: &Document,
+    g: &Graph,
+    joint: Ref,
+    edit: &JointPoseEdit,
+    arrived: &HashSet<Ref>,
+) -> bool {
+    use rustudio_core::body::joint_frames;
+    let Some((p0, p1)) = g.recs.get(&joint).and_then(|rec| rec.edge) else { return false };
+    let (arrived0, arrived1) = (arrived.contains(&p0), arrived.contains(&p1));
+    if arrived0 == arrived1 {
+        return arrived0;
+    }
+    if !matches!(edit, JointPoseEdit::Activate) {
+        return false;
+    }
+    let (parent, child, forward) = if arrived0 { (p1, p0, false) } else { (p0, p1, true) };
+    let (Some(parent_frame), Some(child_frame), Some((_, _, c0, c1))) = (
+        xf(d, parent, "CFrame"),
+        xf(d, child, "CFrame"),
+        joint_frames(d, joint),
+    ) else {
+        return false;
+    };
+    let offset = cf_mul(&c0, &cf_inv(&c1));
+    let expected = if forward {
+        cf_mul(&parent_frame, &offset)
+    } else {
+        cf_mul(&parent_frame, &cf_inv(&offset))
+    };
+    pose_close(expected, child_frame)
+}
+
+/// A millimetre and a milliradian: server and client hold the same f32
+/// CFrames, so a posed joint reconstructs the child within rounding.
+fn pose_close(a: Xform, b: Xform) -> bool {
+    const EPS2: f32 = 1e-6;
+    if (a.pos - b.pos).length_squared() > EPS2 {
+        return false;
+    }
+    (0..3).all(|i| (a.rot.col(i) - b.rot.col(i)).length_squared() <= EPS2)
 }
 
 /// Breadth-first from `starts` (held where they are) along the rigid
@@ -2106,7 +2171,10 @@ mod tests {
         assert_eq!(graph.assembly(b), vec![a, b, c]);
         assert_eq!(graph.root(&d, b), a);
         let edits = HashMap::from([(ab, JointPoseEdit::Activate)]);
-        assert!(arrival_seeds(&d, &graph, &edits, &HashSet::from([b]), b).is_none());
+        // Welded to two boundaries: a streamed piece joining the map, whose
+        // sender pose is used as is (no seed, no assembly walk).
+        let seeds = arrival_seeds(&d, &graph, &edits, &HashSet::from([b]), b);
+        assert!(seeds.is_some_and(|s| s.is_empty()));
         d.dom.transfer_within(ab, a);
         graph.update(&d, &[doc::Mark::Tree(ab)]);
         assert_eq!(graph.assembly(b), vec![c, b, a]);

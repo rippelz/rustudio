@@ -385,7 +385,7 @@ fn flush_refs(client: &Runtime, map: &mut RepMap) {
         let Some(ct) = map.s2c.get(&s).copied() else { continue };
         for (c, name) in waiting {
             if map.c2s.contains_key(&c) {
-                client.apply_prop(c, &name, Variant::Ref(ct));
+                client.apply_prop_arrived(c, &name, Variant::Ref(ct));
             }
         }
     }
@@ -1100,6 +1100,32 @@ mod tests {
         drain_weld_map(&s, &c, &mut map, &mut o);
         let walked: f64 = rustudio_core::bench::take_sections().iter().filter(|e| e.0 == "count: jp_walked").map(|e| e.1).sum();
         assert!(walked <= 2.0 * 3001.0, "{walked} parts walked to pose a 3001-part map");
+        let last: String = c.lua.load("return tostring(workspace.Map.P3000.Position) .. ' ' .. workspace.Map.P3000.AssemblyRootPart.Name").eval().unwrap();
+        assert_eq!(last, "3000, 0, 0 Base");
+    }
+
+    /// A map whose pieces are each welded to the two before them: every
+    /// streamed piece joins the map on more than one side, and the
+    /// sender's pose is used as is. Walking the joined assembly per piece
+    /// was quadratic — a 4,500-part welded place walked 8M parts and froze
+    /// one Play frame.
+    #[test]
+    fn a_map_welded_on_two_sides_per_piece_streams_without_reposing() {
+        let (s, c, mut map) = pair();
+        s.lua.load("local m = Instance.new('Model') m.Name = 'Map'\n\
+            local base = Instance.new('Part') base.Name = 'Base' base.Anchored = true base.Parent = m\n\
+            local prev1, prev2 = base, base\n\
+            for i = 1, 3000 do local p = Instance.new('Part') p.Name = 'P' .. i p.Position = Vector3.new(i, 0, 0)\n\
+              for _, prev in {prev1, prev2} do\n\
+                local w = Instance.new('Weld') w.Part0 = prev w.Part1 = p w.C0 = prev.CFrame:Inverse() * p.CFrame w.Parent = p\n\
+              end\n\
+              p.Parent = m prev2 = prev1 prev1 = p end\n\
+            m.Parent = workspace").exec().unwrap();
+        let mut o = ops(&s);
+        rustudio_core::bench::take_sections();
+        drain_weld_map(&s, &c, &mut map, &mut o);
+        let walked: f64 = rustudio_core::bench::take_sections().iter().filter(|e| e.0 == "count: jp_walked").map(|e| e.1).sum();
+        assert!(walked < 10_000.0, "{walked} parts walked to pose a 3001-part two-sided map");
         let last: String = c.lua.load("return tostring(workspace.Map.P3000.Position) .. ' ' .. workspace.Map.P3000.AssemblyRootPart.Name").eval().unwrap();
         assert_eq!(last, "3000, 0, 0 Base");
     }

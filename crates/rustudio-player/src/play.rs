@@ -1134,6 +1134,11 @@ impl Game {
         {
             w.groups = groups.clone();
             w.avatar = self.account.avatar().cloned();
+            // The session's first replication phase runs before
+            // finish_client_phase can set this: a client World that thinks
+            // it is fixed-step drains the whole join/streaming backlog
+            // unbudgeted in one frame (a multi-second Play freeze).
+            w.realtime = self.fixed_dt.is_none();
         }
         physics.groups = groups;
         self.play = Some(PlaySession {
