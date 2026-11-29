@@ -1784,6 +1784,9 @@ local function hidden_plugin_gui(inst)
     return false
 end
 local sheet_cache = {} -- persistent StyleSheet → { rules, sheets, anchored, order, rule_idx, tok }; cleared only on sheet mutations
+-- StyleLink → its root's last matches and what they were matched against
+-- (root, sheet rules, focus, hover), reused while none of it changed.
+local match_cache = setmetatable({}, { __mode = "k" })
 local function get_prop(o, k) return o[k] end
 local function set_prop(o, k, v) o[k] = v end
 local function eq_val(a, b) return a == b end
@@ -1873,22 +1876,32 @@ local function step_styles(style_rev, w, h, hover_sig)
         or w ~= last_style_w
         or h ~= last_style_h
         or (styles_need_hover and hover_sig ~= last_hover_sig)
+    -- Roots whose matches may have changed since the last restyle (`true`:
+    -- all of them); the others reuse theirs (`match_cache`).
+    local dirty_roots, dirty_all = {}, false
+    local function note_dirty(dr)
+        if dr == true then dirty_all = true elseif dr then dirty_roots = dr end
+    end
     if not need then
         if style_rev == last_style_rev then return end
-        local changed, sc = G.style_watch_changed()
+        local changed, sc, dr = G.style_watch_changed()
         if sc then sheets_dirty = true end
         if not changed then
             last_style_rev = style_rev
             return
         end
+        note_dirty(dr)
     elseif style_rev ~= last_style_rev then
-        local _, sc = G.style_watch_changed()
+        local _, sc, dr = G.style_watch_changed()
         if sc then sheets_dirty = true end
+        note_dirty(dr)
     end
     if sheets_dirty then
         table.clear(sheet_cache)
+        table.clear(match_cache)
         sheets_dirty = false
     end
+    if w ~= last_style_w or h ~= last_style_h then dirty_all = true end
     styles_dirty = false
     last_style_rev, last_style_w, last_style_h, last_hover_sig = style_rev, w, h, hover_sig
     styles_need_hover = false
@@ -1994,22 +2007,43 @@ local function step_styles(style_rev, w, h, hover_sig)
             local specs = mm.specs
             if not refreshed[mm] then
                 refreshed[mm] = true
+                local changed = false
                 for i, e in rules do
                     local s = specs[i]
                     local q = e.query
-                    s.active = not q or query_active(q, screen)
+                    local active = not q or query_active(q, screen)
                     local props = rule_props[e.rule]
-                    s.emit = props ~= nil and next(props) ~= nil
+                    local emit = props ~= nil and next(props) ~= nil
+                    if s.active ~= active or s.emit ~= emit then
+                        s.active, s.emit, changed = active, emit, true
+                    end
                 end
+                if changed then mm.spec_gen = (mm.spec_gen or 0) + 1 end
             end
-            local matched_by_idx, pseudo_by_idx, need_hover = G.style_match_root(root, specs, focused_list)
-            if need_hover then styles_need_hover = true end
-            -- Materialise pseudo-children for ::ClassName rules.
+            local c = match_cache[al.link]
+            if dirty_all or not c or dirty_roots[root] or c.root ~= root or c.mm ~= mm
+                or c.spec_gen ~= mm.spec_gen or c.focused ~= focused or c.selected ~= selected
+                or c.selected_core ~= gs_state.selected_core
+                or (c.need_hover and c.hover_sig ~= hover_sig)
+            then
+                local matched, pseudo, nh = G.style_match_root(root, specs, focused_list)
+                c = {
+                    root = root, mm = mm, spec_gen = mm.spec_gen, focused = focused, selected = selected,
+                    selected_core = gs_state.selected_core, hover_sig = hover_sig,
+                    matched = matched, pseudo = pseudo, need_hover = nh,
+                }
+                match_cache[al.link] = c
+            end
+            local matched_by_idx, pseudo_by_idx = c.matched, c.pseudo
+            if c.need_hover then styles_need_hover = true end
+            -- Materialise pseudo-children for ::ClassName rules (kept apart
+            -- from the matches, which may be reused next restyle).
+            local pseudo_nodes = {}
             if next(pseudo_by_idx) then
                 G.profile_step(10, function()
                 for i, hosts in pseudo_by_idx do
-                    local list = matched_by_idx[i]
-                    if not list then list = {} matched_by_idx[i] = list end
+                    local list = {}
+                    pseudo_nodes[i] = list
                     for _, pair in hosts do
                         local pk = get_or_make_pseudo(pair[1], pair[2])
                         if pk then table.insert(list, pk) end
@@ -2017,42 +2051,46 @@ local function step_styles(style_rev, w, h, hover_sig)
                 end
                 end)
             end
+            local function want_all(nodes, props, tr, def_tr)
+                for _, n in nodes do
+                    local t = want[n]
+                    if not t then t = {} want[n] = t end
+                    for k, v in props do
+                        local val = v
+                        if type(v) == "string" and string.sub(v, 1, 1) == "$" then
+                            val = tok[v]
+                            if val == nil then
+                                val = resolve_token(v, sheets)
+                                if val == nil then val = NO_TOKEN end
+                                tok[v] = val
+                            end
+                            if val == NO_TOKEN then val = nil end
+                        end
+                        if val ~= nil then
+                            t[k] = val
+                            local tw = (tr and tr[k]) or def_tr
+                            if tw then
+                                local wt = want_tr[n]
+                                if not wt then wt = {} want_tr[n] = wt end
+                                wt[k] = tw
+                            elseif want_tr[n] then
+                                want_tr[n][k] = nil
+                            end
+                        end
+                    end
+                end
+            end
             G.profile_step(6, function()
             for _, e in order do
-                local nodes = matched_by_idx[e.seq]
-                if nodes then
+                local nodes, pnodes = matched_by_idx[e.seq], pseudo_nodes[e.seq]
+                if nodes or pnodes then
                     local r = e.rule
                     local props = rule_props[r]
                     if props and next(props) then
                         local tr = rule_trans[r]
                         local def_tr = tr and tr["*"]
-                        for _, n in nodes do
-                            local t = want[n]
-                            if not t then t = {} want[n] = t end
-                            for k, v in props do
-                                local val = v
-                                if type(v) == "string" and string.sub(v, 1, 1) == "$" then
-                                    val = tok[v]
-                                    if val == nil then
-                                        val = resolve_token(v, sheets)
-                                        if val == nil then val = NO_TOKEN end
-                                        tok[v] = val
-                                    end
-                                    if val == NO_TOKEN then val = nil end
-                                end
-                                if val ~= nil then
-                                    t[k] = val
-                                    local tw = (tr and tr[k]) or def_tr
-                                    if tw then
-                                        local wt = want_tr[n]
-                                        if not wt then wt = {} want_tr[n] = wt end
-                                        wt[k] = tw
-                                    elseif want_tr[n] then
-                                        want_tr[n][k] = nil
-                                    end
-                                end
-                            end
-                        end
+                        if nodes then want_all(nodes, props, tr, def_tr) end
+                        if pnodes then want_all(pnodes, props, tr, def_tr) end
                     end
                 end
             end

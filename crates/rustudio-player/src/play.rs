@@ -5050,6 +5050,65 @@ mod client_start_order_tests {
         }
     }
 
+    /// StyleSheet matches are reused for the StyleLink roots a change didn't
+    /// touch: a new tagged frame, a rename onto a `#Name` selector, a tag
+    /// taken off and a destroyed frame each restyle their own root, and the
+    /// other root keeps its styled values.
+    #[test]
+    fn stylesheet_restyles_the_roots_a_change_touches() {
+        let mut game = Game::new(None);
+        game.start_play(RunMode::Play, &mut (), false, None);
+        tick(&mut game, 10);
+        let client = |game: &mut Game, src: &str| {
+            let err = game.run_luau(Side::Client, src);
+            assert_eq!(err, None, "{src}");
+        };
+        client(&mut game, r##"
+            local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            local sheet = Instance.new("StyleSheet")
+            sheet.Parent = game:GetService("ReplicatedStorage")
+            local big = Instance.new("StyleRule") big.Selector = ".big" big.Parent = sheet
+            big:SetProperty("BackgroundTransparency", 0.5)
+            local named = Instance.new("StyleRule") named.Selector = "#Named" named.Parent = sheet
+            named:SetProperty("BackgroundTransparency", 0.25)
+            local function screen(name)
+                local g = Instance.new("ScreenGui") g.Name = name g.Parent = pg
+                local link = Instance.new("StyleLink") link.StyleSheet = sheet link.Parent = g
+                local f = Instance.new("Frame") f:AddTag("big") f.Parent = g
+                return g, f
+            end
+            local a, fa = screen("A")
+            local b, fb = screen("B")
+            _G.st = { a = a, b = b, fa = fa, fb = fb }
+        "##);
+        tick(&mut game, 3);
+        client(&mut game, "local s = _G.st assert(s.fa.BackgroundTransparency == 0.5 and s.fb.BackgroundTransparency == 0.5)");
+        client(&mut game, r#"
+            local s = _G.st
+            s.new = Instance.new("Frame") s.new:AddTag("big") s.new.Parent = s.a
+            s.plain = Instance.new("Frame") s.plain.Parent = s.b
+        "#);
+        tick(&mut game, 3);
+        client(&mut game, r#"
+            local s = _G.st
+            assert(s.new.BackgroundTransparency == 0.5, "new tagged frame: " .. s.new.BackgroundTransparency)
+            assert(s.plain.BackgroundTransparency == 0, "plain frame: " .. s.plain.BackgroundTransparency)
+            s.plain.Name = "Named"
+            s.fa:RemoveTag("big")
+        "#);
+        tick(&mut game, 3);
+        client(&mut game, r#"
+            local s = _G.st
+            assert(s.plain.BackgroundTransparency == 0.25, "renamed frame: " .. s.plain.BackgroundTransparency)
+            assert(s.fa.BackgroundTransparency == 0, "untagged frame: " .. s.fa.BackgroundTransparency)
+            assert(s.fb.BackgroundTransparency == 0.5 and s.new.BackgroundTransparency == 0.5)
+            s.new:Destroy()
+            s.fa:AddTag("big")
+        "#);
+        tick(&mut game, 3);
+        client(&mut game, "local s = _G.st assert(s.fa.BackgroundTransparency == 0.5 and s.fb.BackgroundTransparency == 0.5)");
+    }
+
     /// A Play on a phone (or Current device) with a client logger of
     /// gamepad events and flags in `_G.log`.
     fn pad_game(device: Option<&str>) -> Game {

@@ -1228,11 +1228,17 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     // A sheet's rules depend only on its own subtree (rules, queries, tokens)
     // and the sheets it derives from, which are watched roots themselves, so
     // edits above a sheet (a CoreGui ScreenGui toggling) never invalidate them.
+    // Per root, whether its selector matches can have changed (`dirty`):
+    // its subtree's structure, or a Name / Tags / Interactable a selector
+    // reads. The other roots' matches are reused by step_styles: opening
+    // the Esc menu restyles the menu's roots, not the top bar's or chat's.
     #[derive(Default)]
     struct StyleWatch {
         document: u64,
         tree_roots: rustc_hash::FxHashSet<Ref>,
-        tree_members: rustc_hash::FxHashSet<Ref>,
+        /// Each watched UI instance → the nearest tree root at or above it
+        /// (for an instance destroyed since: where it was).
+        tree_members: rustc_hash::FxHashMap<Ref, Ref>,
         tree_ancestors: rustc_hash::FxHashSet<Ref>,
         sheet_roots: rustc_hash::FxHashSet<Ref>,
         sheet_members: rustc_hash::FxHashSet<Ref>,
@@ -1240,70 +1246,107 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     let watch = std::rc::Rc::new(std::cell::RefCell::new(StyleWatch::default()));
     let reader = watch.clone();
     let read_roots = |roots: Vec<Value>| roots.iter().filter_map(opt_inst).collect::<rustc_hash::FxHashSet<_>>();
+    // Returns (any_changed, sheets_changed, dirty): `dirty` is a set of the
+    // tree roots whose matches may have changed, or `true` for all.
     g.set(
         "style_watch_changed",
         lua.create_function(move |lua, ()| {
             let _scope = rustudio_core::bench::scope("input_style_watch_changed");
-            let mut w = world(lua)?;
-            let d = w.dm();
-            let watch = reader.borrow();
-            if watch.document != d.id {
-                return Ok((true, true));
-            }
-            let rustudio_core::doc::Marks::Some(marks) = d.take_style_marks() else {
-                rustudio_core::bench::add("input_style_journal_miss", 0.0, 1);
-                return Ok((true, true));
-            };
-            let mut any_changed = false;
-            let mut sheets_changed = false;
-            // Ancestors already walked from an earlier mark: a React commit
-            // marks hundreds of siblings under the same parents.
-            let mut walked: rustc_hash::FxHashSet<Ref> = rustc_hash::FxHashSet::default();
-            for &mark in &marks {
-                match mark {
-                    rustudio_core::doc::Mark::Tree(r) => {
-                        if watch.sheet_members.contains(&r) {
-                            any_changed = true;
-                            sheets_changed = true;
+            let (any_changed, sheets_changed, dirty) = {
+                let mut w = world(lua)?;
+                let d = w.dm();
+                let watch = reader.borrow();
+                if watch.document != d.id {
+                    return Ok((true, true, Value::Boolean(true)));
+                }
+                let rustudio_core::doc::Marks::Some(marks) = d.take_style_marks() else {
+                    rustudio_core::bench::add("input_style_journal_miss", 0.0, 1);
+                    return Ok((true, true, Value::Boolean(true)));
+                };
+                let mut any_changed = false;
+                let mut sheets_changed = false;
+                let mut dirty: rustc_hash::FxHashSet<Ref> = Default::default();
+                // The tree roots at or above an instance, worked out once per
+                // instance: a React commit marks hundreds of siblings under
+                // the same parents.
+                let mut above: rustc_hash::FxHashMap<Ref, std::rc::Rc<Vec<Ref>>> = Default::default();
+                let mut roots_above = |x: Ref| -> std::rc::Rc<Vec<Ref>> {
+                    let mut path = Vec::new();
+                    let mut cur = x;
+                    let mut known = std::rc::Rc::new(Vec::new());
+                    while cur.is_some() {
+                        if let Some(k) = above.get(&cur) {
+                            known = k.clone();
                             break;
                         }
-                        if !any_changed && (watch.tree_members.contains(&r) || watch.tree_ancestors.contains(&r)) {
-                            any_changed = true;
+                        path.push(cur);
+                        cur = d.dom.get_by_ref(cur).map_or(Ref::none(), |i| i.parent());
+                    }
+                    for &node in path.iter().rev() {
+                        if watch.tree_roots.contains(&node) {
+                            let mut v = (*known).clone();
+                            v.push(node);
+                            known = std::rc::Rc::new(v);
                         }
-                        // A new member can enter an old watched root.
-                        let mut current = r;
-                        while let Some(inst) = d.dom.get_by_ref(current) {
-                            let parent = inst.parent();
-                            if parent.is_none() || !walked.insert(parent) {
-                                break;
-                            }
-                            if watch.sheet_roots.contains(&parent) {
-                                any_changed = true;
+                        above.insert(node, known.clone());
+                    }
+                    known
+                };
+                for &mark in &marks {
+                    let (r, matching) = match mark {
+                        rustudio_core::doc::Mark::Tree(r) => (r, true),
+                        rustudio_core::doc::Mark::Prop(r, name) => {
+                            (r, matches!(name.as_str(), "Name" | "Tags" | "Interactable"))
+                        }
+                    };
+                    if watch.sheet_members.contains(&r) {
+                        any_changed = true;
+                        sheets_changed = true;
+                        break;
+                    }
+                    let member = watch.tree_members.get(&r).copied();
+                    if member.is_some() || watch.tree_ancestors.contains(&r) {
+                        any_changed = true;
+                    }
+                    let live = d.dom.get_by_ref(r).is_some();
+                    if matches!(mark, rustudio_core::doc::Mark::Tree(_)) && live {
+                        // (a new member can enter an old watched root, or a
+                        // new sheet rule enter a sheet)
+                        let mut cur = d.dom.get_by_ref(r).map_or(Ref::none(), |i| i.parent());
+                        while let Some(i) = d.dom.get_by_ref(cur) {
+                            if watch.sheet_roots.contains(&cur) {
                                 sheets_changed = true;
                                 break;
                             }
-                            if watch.tree_roots.contains(&parent) {
-                                any_changed = true;
-                            }
-                            current = parent;
+                            cur = i.parent();
                         }
                         if sheets_changed {
+                            any_changed = true;
                             break;
                         }
                     }
-                    rustudio_core::doc::Mark::Prop(r, _) => {
-                        if watch.sheet_members.contains(&r) {
-                            any_changed = true;
-                            sheets_changed = true;
-                            break;
-                        }
-                        if watch.tree_members.contains(&r) || watch.tree_ancestors.contains(&r) {
-                            any_changed = true;
-                        }
+                    if !matching {
+                        continue;
+                    }
+                    // Destroyed: where it was (its nearest root and the
+                    // roots above that one).
+                    let roots = match (live, member) {
+                        (true, _) => roots_above(r),
+                        (false, Some(near)) => roots_above(near),
+                        (false, None) => continue,
+                    };
+                    if !roots.is_empty() {
+                        any_changed = true;
+                        dirty.extend(roots.iter().copied());
                     }
                 }
+                (any_changed, sheets_changed, dirty)
+            };
+            let t = lua.create_table_with_capacity(0, dirty.len())?;
+            for r in dirty {
+                t.raw_set(inst_value(lua, r)?, true)?;
             }
-            Ok((any_changed, sheets_changed))
+            Ok((any_changed, sheets_changed, Value::Table(t)))
         })?,
     )?;
     g.set(
@@ -1318,21 +1361,35 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             watch.tree_members.clear();
             watch.tree_ancestors.clear();
             watch.sheet_members.clear();
-            let mut stack: Vec<Ref> = Vec::new();
+            // (each member → the nearest root above its parent: for a
+            // member, the root it is under; for a nested root, the one
+            // enclosing it, which stays dirty-able when it is destroyed)
+            let mut stack: Vec<(Ref, Ref)> = Vec::new();
             for &root in &tree_roots {
                 if d.dom.get_by_ref(root).is_none() {
                     continue;
                 }
-                stack.push(root);
-                while let Some(r) = stack.pop() {
+                let mut enclosing = root;
+                let mut cur = d.dom.get_by_ref(root).map_or(Ref::none(), |i| i.parent());
+                while let Some(i) = d.dom.get_by_ref(cur) {
+                    if tree_roots.contains(&cur) {
+                        enclosing = cur;
+                        break;
+                    }
+                    cur = i.parent();
+                }
+                stack.push((root, enclosing));
+                while let Some((r, near)) = stack.pop() {
                     let Some(inst) = d.dom.get_by_ref(r) else { continue };
                     if style_match::skip_non_ui_class(inst.class.as_str()) {
                         continue;
                     }
-                    if !watch.tree_members.insert(r) {
+                    if watch.tree_members.contains_key(&r) {
                         continue;
                     }
-                    stack.extend_from_slice(inst.children());
+                    watch.tree_members.insert(r, near);
+                    let carry = if tree_roots.contains(&r) { r } else { near };
+                    stack.extend(inst.children().iter().map(|&c| (c, carry)));
                 }
                 let mut ancestor = root;
                 while let Some(parent) = d.dom.get_by_ref(ancestor).map(|inst| inst.parent()).filter(Ref::is_some) {
@@ -1346,13 +1403,13 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                 if d.dom.get_by_ref(root).is_none() {
                     continue;
                 }
-                stack.push(root);
-                while let Some(r) = stack.pop() {
+                stack.push((root, root));
+                while let Some((r, _)) = stack.pop() {
                     let Some(inst) = d.dom.get_by_ref(r) else { continue };
                     if !watch.sheet_members.insert(r) {
                         continue;
                     }
-                    stack.extend_from_slice(inst.children());
+                    stack.extend(inst.children().iter().map(|&c| (c, root)));
                 }
             }
             watch.document = d.id;
