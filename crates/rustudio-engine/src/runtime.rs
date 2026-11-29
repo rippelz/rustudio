@@ -250,6 +250,17 @@ pub struct World {
     pub abs_seen: HashMap<Ref, ext::AbsBox>,
     pub scroll_seen: HashMap<Ref, ([f32; 2], [f32; 2])>,
     pub viewport_seen: Option<[f32; 2]>,
+    /// The simulated device and its pad as scripts last saw them
+    /// (`ext::fire_device_changes`), and a CurrentScreenOrientation change
+    /// due next frame.
+    pub device_seen: Option<ext::DeviceInput>,
+    pub pad_seen: Option<u8>,
+    pub orientation_due: bool,
+    /// MouseEnabled / KeyboardEnabled as last announced (Changed).
+    pub kbm_seen: Option<[bool; 2]>,
+    /// Since the last touch turned the keyboard flip off on this device,
+    /// MouseEnabled / KeyboardEnabled change silently.
+    pub kbm_quiet: bool,
     /// GUI instances with live connections or waiters.
     pub gui_listening: rustc_hash::FxHashSet<Ref>,
     pub layout_listening: rustc_hash::FxHashSet<Ref>,
@@ -282,6 +293,8 @@ pub struct World {
     /// (`Runtime::start_core_scripts`): the modules' bytecode by instance
     /// and the CoreScripts by name.
     pub core_scripts: rustudio_core::core_scripts::Installed,
+    /// Per-WorldRoot physics worlds created lazily by `WorldRoot:StepPhysics`.
+    pub(crate) step_physics: HashMap<Ref, Box<rustudio_physics::physics::Physics>>,
 }
 
 impl World {
@@ -767,6 +780,11 @@ impl World {
             abs_seen: HashMap::new(),
             scroll_seen: HashMap::new(),
             viewport_seen: None,
+            device_seen: None,
+            pad_seen: None,
+            orientation_due: false,
+            kbm_seen: None,
+            kbm_quiet: false,
             gui_listening: Default::default(),
             layout_listening: Default::default(),
             listen_new: Default::default(),
@@ -782,6 +800,7 @@ impl World {
             prop_ref_edges: HashMap::new(),
             prop_ref_counts: HashMap::new(),
             core_scripts: Default::default(),
+            step_physics: HashMap::new(),
             requests: Default::default(),
             input: Default::default(),
             started: HashSet::new(),
@@ -2300,7 +2319,7 @@ fn brightness_write(lua: &Lua, r: Ref, atom: i32, value: f32) -> Option<mlua::Re
         return Some(Ok(no_dispatch));
     }
     let quiet = no_dispatch && !w.listening.contains(&r) && !w.item_changed && !rustudio_core::telemetry::on();
-    Some(store_prop_in_world(lua, w, r, info.canon, value).map(|_| quiet))
+    Some(store_prop_in_world(lua, w, r, info.canon, value, true).map(|_| quiet))
 }
 
 /// A written value read straight off the Lua stack (`typed_write`).
@@ -2379,7 +2398,7 @@ pub(crate) fn typed_write(lua: &Lua, r: Ref, key: &str, atom: i32, val: FastVal)
         if instance.properties.get(&*CFRAME) == Some(&value) {
             return Some(Ok(no_dispatch));
         }
-        return Some(store_prop_in_world(lua, w, r, *CFRAME, value).map(|_| no_dispatch));
+        return Some(store_prop_in_world(lua, w, r, *CFRAME, value, true).map(|_| no_dispatch));
     }
     let canon = info.canon.as_str();
     if key == "FontSize" || canon == "Disabled" || (canon == "Health" && class == "Humanoid")
@@ -2453,7 +2472,7 @@ pub(crate) fn typed_write(lua: &Lua, r: Ref, key: &str, atom: i32, val: FastVal)
         }
         return Some(Ok(true));
     }
-    let done = store_prop_in_world(lua, w, r, info.canon, value).map(|_| quiet);
+    let done = store_prop_in_world(lua, w, r, info.canon, value, true).map(|_| quiet);
     if done.is_ok() && carry.is_some() {
         return Some(carry_assembly(lua, r, carry).map(|_| quiet));
     }
@@ -3518,9 +3537,17 @@ pub(crate) fn store_prop(lua: &Lua, r: Ref, name: &str, v: Variant) -> mlua::Res
     store_prop_key(lua, r, ustr(name), v)
 }
 
+/// A replicated Ref whose instance was still in flight when it was copied
+/// (`replicate::flush_refs`): both sides arrived from the server, which
+/// already posed them. Posing the joint here walked the whole assembly for
+/// every weld of a streaming map (a Play load freeze).
+pub(crate) fn store_prop_arrived(lua: &Lua, r: Ref, name: &str, v: Variant) -> mlua::Result<()> {
+    store_prop_in_world(lua, world(lua)?, r, ustr(name), v, false)
+}
+
 /// `store_prop` by an interned name.
 fn store_prop_key(lua: &Lua, r: Ref, key: rbx_dom_weak::Ustr, v: Variant) -> mlua::Result<()> {
-    store_prop_in_world(lua, world(lua)?, r, key, v)
+    store_prop_in_world(lua, world(lua)?, r, key, v, true)
 }
 
 fn store_prop_in_world(
@@ -3529,6 +3556,7 @@ fn store_prop_in_world(
     r: Ref,
     key: rbx_dom_weak::Ustr,
     v: Variant,
+    pose_joints: bool,
 ) -> mlua::Result<()> {
     let name = key.as_str();
     if name == "Contents" {
@@ -3675,7 +3703,9 @@ fn store_prop_in_world(
         if matches!(name, "Part0" | "Part1" | "Enabled") && w.d().class_of(r).is_some_and(|c| c == "WeldConstraint") {
             weld_rejoined(&mut w, r);
         }
-        if w.mode != RunMode::Edit && matches!(name, "Anchored" | "C0" | "C1" | "Enabled" | "Part0" | "Part1")
+        if pose_joints
+            && w.mode != RunMode::Edit
+            && matches!(name, "Anchored" | "C0" | "C1" | "Enabled" | "Part0" | "Part1")
             && w.d().class_of(r).is_some_and(|class| joint_pose_property(class.as_str(), name))
         {
             let moves = domains::world::part::joint_property_moves(w.d(), r, name, old_frame.as_ref());
@@ -6791,6 +6821,21 @@ impl Runtime {
                 Ok((joints, frames, length))
             })?,
         )?;
+        // The simulated device's whole screen and safe-area corner (the
+        // camera projects over the whole screen), and its ten-foot flag:
+        // zeros with no device (library.luau cam_basis, IsTenFootInterface).
+        g.set(
+            "__rs_view_frame",
+            lua.create_function(|lua, ()| {
+                let w = world(lua)?;
+                let dev = w.input.device;
+                if !dev.simulated {
+                    return Ok((0.0f32, 0.0f32, 0.0f32, 0.0f32, false, false, false));
+                }
+                let [sw, sh] = dev.screen_or(w.input.view_size);
+                Ok((sw, sh, dev.safe[0], dev.safe[1], true, dev.portrait, dev.flags.ten_foot))
+            })?,
+        )?;
         // A public asset's download state: true (on disk), false (downloading
         // in the background) or the reason it can't be had.
         g.set(
@@ -7292,6 +7337,26 @@ impl Runtime {
 
     pub fn inst(&self, r: Ref) -> Value {
         inst_value(&self.lua, r).unwrap_or(Value::Nil)
+    }
+
+    /// Returns the client's `PlayerMouse` instance, creating it lazily if no
+    /// script has called `LocalPlayer:GetMouse()` yet (e.g. `Tool.Equipped`).
+    pub fn ensure_mouse(&self) -> Value {
+        let lua = &self.lua;
+        let existing = world(lua).ok().and_then(|w| w.input.mouse);
+        let m = match existing {
+            Some(m) if world(lua).is_ok_and(|w| w.d().exists(m)) => Some(m),
+            _ => match ext::create_any(lua, "PlayerMouse") {
+                Ok(m) => {
+                    if let Ok(mut w) = world(lua) {
+                        w.input.mouse = Some(m);
+                    }
+                    Some(m)
+                }
+                Err(_) => None,
+            },
+        };
+        m.and_then(|r| inst_value(lua, r).ok()).unwrap_or(Value::Nil)
     }
 
     /// Re-anchors pending timers' wall-clock timestamps to now so synchronous
@@ -8505,6 +8570,19 @@ impl Runtime {
 
     /// Replication: sets a property as the server did (fires Changed here).
     pub fn apply_prop(&self, r: Ref, name: &str, v: Variant) {
+        self.apply_prop_opts(r, name, v, true)
+    }
+
+    /// A replicated Ref property whose target was still in flight when the
+    /// instance was copied (`replicate::flush_refs`): both sides arrived
+    /// from the server, which already posed them, so the joint assembly
+    /// pose walk is wasted (one whole-assembly walk per weld of a
+    /// streaming map).
+    pub fn apply_prop_arrived(&self, r: Ref, name: &str, v: Variant) {
+        self.apply_prop_opts(r, name, v, false)
+    }
+
+    fn apply_prop_opts(&self, r: Ref, name: &str, v: Variant, pose_joints: bool) {
         // A Humanoid's Health from the server fires HealthChanged here, and
         // Died when it reaches 0 (Roblox fires both on the clients too).
         let health = (name == "Health")
@@ -8528,7 +8606,12 @@ impl Runtime {
             ("Character", Variant::Ref(c)) if c.is_some() => Some(*c),
             _ => None,
         };
-        if let Err(e) = store_prop(&self.lua, r, name, v) {
+        let stored = if pose_joints {
+            store_prop(&self.lua, r, name, v)
+        } else {
+            store_prop_arrived(&self.lua, r, name, v)
+        };
+        if let Err(e) = stored {
             report(&self.lua, &e);
         }
         // The LocalPlayer's Character set: the LocalScripts already in that

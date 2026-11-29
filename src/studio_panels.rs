@@ -7,7 +7,7 @@
 //! install, like the other Studio files in CREDITS.md), searchable, with
 //! each class's icon. The Explorer also orders siblings by its ExplorerOrder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use egui::{RichText, Sense, Vec2};
@@ -23,6 +23,10 @@ pub struct ClassMeta {
     pub explorer_order: Option<i32>,
     /// ServiceVisibility (Always 0, Off 1, WithChildren 2), when set.
     pub service_visibility: Option<i32>,
+    /// ReflectionMetadata `PreferredParent` / `PreferredParents`: the classes
+    /// Studio associates this one with. Insert Object recommends a class under
+    /// a parent that is one of these (or a subclass of one).
+    pub preferred_parents: Vec<String>,
 }
 
 /// Studio's ReflectionMetadata.xml, by class (empty when not found).
@@ -48,17 +52,41 @@ pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
             let j = chunk[i..].find("</token>")? + i;
             Some(chunk[i..j].to_string())
         };
+        // PreferredParents is repeated once per parent.
+        let field_all = |chunk: &str, name: &str| -> Vec<String> {
+            let key = format!("<string name=\"{name}\">");
+            let mut out = Vec::new();
+            let mut rest = chunk;
+            while let Some(i) = rest.find(&key) {
+                rest = &rest[i + key.len()..];
+                let Some(j) = rest.find("</string>") else {
+                    break;
+                };
+                out.push(rest[..j].to_string());
+                rest = &rest[j..];
+            }
+            out
+        };
         for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
             let head = chunk.split("</Properties>").next().unwrap_or("");
             let Some(name) = field(head, "Name") else {
                 continue;
             };
+            // ReflectionMetadata has one misspelled `PrefferedParent`
+            // (PluginCapabilities, a class Insert Object cannot make).
+            let mut preferred_parents = Vec::new();
+            if let Some(p) = field(head, "PreferredParent").or_else(|| field(head, "PrefferedParent")) {
+                preferred_parents.push(p);
+            }
+            preferred_parents.extend(field_all(head, "PreferredParents"));
+            preferred_parents.retain(|p| !p.is_empty());
             out.insert(
                 name,
                 ClassMeta {
                     category: field(head, "ClassCategory").unwrap_or_default(),
                     explorer_order: field(head, "ExplorerOrder").and_then(|v| v.trim().parse().ok()),
                     service_visibility: field_tok(head, "ServiceVisibility").and_then(|v| v.trim().parse().ok()),
+                    preferred_parents,
                 },
             );
         }
@@ -69,6 +97,73 @@ pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
 /// Studio's Explorer order for a class (lower first; classes without one last).
 pub fn explorer_order(class: &str) -> i32 {
     class_meta().get(class).and_then(|m| m.explorer_order).unwrap_or(i32::MAX)
+}
+
+/// Studio's Insert Object category for a class ("Other" when it has none).
+fn category_of(class: &str) -> String {
+    class_meta()
+        .get(class)
+        .map(|m| m.category.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Other".into())
+}
+
+/// The classes Studio recommends when inserting into `parent_class`: those
+/// whose ReflectionMetadata `PreferredParent` (or `PreferredParents`) is the
+/// parent's class or one of its superclasses. A ScreenGui gets Frame,
+/// TextLabel, … (they prefer GuiBase2d); a Part gets Decal, ParticleEmitter, …
+/// (they prefer BasePart); Lighting gets Sky and Atmosphere.
+///
+/// Classes that name the parent exactly come first, then Studio's class
+/// category and name. Only classes the Insert Object list can make are
+/// returned.
+pub fn recommended_children(parent_class: &str) -> Vec<&'static str> {
+    let mut exact = Vec::new();
+    let mut inherited = Vec::new();
+    for (class, meta) in class_meta() {
+        if meta.preferred_parents.is_empty() || !rustudio_core::doc::is_creatable(class) {
+            continue;
+        }
+        let mut rung = None;
+        for parent in &meta.preferred_parents {
+            if parent == parent_class {
+                rung = Some(0);
+                break;
+            }
+            if rung.is_none() && rustudio_core::doc::is_a(parent_class, parent) {
+                rung = Some(1);
+            }
+        }
+        match rung {
+            Some(0) => exact.push(class.as_str()),
+            Some(_) => inherited.push(class.as_str()),
+            None => {}
+        }
+    }
+    let key = |c: &&'static str| (category_of(c), c.to_string());
+    exact.sort_by_key(key);
+    inherited.sort_by_key(key);
+    exact.extend(inherited);
+    exact
+}
+
+/// One class row in the Insert Object list: icon, name, hover highlight.
+fn class_row(ui: &mut egui::Ui, class: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 2.0, theme::HOVER_BG);
+    }
+    let icon = egui::Rect::from_min_size(r.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
+    crate::icons::paint_class_icon(ui.painter(), icon, class);
+    let col = if resp.hovered() { egui::Color32::WHITE } else { theme::TEXT };
+    ui.painter().text(
+        egui::pos2(r.min.x + 24.0, r.center().y),
+        egui::Align2::LEFT_CENTER,
+        class,
+        egui::FontId::proportional(13.0),
+        col,
+    );
+    resp
 }
 
 /// Per-member ReflectionMetadata: (PropertyOrder, Browsable), by (class, member).
@@ -221,53 +316,57 @@ impl Editor {
                         r.request_focus();
                     }
                     let q = pop.query.to_lowercase();
-                    let meta = class_meta();
+                    let parent_class = self
+                        .game
+                        .doc
+                        .class_of(pop.parent)
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
+                    // Empty search: Studio's recommendations for this parent
+                    // first, then the rest of the list.
+                    let recommended = if q.is_empty() { recommended_children(&parent_class) } else { Vec::new() };
+                    let recommended_set: HashSet<&str> = recommended.iter().copied().collect();
                     let mut classes: Vec<&str> = rustudio_core::doc::db()
                         .classes
                         .keys()
                         .copied()
                         .filter(|c| rustudio_core::doc::is_creatable(c) && c.to_lowercase().contains(&q))
                         .collect();
-                    let cat = |c: &str| {
-                        meta.get(c)
-                            .map(|m| m.category.clone())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "Other".into())
-                    };
                     if q.is_empty() {
-                        classes.sort_by_key(|c| (cat(c), c.to_string()));
+                        classes.sort_by_key(|c| (category_of(c), c.to_string()));
                     } else {
                         classes.sort_by_key(|c| (!c.to_lowercase().starts_with(&q), c.len(), c.to_string()));
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        chosen = classes.first().map(|s| s.to_string());
+                        chosen = recommended
+                            .first()
+                            .map(|s| s.to_string())
+                            .or_else(|| classes.first().map(|s| s.to_string()));
                     }
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        if !recommended.is_empty() {
+                            ui.label(RichText::new("Recommended").color(theme::TEXT_DIM));
+                            for c in &recommended {
+                                if class_row(ui, c).clicked() {
+                                    chosen = Some((*c).to_string());
+                                }
+                            }
+                        }
                         let mut last = String::new();
                         for c in classes.iter().take(400) {
+                            // Recommended classes are not repeated below.
+                            if recommended_set.contains(c) {
+                                continue;
+                            }
                             if q.is_empty() {
-                                let k = cat(c);
+                                let k = category_of(c);
                                 if k != last {
                                     ui.label(RichText::new(&k).color(theme::TEXT_DIM));
                                     last = k;
                                 }
                             }
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, 2.0, theme::HOVER_BG);
-                            }
-                            let icon = egui::Rect::from_min_size(r.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
-                            crate::icons::paint_class_icon(ui.painter(), icon, c);
-                            let col = if resp.hovered() { egui::Color32::WHITE } else { theme::TEXT };
-                            ui.painter().text(
-                                egui::pos2(r.min.x + 24.0, r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                *c,
-                                egui::FontId::proportional(13.0),
-                                col,
-                            );
-                            if resp.clicked() {
-                                chosen = Some(c.to_string());
+                            if class_row(ui, c).clicked() {
+                                chosen = Some((*c).to_string());
                             }
                         }
                     });
@@ -328,6 +427,45 @@ mod tests {
         assert!(o("Workspace") < o("Players") && o("Players") < o("Lighting"));
         assert!(o("Camera") < o("Part"));
         assert_eq!(super::class_meta()["ClickDetector"].category, "3D Interfaces");
+    }
+
+    /// Insert Object's Recommended group comes from Studio's own
+    /// ReflectionMetadata PreferredParent(s), so it works without a table of
+    /// hand-picked classes per parent.
+    #[test]
+    fn recommended_children_from_studio() {
+        if super::class_meta().is_empty() {
+            return;
+        }
+        let gui = super::recommended_children("ScreenGui");
+        for class in ["Frame", "TextLabel", "TextButton", "ImageLabel", "ImageButton", "ScrollingFrame", "UIListLayout", "UICorner", "UIStroke"] {
+            assert!(gui.contains(&class), "a ScreenGui should recommend {class}: {gui:?}");
+        }
+        // The class that names ScreenGui as its preferred parent comes first.
+        let at = |c: &str| gui.iter().position(|x| *x == c).unwrap_or(usize::MAX);
+        assert!(at("TextChannelWindow") < at("Frame"));
+
+        let workspace = super::recommended_children("Workspace");
+        assert!(workspace.contains(&"Part"));
+        let lighting = super::recommended_children("Lighting");
+        assert!(lighting.contains(&"Sky"));
+        assert!(lighting.contains(&"Atmosphere"));
+
+        let part = super::recommended_children("Part");
+        for class in ["Decal", "ParticleEmitter", "SpecialMesh", "WeldConstraint"] {
+            assert!(part.contains(&class), "a Part should recommend {class}: {part:?}");
+        }
+
+        // No duplicates, and the list only names classes Insert Object can make.
+        for (parent, list) in [("ScreenGui", &gui), ("Workspace", &workspace)] {
+            let mut unique = list.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), list.len(), "{parent} has a duplicate recommendation");
+            for class in list {
+                assert!(rustudio_core::doc::is_creatable(class), "{class} is recommended but not creatable");
+            }
+        }
     }
 
     #[test]
