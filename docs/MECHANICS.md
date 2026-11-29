@@ -54,6 +54,7 @@
 | Scripts started later | a Script / LocalScript parented (or cloned) into a place where it runs starts at the next dispatch, once; e.g. Place A starts each match by cloning a folder of Scripts into an Actor under ServerScriptService | Roblox docs; Place A (Server/Matches) |
 | Script teleports | when a script moves the HumanoidRootPart (PivotTo / CFrame) more than 0.5 studs from where the character controller put it, on either side, the character carries on from there | Roblox behaviour; threshold estimated |
 | Scripts that run | Script (RunContext Legacy) under Workspace / ServerScriptService, Script with RunContext Server anywhere replicated or server-only, Script with RunContext Client on the client; LocalScript only in StarterPlayerScripts (as PlayerScripts), StarterCharacterScripts (copied into the character), PlayerGui, Backpack, the character, and ReplicatedFirst. Disabled / Enabled=false scripts skip | Roblox docs (Script, LocalScript, RunContext) |
+| Instance collector | every 0.5 s of Play (`GC_INTERVAL`) a pass looks at up to 20 000 unparented instances per side (`GC_BUDGET`) and frees those no script holds; a pass stops after 4 ms per side (`GC_PASS_MS`) and the next one runs the following frame | Roblox frees destroyed instances incrementally (its per-frame LuauGc job is bounded by FInt LuaGcMaxKb); the 4 ms is estimated (a map destroyed piece by piece made 37–57 ms passes) |
 
 ## Client and server (Play)
 
