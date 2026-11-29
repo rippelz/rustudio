@@ -3982,7 +3982,7 @@ pub(crate) fn layout_slots(
 
 /// Grows the requested axes from a resolved box, including a grid cell.
 pub(crate) fn grow_axes(d: &Document, r: Ref, size: [f32; 2], scale: f32, auto: u32, room: f32) -> [f32; 2] {
-    let mut sizer = walk::Sizer { d, m: FaceText };
+    let mut sizer = walk::Sizer::new(d, FaceText);
     let c = sizer.content_size_in(r, egui::vec2(size[0], size[1]), scale, auto, 0, room);
     [
         if auto & 1 != 0 { size[0].max(c.x) } else { size[0] },
