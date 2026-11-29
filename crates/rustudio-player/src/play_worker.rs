@@ -975,15 +975,10 @@ impl Game {
         });
         // A fixed-step replay also joins every preceding step. Otherwise the
         // display waits for the step in flight, as a Roblox frame draws what
-        // its DataModel step left: Studio 0.746's
-        // `SurfaceController::RenderJob::stepDataModelJob` (0x1013f2bc4) is
-        // itself a DataModel job that, holding the DataModel's write lock,
-        // fires renderStep and hands what it reads to the render thread
-        // (that no Roblox frame presents a state twice is an inference from
-        // that). Polling showed the last state again whenever a step ran past
-        // a refresh (a 144 Hz display's 6.9 ms), and the deferred step then
-        // simulated two frames at once, which made the next step slower
-        // still. A step past the budget shows the last frame.
+        // its DataModel step left. Polling showed the last state again whenever
+        // a step ran past a refresh (a 144 Hz display's 6.9 ms), and the
+        // deferred step then simulated two frames at once, which made the next
+        // step slower still. A step past the budget shows the last frame.
         let budget = std::time::Duration::from_secs_f32(rustudio_core::mech::PLAY_STEP_WAIT_MS / 1000.0);
         let join = if textbox_edit || has_editor_edits || self.fixed_dt.is_some() { Join::Block } else { Join::Upto(budget) };
         match threaded.receive(self, host, join) {

@@ -130,7 +130,11 @@ pub fn run<A: eframe::App>(
     let mut app = make(&ctx, rs.clone());
     let start = Instant::now();
     // RUSTUDIO_HEADLESS_HZ: another display rate (a 144 Hz monitor's vsync).
-    let hz = std::env::var("RUSTUDIO_HEADLESS_HZ").ok().and_then(|v| v.parse::<f64>().ok()).filter(|hz| *hz > 0.0).unwrap_or(60.0);
+    let hz = std::env::var("RUSTUDIO_HEADLESS_HZ")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|hz| hz.is_finite() && *hz > 1e-6)
+        .unwrap_or(60.0);
     let period = Duration::from_secs_f64(1.0 / hz);
     let mut next = Instant::now();
     let mut events: Vec<egui::Event> = vec![egui::Event::WindowFocused(true)];

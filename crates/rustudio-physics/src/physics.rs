@@ -4296,20 +4296,22 @@ impl Physics {
             }
         }
         rustudio_core::bench::add("ph_publish_unchanged", 0.0, same);
-        // Our own CFrame writes aren't news to us.
-        if edits.is_empty() && !out.moved.is_empty() {
+        // Our own CFrame writes aren't news to us (even when concurrent edits
+        // landed during the async job: otherwise an adaptive body's
+        // interpolated shown_pose would be read back as a script teleport on
+        // the next sync).
+        if !out.moved.is_empty() {
             if let doc::Marks::Some(rest) = self.journal.take_main(doc) {
-                let others: Vec<doc::Mark> = rest
-                    .into_iter()
-                    .filter(|m| !matches!(m, doc::Mark::Prop(_, n) if *n == cframe))
-                    .collect();
-                if !others.is_empty() {
+                let published: Option<rustc_hash::FxHashSet<Ref>> = (!edits.is_empty())
+                    .then(|| out.moved.iter().map(|(r, _)| *r).collect());
+                for m in rest {
+                    if matches!(m, doc::Mark::Prop(r, n) if n == cframe && published.as_ref().is_none_or(|p| p.contains(&r))) {
+                        continue;
+                    }
                     // Keep anything else for the next sync.
-                    for m in others {
-                        match m {
-                            doc::Mark::Prop(r, _) | doc::Mark::Tree(r) => {
-                                self.queued.insert(r);
-                            }
+                    match m {
+                        doc::Mark::Prop(r, _) | doc::Mark::Tree(r) => {
+                            self.queued.insert(r);
                         }
                     }
                 }

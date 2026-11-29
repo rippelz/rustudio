@@ -295,6 +295,9 @@ fn mark_seen(file: &Path, c: &Cookie) {
 /// Marks whatever the cookie file holds now as already imported (before a
 /// switch, so the file doesn't switch back).
 pub fn mark_file_seen() {
+    if std::env::var_os("RUSTUDIO_COOKIE_FILE").is_some() {
+        return;
+    }
     if let Ok(Some(f)) = file_cookie() {
         mark_seen(&cookie_file(), &f);
     }
@@ -569,9 +572,11 @@ fn persist_rotation(new: &Cookie, old: &Cookie, user_id: u64) {
     if !saved_active {
         return;
     }
-    if let Ok(Some(f)) = file_cookie() {
-        if f.0 == old.0 {
-            mark_seen(&cookie_file(), &f);
+    if std::env::var_os("RUSTUDIO_COOKIE_FILE").is_none() {
+        if let Ok(Some(f)) = file_cookie() {
+            if f.0 == old.0 {
+                mark_seen(&cookie_file(), &f);
+            }
         }
     }
 }

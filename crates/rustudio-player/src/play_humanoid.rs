@@ -273,7 +273,7 @@ impl Game {
         }
         let cam_yaw = rustudio_physics::humanoid::yaw_of_look(look);
         let Some(s) = self.play.as_mut() else { return };
-        let Some((root_xf, _, _)) = s.physics.humanoid_root(model) else { return };
+        let Some((root_xf, _, _)) = s.physics.humanoid_root_shown(model) else { return };
         // Replication and the client render callbacks run after the body's
         // last step. Turn the newest script pose, using the same precedence
         // as the next physics step.

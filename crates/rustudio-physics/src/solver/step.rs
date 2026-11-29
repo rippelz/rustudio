@@ -445,16 +445,12 @@ impl StudioSolver {
         (sp.written_pos == pos && sp.written_rot == rot).then(|| super::body::m3::to_glam(&sp.r))
     }
 
-    /// Where a body between two solves of its level is drawn: Roblox's
-    /// `World::interpolateAfterPhysics` (0x10030a31c, after a frame's last world
-    /// step) gives every adaptive assembly `Body::interpolatePvOnBody` →
-    /// `SolverRigidBody::interpolateWithTimestepId` (0x1073633b6): a level-L
-    /// body solved over L ticks shows the PV k/L of the way from where that
-    /// solve began to where it ended, k = the world ticks since it began
-    /// (timestepId mod L), linearly (`applyLinearInterpolation`;
-    /// DFFlagSimAdaptiveUseLinearInterpolation2 = true in Roblox's published
-    /// PCDesktopClient settings), and the solve's end
-    /// once k reaches L. Draw-only: the world steps on from the solve's end.
+    /// Where a body between two solves of its level is drawn: after a frame's
+    /// last world step, an adaptive level-L body solved over L ticks shows the
+    /// pose k/L of the way from where that solve began to where it ended
+    /// (k = world ticks since it began, linearly interpolated position and
+    /// slerped rotation), and the solve's end once k reaches L. Draw-only:
+    /// the world steps on from the solve's end.
     /// None: show the body as it is (level 1, a solve's end, or a body moved
     /// since its solve — a teleport or a CFrame write is not blended).
     pub fn shown_pose(&self, b: rp::RigidBodyHandle, pos: Vec3, rot: glam::Quat) -> Option<(Vec3, glam::Quat)> {

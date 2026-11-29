@@ -253,14 +253,7 @@ pub fn call(
         })(),
         // The signed-in user's id (0 signed out), as plugin:GetStudioUserId.
         "GetUserId" if class == "StudioService" => ret1(Value::Number(crate::runtime::domains::plugin_api::user_id() as f64)),
-        // The emulated device's id. Studio's macOS x86_64 binary (symbols):
-        // getDeviceAsync (0x1079dcc74) runs StudioDeviceEmulator::
-        // yieldCurrentDeviceId (0x10182124a), which yields the current
-        // device's id QString (emulator+400) as UTF-8; initializeEmulationMode
-        // (0x10181b2a0) treats id == DefaultEmulationDeviceId as "not
-        // emulating", and that static is QString::fromAscii("default", 7)
-        // (__GLOBAL__sub_I_StudioDeviceEmulator.cpp, 0x10182a2f7). rustudio
-        // never emulates a device, so "default".
+        // The emulated device's id ("default" when no device is emulated).
         "GetDeviceAsync" if class == "StudioDeviceSimulatorService" => lstr(lua, "default").and_then(ret1),
         // The widget's close callback (called when the widget closes; no
         // plugin widget ever closes in rustudio's play session).

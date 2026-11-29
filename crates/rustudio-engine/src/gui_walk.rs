@@ -1109,9 +1109,9 @@ impl Walk<'_, '_> {
                             if gr > 0.0 && enum_u32(d.prop(*k, "AutomaticSize")).unwrap_or(0) & 2 != 0 {
                                 let w = (sizes[i].x + free * gr / gsum).min(mx);
                                 sizes[i].y = if reading {
-                                    Sizer { d, m: super::FaceText }.height_at_width(*k, w, content, scale, 0)
+                                    Sizer::new(d, super::FaceText).height_at_width(*k, w, content, scale, 0)
                                 } else {
-                                    Sizer { d, m: &mut *self }.height_at_width(*k, w, content, scale, 0)
+                                    Sizer::new(d, &mut *self).height_at_width(*k, w, content, scale, 0)
                                 };
                             }
                         }
@@ -1343,7 +1343,7 @@ impl Walk<'_, '_> {
 
     fn layout_item_size(&mut self, r: Ref, parent: Rect, scale: f32, reading: bool) -> egui::Vec2 {
         if reading {
-            Sizer { d: self.input.doc, m: super::FaceText }.own_size(r, parent, scale, 0)
+            Sizer::new(self.input.doc, super::FaceText).own_size(r, parent, scale, 0)
         } else {
             self.own_size(r, parent, scale, 0)
         }
@@ -1474,22 +1474,22 @@ impl Walk<'_, '_> {
 
     fn content_size(&mut self, r: Ref, size: egui::Vec2, scale: f32, auto: u32, depth: usize) -> egui::Vec2 {
         let d = self.input.doc;
-        Sizer { d, m: self }.content_size(r, size, scale, auto, depth)
+        Sizer::new(d, self).content_size(r, size, scale, auto, depth)
     }
 
     fn content_size_in(&mut self, r: Ref, size: egui::Vec2, scale: f32, auto: u32, depth: usize, room: f32) -> egui::Vec2 {
         let d = self.input.doc;
-        Sizer { d, m: self }.content_size_in(r, size, scale, auto, depth, room)
+        Sizer::new(d, self).content_size_in(r, size, scale, auto, depth, room)
     }
 
     fn own_size(&mut self, r: Ref, parent: Rect, scale: f32, depth: usize) -> egui::Vec2 {
         let d = self.input.doc;
-        Sizer { d, m: self }.own_size(r, parent, scale, depth)
+        Sizer::new(d, self).own_size(r, parent, scale, depth)
     }
 
     fn own_size_signed(&mut self, r: Ref, parent: Rect, scale: f32, depth: usize) -> egui::Vec2 {
         let d = self.input.doc;
-        Sizer { d, m: self }.own_size_signed(r, parent, scale, depth)
+        Sizer::new(d, self).own_size_signed(r, parent, scale, depth)
     }
 }
 
@@ -1505,11 +1505,22 @@ impl AutoText for &mut Walk<'_, '_> {
     }
 }
 
+type SizerMemoKey = (Ref, u32, u32, u32, u32, u32);
+
 /// The AutomaticSize / Size rules, shared by the GUI walk and by
 /// AbsoluteSize reads of objects not laid out yet (`gui::auto_grow_now`).
 pub(super) struct Sizer<'d, M> {
     pub d: &'d Document,
     pub m: M,
+    /// Per-pass memo of `content_size_in` keyed on `(r, size.x, size.y, scale, auto, room)`
+    /// so deeply nested AutomaticSize.XY relayouts stay linear instead of exponential.
+    memo: rustc_hash::FxHashMap<SizerMemoKey, egui::Vec2>,
+}
+
+impl<'d, M> Sizer<'d, M> {
+    pub(super) fn new(d: &'d Document, m: M) -> Self {
+        Self { d, m, memo: Default::default() }
+    }
 }
 
 impl<M: AutoText> Sizer<'_, M> {
@@ -1537,6 +1548,12 @@ impl<M: AutoText> Sizer<'_, M> {
         depth: usize,
         room: f32,
     ) -> egui::Vec2 {
+        let memo_key = (r, size.x.to_bits(), size.y.to_bits(), scale.to_bits(), auto, room.to_bits());
+        if depth > 0 {
+            if let Some(&cached) = self.memo.get(&memo_key) {
+                return cached;
+            }
+        }
         let d = self.d;
         let pad = |name: &str, along: f32| {
             let u = child_of_class(d, r, "UIPadding")
@@ -1745,7 +1762,11 @@ impl<M: AutoText> Sizer<'_, M> {
                 ext = ext.max(at + egui::vec2(s.x * (1.0 - anchor[0]), s.y * (1.0 - anchor[1])));
             }
         }
-        egui::vec2(ext.x + pl + pr, ext.y + pt + pb)
+        let out = egui::vec2(ext.x + pl + pr, ext.y + pt + pb);
+        if depth > 0 {
+            self.memo.insert(memo_key, out);
+        }
+        out
     }
 
     /// A child's size as its AutomaticSize parent (growing on `auto`'s axes)
@@ -1809,7 +1830,9 @@ impl<M: AutoText> Sizer<'_, M> {
         }
         for ((k, s), r) in kids.iter().zip(sizes.iter_mut()).zip(&ratios) {
             if *r > 0.0 {
-                s.x += room * r / sum;
+                let mx = child_of_class(d, *k, "UISizeConstraint")
+                    .map_or(f32::INFINITY, |c| vec2(d, c, "MaxSize", [f32::INFINITY, f32::INFINITY])[0] * scale);
+                s.x = (s.x + room * r / sum).min(mx);
                 if enum_u32(d.prop(*k, "AutomaticSize")).unwrap_or(0) & 2 != 0 {
                     s.y = self.height_at_width(*k, s.x, parent, scale, depth);
                 }
@@ -1925,18 +1948,18 @@ impl<M: AutoText> Sizer<'_, M> {
                 Some(c) if auto & 1 != 0 => room.min(vec2(d, c, "MaxSize", [f32::INFINITY, f32::INFINITY])[0] * scale),
                 _ => room,
             };
+            let old_x = size.x;
             let c = self.content_size_in(r, size, scale, auto, depth, room);
             if auto & 1 != 0 {
                 size.x = size.x.max(c.x);
             }
-            if auto == 3 {
+            if auto == 3 && size.x > old_x {
                 // Growing on both axes, the content is laid out again at the
                 // width it settled on: children sized by Scale on X and
                 // wrapped text take that width, and the height is what they
-                // need there. (Measured at the old width, ExpChat's
-                // translation notice wrapped a character per line, 1534 px
-                // tall.)
-                let c = self.content_size_in(r, size, scale, auto, depth, room);
+                // need there. Freezing X (auto = 2) keeps nested XY containers
+                // bounded together with the per-Sizer memo.
+                let c = self.content_size_in(r, size, scale, 2, depth, size.x);
                 size.y = size.y.max(c.y);
             } else if auto & 2 != 0 {
                 size.y = size.y.max(c.y);

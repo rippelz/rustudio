@@ -348,13 +348,8 @@ camera 75 → 100 with the 2° tolerance unchanged.
 
 StudioDeviceSimulatorService:GetDeviceAsync (a cloud plugin's
 `Photo.SceneControl` emulatorEnforcement errored "not a valid member" on
-Play) answers `"default"`: Studio's getDeviceAsync yields the device
-emulator's current device id, which is
-`StudioDeviceEmulator::DefaultEmulationDeviceId` ("default") while no device
-is emulated (read from the macOS binary: yieldCurrentDeviceId 0x10182124a,
-initializeEmulationMode 0x10181b2a0;
-crates/rustudio-engine/src/domains/testing_studio.rs). rustudio never
-emulates a device. Still open: the service's other 16 members
+Play) answers `"default"` when no device is emulated
+(`crates/rustudio-engine/src/domains/testing_studio.rs`). Still open: the service's other 16 members
 (GetDeviceInfoAsync, GetDeviceListAsync, SetDeviceAsync, Get/Set
 Orientation / Resolution / PixelDensity / ScalingMode `…Async`,
 Create/Remove/UpdateDeviceAsync, StopSimulationAsync, ConfigurationChanged),
