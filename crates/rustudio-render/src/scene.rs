@@ -407,6 +407,14 @@ fn style_prop(name: &str) -> bool {
     )
 }
 
+/// `Scene::rig_relevant`'s answers within one `apply`: the models holding
+/// a skinned part (worked out on the first joint asked about) and each
+/// model found rigged or not.
+#[derive(Default)]
+struct RiggedModels {
+    skinned: Option<HashSet<Ref>>,
+    verdicts: HashMap<Ref, bool>,
+}
 /// The parts to draw, kept up to date from the document's change journal so
 /// only changed parts are re-read each frame.
 #[derive(Default)]
@@ -660,9 +668,11 @@ impl Scene {
         // Parts whose SurfaceAppearance Color changed: only the tint is re-read.
         let mut retinted: std::collections::HashSet<Ref> = Default::default();
         let cframe = rbx_dom_weak::ustr("CFrame");
-        // A Bone / joint / FaceControls added, removed, renamed or re-pointed:
-        // skinned parts look their Bones up again and are redrawn.
+        // A Bone / joint / FaceControls added, removed, renamed or re-pointed
+        // in a rigged model: skinned parts look their Bones up again and are
+        // redrawn (`rigged`: models found rigged or not, this call).
         let mut rig = false;
+        let mut rigged = RiggedModels::default();
         let marks_scope = rustudio_core::bench::scope("ss_marks");
         for m in marks {
             match *m {
@@ -683,7 +693,9 @@ impl Scene {
                     if matches!(name.as_str(), "Name" | "Part0" | "Part1" | "Enabled" | "C0" | "C1" | "Attachment0" | "Attachment1")
                         && doc.class_of(r).is_some_and(|c| crate::skin::rig_class(&c))
                     {
-                        rig = true;
+                        if !rig {
+                            rig = self.rig_relevant(doc, r, &mut rigged);
+                        }
                     }
                     if self.index.contains_key(&r) {
                         if name == cframe {
@@ -709,7 +721,7 @@ impl Scene {
                 doc::Mark::Tree(r) => {
                     for d in doc.subtree(r) {
                         if !rig && doc.class_any(d).is_some_and(|c| crate::skin::rig_class(&c)) {
-                            rig = true;
+                            rig = self.rig_relevant(doc, d, &mut rigged);
                         }
                         if self.index.contains_key(&d)
                             || doc.class_of(d).is_some_and(|c| self.is_part_class(c))
@@ -828,6 +840,58 @@ impl Scene {
             self.bounds[i] = bound_of(p);
             self.changes.moved.push(r);
         }
+    }
+
+    /// Whether a change to rig-class instance `x` can change any skinned
+    /// part's bone lookup: a Bone or FaceControls always; a rigid joint only
+    /// in or joining a rigged model (one holding a skinned part, or a
+    /// Humanoid / AnimationController's model, whose parts may not be
+    /// skinned yet). A map's welds breaking every frame redrew every
+    /// skinned body part around (measured: ~130 bone lookups a second,
+    /// 0.5 s of skin_lookup in 240 s's slowest frames, with a few dozen
+    /// avatars about).
+    fn rig_relevant(&self, doc: &Document, x: Ref, rigged: &mut RiggedModels) -> bool {
+        let Some(inst) = doc.instance_any(x) else { return false };
+        if !rustudio_core::body::is_rigid_joint(inst.class.as_str()) {
+            return true;
+        }
+        let skinned = rigged.skinned.get_or_insert_with(|| {
+            self.parts.iter().filter(|p| p.skinned).filter_map(|p| doc.dom.get_by_ref(p.r).map(|i| i.parent())).collect()
+        });
+        let verdicts = &mut rigged.verdicts;
+        let mut is_rigged = |m: Ref| -> bool {
+            if m.is_none() {
+                return false;
+            }
+            *verdicts.entry(m).or_insert_with(|| {
+                skinned.contains(&m)
+                    || doc.dom.get_by_ref(m).is_some_and(|i| {
+                        doc::is_a(&i.class, "Model")
+                            && i.children().iter().any(|c| {
+                                doc.class_of(*c).is_some_and(|c| c == "Humanoid" || c == "AnimationController")
+                            })
+                    })
+            })
+        };
+        let parent = |r: Ref| doc.instance_any(r).map_or(Ref::none(), |i| i.parent());
+        let joined = |key: &str| match inst.properties.get(&rbx_dom_weak::ustr(key)) {
+            Some(Variant::Ref(r)) => *r,
+            _ => Ref::none(),
+        };
+        for p in [joined("Part0"), joined("Part1"), parent(joined("Attachment0")), parent(joined("Attachment1"))] {
+            if p.is_some() && is_rigged(parent(p)) {
+                return true;
+            }
+        }
+        // (a Motor6D under a body part: the character above it)
+        let mut cur = inst.parent();
+        while let Some(i) = doc.dom.get_by_ref(cur) {
+            if is_rigged(cur) {
+                return true;
+            }
+            cur = i.parent();
+        }
+        false
     }
 
     pub fn get(&self, r: Ref) -> Option<&ScenePart> {
@@ -1661,5 +1725,61 @@ mod tests {
         assert_eq!(scene.parts.len(), 1);
         assert_eq!(scene.parts[0].r, part);
         assert_eq!(scene.parts[0].layer, Some(live));
+    }
+
+    /// A weld of a map breaking (removed, disabled) is no rig change for
+    /// the skinned parts around: they keep their lookups and are not
+    /// re-read. A joint of their own model still is.
+    #[test]
+    fn a_map_weld_breaking_leaves_skinned_parts_alone() {
+        use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let at = |y: f32| Variant::CFrame(CFrame::new(Vector3::new(0.0, y, 0.0), Matrix3::identity()));
+        let avatar = doc.insert(ws, InstanceBuilder::new("Model").with_name("Avatar"));
+        doc.insert(avatar, InstanceBuilder::new("Humanoid"));
+        let head = doc.insert(
+            avatar,
+            InstanceBuilder::new("MeshPart")
+                .with_name("Head")
+                .with_property("MeshId", Variant::String("rbxassetid://4".into()))
+                .with_property("CFrame", at(5.0)),
+        );
+        let torso = doc.insert(avatar, InstanceBuilder::new("Part").with_name("Torso").with_property("CFrame", at(3.0)));
+        doc.insert(head, InstanceBuilder::new("Bone").with_name("Jaw").with_property("CFrame", at(0.0)));
+        let neck = doc.insert(
+            head,
+            InstanceBuilder::new("Motor6D")
+                .with_property("Part0", Variant::Ref(torso))
+                .with_property("Part1", Variant::Ref(head)),
+        );
+        let map = doc.insert(ws, InstanceBuilder::new("Model").with_name("Map"));
+        let wall = doc.insert(map, InstanceBuilder::new("Part").with_property("CFrame", at(0.0)));
+        let roof = doc.insert(map, InstanceBuilder::new("Part").with_property("CFrame", at(10.0)));
+        let weld = |doc: &mut Document| {
+            doc.insert(
+                wall,
+                InstanceBuilder::new("WeldConstraint")
+                    .with_property("Part0", Variant::Ref(wall))
+                    .with_property("Part1", Variant::Ref(roof)),
+            )
+        };
+        let w1 = weld(&mut doc);
+        let w2 = weld(&mut doc);
+        let mut scene = Scene::default();
+        scene.sync(&mut doc);
+        scene.take_changes();
+        assert!(scene.get(head).is_some_and(|p| p.skinned));
+
+        doc.remove(&[w1]);
+        doc.set_prop_live(w2, rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
+        scene.sync(&mut doc);
+        let c = scene.take_changes();
+        assert!(!c.changed.contains(&head), "a map weld re-read the skinned head: {:?}", c.changed);
+
+        doc.set_prop_live(neck, rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
+        scene.sync(&mut doc);
+        let c = scene.take_changes();
+        assert_eq!(c.changed, vec![head]);
     }
 }

@@ -1484,6 +1484,11 @@ impl Document {
         self.dom.get_by_ref(r).or_else(|| self.limbo.get_by_ref(r)).map(|i| i.class)
     }
 
+    /// The instance, also when removed to limbo (its properties still read).
+    pub fn instance_any(&self, r: Ref) -> Option<&rbx_dom_weak::Instance> {
+        self.dom.get_by_ref(r).or_else(|| self.limbo.get_by_ref(r))
+    }
+
     /// Reads a property, falling back to the class default.
     #[inline]
     pub fn prop(&self, r: Ref, name: &str) -> Option<Variant> {
