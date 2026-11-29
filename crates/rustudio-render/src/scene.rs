@@ -878,7 +878,16 @@ impl Scene {
             Some(Variant::Ref(r)) => *r,
             _ => Ref::none(),
         };
-        for p in [joined("Part0"), joined("Part1"), parent(joined("Attachment0")), parent(joined("Attachment1"))] {
+        let joined2 = |a: &str, b: &str| {
+            let r = joined(a);
+            if r.is_some() { r } else { joined(b) }
+        };
+        for p in [
+            joined2("Part0", "Part0Internal"),
+            joined2("Part1", "Part1Internal"),
+            parent(joined("Attachment0")),
+            parent(joined("Attachment1")),
+        ] {
             if p.is_some() && is_rigged(parent(p)) {
                 return true;
             }

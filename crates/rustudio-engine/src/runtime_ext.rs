@@ -4796,6 +4796,13 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
                     || changed_boxes.contains(r)
                     || roots.contains(r)
                     || layout_ancestor_dirty(w.d(), &roots, *r)
+                    || (layout_updated
+                        && w.input.gui_layout.get(r).is_some_and(|b| {
+                            w.scroll_seen.get(r).is_none_or(|&(c, win)| {
+                                b.canvas.is_some_and(|bc| bc != c)
+                                    || b.window.is_some_and(|bw| bw != win)
+                            })
+                        }))
                 {
                     return true;
                 }

@@ -289,6 +289,9 @@ pub struct World {
     /// The last collector pass stopped at its time budget (mech::GC_PASS_MS)
     /// with candidates left: the next pass is due at once.
     pub gc_cut: bool,
+    /// Persistent sweep queue so multi-pass collection visits every orphan
+    /// once per sweep without livelocking on a prefix of held orphans.
+    gc_queue: Vec<Ref>,
     /// Unparented targets kept alive by Instance `Variant::Ref` properties
     /// (e.g. `VRInventorySelector.SelectionImageObject = selectorImage`).
     // Indexed by owner so collecting an unrelated instance takes one lookup.
@@ -804,6 +807,7 @@ impl World {
             orphans_seen: 0,
             gc_busy: true,
             gc_cut: false,
+            gc_queue: Vec::new(),
             prop_ref_edges: HashMap::new(),
             prop_ref_counts: HashMap::new(),
             core_scripts: Default::default(),
@@ -7494,7 +7498,9 @@ impl Runtime {
         }
         for r in c.fresh.drain(..) {
             if w.d().dom.get_by_ref(r).is_some_and(|i| i.parent().is_none()) {
-                w.orphans.insert(r);
+                if w.orphans.insert(r) && !w.gc_queue.is_empty() {
+                    w.gc_queue.push(r);
+                }
             }
         }
         // Many new unparented instances since the last pass: garbage is
@@ -7503,22 +7509,29 @@ impl Runtime {
         let arrived = w.orphans.len().saturating_sub(w.orphans_seen) >= mech::GC_BUSY_ORPHANS;
         w.gc_cut = false;
         if w.orphans.is_empty() {
+            w.gc_queue.clear();
             w.orphans_seen = 0;
             w.gc_busy = false;
             return Vec::new();
         }
+        if w.gc_queue.is_empty() {
+            let World { gc_queue, orphans, .. } = &mut *w;
+            gc_queue.extend(orphans.iter().copied());
+        }
         let root = w.d().dom.root_ref();
-        let candidates: Vec<Ref> = w.orphans.iter().copied().collect();
         let mut looked = 0usize;
         let mut freed: Vec<Ref> = Vec::new();
         let mut subtree = Vec::new();
         let started = Instant::now();
         let limit = Duration::from_secs_f64(mech::GC_PASS_MS / 1000.0);
-        for r in candidates {
+        let deterministic = rbx_dom_weak::deterministic();
+        while let Some(r) = w.gc_queue.pop() {
             if looked >= budget {
+                w.gc_queue.push(r);
                 break;
             }
-            if started.elapsed() >= limit {
+            if looked > 0 && !deterministic && started.elapsed() >= limit {
+                w.gc_queue.push(r);
                 w.gc_cut = true;
                 break;
             }

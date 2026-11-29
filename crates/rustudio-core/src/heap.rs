@@ -23,19 +23,22 @@ pub fn trim() {
 /// `malloc_trim(0)` walks glibc's arenas synchronously and stalled the main
 /// thread for 28–42 ms whenever a burst of asset loading settled.
 fn trim_async() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("rustudio-heap-trim".into())
-        .spawn(|| {
-            trim();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("rustudio-heap-trim".into())
+            .spawn(|| {
+                trim();
+                RUNNING.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
             RUNNING.store(false, Ordering::Release);
-        });
-    if spawned.is_err() {
-        RUNNING.store(false, Ordering::Release);
+        }
     }
 }
 

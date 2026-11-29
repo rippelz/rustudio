@@ -1828,9 +1828,10 @@ end
 local function step_styles(style_rev, w, h, hover_sig)
     local links = tracked.StyleLink
     if next(links) == nil and next(styled) == nil then
-        if next(watched_sheets) then
+        if next(watched_sheets) or next(match_cache) then
             table.clear(watched_sheets)
             table.clear(sheet_cache)
+            table.clear(match_cache)
             G.style_watch_reset({}, {})
         end
         styles_dirty = false
@@ -1998,11 +1999,13 @@ local function step_styles(style_rev, w, h, hover_sig)
     if selected then table.insert(focused_list, selected) end
     if gs_state.selected_core then table.insert(focused_list, gs_state.selected_core) end
     local refreshed = {} -- mm → true once its specs match this restyle
+    local ran_links = {} -- links that actually ran (non-skipped) this restyle
     for _, al in active_links do
         local sheet, root = al.sheet, al.root
         local mm = sheet_rules(sheet)
         for _, item in mm.sheets do watched_sheets[item] = true end
         if not al.skip then
+            ran_links[al.link] = true
             local rules, sheets, order, tok = mm.rules, mm.sheets, mm.order, mm.tok
             local specs = mm.specs
             if not refreshed[mm] then
@@ -2196,6 +2199,12 @@ local function step_styles(style_rev, w, h, hover_sig)
         last_style_rev = new_srev
     elseif new_srev ~= last_style_rev then
         styles_dirty = true
+    end
+    for link in match_cache do
+        if not ran_links[link] then match_cache[link] = nil end
+    end
+    for sheet in sheet_cache do
+        if not watched_sheets[sheet] then sheet_cache[sheet] = nil end
     end
     local tree_roots, sheet_roots = style_watch_roots(links)
     G.style_watch_reset(tree_roots, sheet_roots)

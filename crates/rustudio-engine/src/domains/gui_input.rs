@@ -1328,16 +1328,23 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                     if !matching {
                         continue;
                     }
-                    // Destroyed: where it was (its nearest root and the
-                    // roots above that one).
-                    let roots = match (live, member) {
-                        (true, _) => roots_above(r),
-                        (false, Some(near)) => roots_above(near),
-                        (false, None) => continue,
-                    };
-                    if !roots.is_empty() {
-                        any_changed = true;
-                        dirty.extend(roots.iter().copied());
+                    // Dirty both current ancestors (if live) and where it used
+                    // to live (`member`), so reparenting out or `:Destroy()`
+                    // (which leaves the instance in `d.dom` as an orphan)
+                    // invalidates the old root's match_cache too.
+                    if live {
+                        let roots = roots_above(r);
+                        if !roots.is_empty() {
+                            any_changed = true;
+                            dirty.extend(roots.iter().copied());
+                        }
+                    }
+                    if let Some(near) = member {
+                        let roots = roots_above(near);
+                        if !roots.is_empty() {
+                            any_changed = true;
+                            dirty.extend(roots.iter().copied());
+                        }
                     }
                 }
                 (any_changed, sheets_changed, dirty)

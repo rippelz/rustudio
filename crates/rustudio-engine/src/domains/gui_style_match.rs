@@ -68,22 +68,9 @@ pub(crate) fn parse_selector(s: &str) -> Vec<Vec<Step>> {
     for alt_raw in s.split(',') {
         let mut steps = Vec::new();
         let mut rel = Rel::Desc;
-        // Expand `::` and `>` with surrounding spaces, matching Luau's gsub.
-        let mut expanded = String::with_capacity(alt_raw.len() + 8);
-        let bytes = alt_raw.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':' {
-                expanded.push_str(" :: ");
-                i += 2;
-            } else if bytes[i] == b'>' {
-                expanded.push_str(" > ");
-                i += 1;
-            } else {
-                expanded.push(bytes[i] as char);
-                i += 1;
-            }
-        }
+        // Expand `::` and `>` with surrounding spaces, matching Luau's gsub
+        // without corrupting multi-byte UTF-8 characters.
+        let expanded = alt_raw.replace("::", " :: ").replace('>', " > ");
         for tok in expanded.split_ascii_whitespace() {
             match tok {
                 ">" => rel = Rel::Child,
