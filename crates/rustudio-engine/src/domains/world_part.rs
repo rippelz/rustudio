@@ -469,22 +469,25 @@ impl Graph {
             }
         }
         if removed {
-            self.regroup(d, dp);
+            self.regroup(d, dp, &dj);
         } else {
             self.merge_in(d, dp, &dj, &added);
         }
     }
 
     /// Redoes the assemblies of `dp`'s parts (and any its joints now reach).
-    fn regroup(&mut self, d: &Document, dp: HashSet<Ref>) {
+    fn regroup(&mut self, d: &Document, dp: HashSet<Ref>, dj: &HashSet<Ref>) {
         let mut todo: Vec<Ref> = Vec::new();
         let mut queued: HashSet<Ref> = HashSet::new();
-        for p in dp {
-            self.dissolve(p, &mut todo, &mut queued);
+        let mut was: HashMap<Ref, (usize, usize)> = HashMap::new();
+        let mut olds = 0;
+        for &p in &dp {
+            self.dissolve(p, &mut todo, &mut queued, &mut was, &mut olds);
             if queued.insert(p) {
                 todo.push(p);
             }
         }
+        let mut keys = MemberKeys::default();
         let mut done: HashSet<Ref> = HashSet::new();
         let mut i = 0;
         while i < todo.len() {
@@ -502,13 +505,13 @@ impl Graph {
                 let next: Vec<Ref> = self.rigid.get(&p).cloned().unwrap_or_default();
                 for q in next {
                     // (a part whose assembly wasn't marked joins this one now)
-                    self.dissolve(q, &mut todo, &mut queued);
+                    self.dissolve(q, &mut todo, &mut queued, &mut was, &mut olds);
                     if done.insert(q) {
                         comp.push(q);
                     }
                 }
             }
-            self.sort_members(d, &mut comp);
+            let comp = self.order_split(d, comp, &dp, dj, &was, &mut keys);
             let gi = match self.free.pop() {
                 Some(gi) => gi,
                 None => {
@@ -523,17 +526,90 @@ impl Graph {
             self.roots[gi] = pick_root(d, &comp);
             self.groups[gi] = comp;
         }
+        // (a part no assembly took back has no rigid joint left: no first one)
+        for p in queued {
+            if !self.group.contains_key(&p) {
+                self.best.remove(&p);
+            }
+        }
     }
 
-    /// Takes `p`'s assembly apart, queueing its parts to be grouped again.
-    fn dissolve(&mut self, p: Ref, todo: &mut Vec<Ref>, queued: &mut HashSet<Ref>) {
+    /// Orders a regrouped assembly's parts. A piece of one old assembly
+    /// (a welded map coming apart: a weld removed, a part destroyed) keeps
+    /// its parts' old order, since removing joints shifts the remaining
+    /// ones' places alike, and only the parts whose first joint changed
+    /// (all in `dp`) or that are new to it are keyed and slotted in, so a
+    /// map losing welds every frame isn't keyed and sorted whole for each.
+    /// Anything else (pieces of several assemblies, mostly new parts) is
+    /// sorted in full.
+    fn order_split(
+        &mut self,
+        d: &Document,
+        mut comp: Vec<Ref>,
+        dp: &HashSet<Ref>,
+        dj: &HashSet<Ref>,
+        was: &HashMap<Ref, (usize, usize)>,
+        keys: &mut MemberKeys,
+    ) -> Vec<Ref> {
+        let mut src: Option<usize> = None;
+        let mut kept: Vec<(usize, Ref)> = Vec::with_capacity(comp.len());
+        let mut fresh: Vec<Ref> = Vec::new();
+        for &p in &comp {
+            let old = was.get(&p).copied().filter(|_| {
+                self.best.contains_key(&p) && !(dp.contains(&p) && keys.updated(self, d, p, dj).1)
+            });
+            match old {
+                Some((gi, at)) if src.is_none_or(|s| s == gi) => {
+                    src = Some(gi);
+                    kept.push((at, p));
+                }
+                Some(_) => {
+                    self.sort_members(d, &mut comp);
+                    return comp;
+                }
+                None => fresh.push(p),
+            }
+        }
+        if fresh.len() * 8 > comp.len() {
+            self.sort_members(d, &mut comp);
+            return comp;
+        }
+        kept.sort_unstable_by_key(|(at, _)| *at);
+        let mut base: Vec<Ref> = kept.into_iter().map(|(_, p)| p).collect();
+        let mut keyed: Vec<(Option<(MemberKey, Ref)>, Ref)> =
+            fresh.into_iter().map(|p| (keys.cached(self, d, p, dj), p)).collect();
+        keyed.sort_by(|a, b| a.0.as_ref().map(|k| &k.0).cmp(&b.0.as_ref().map(|k| &k.0)));
+        for (k, p) in keyed {
+            let key = k.as_ref().map(|k| &k.0);
+            let at = base.partition_point(|m| keys.cached(self, d, *m, dj).as_ref().map(|k| &k.0) <= key);
+            base.insert(at, p);
+            match k {
+                Some((_, j)) => self.best.insert(p, j),
+                None => self.best.remove(&p),
+            };
+        }
+        base
+    }
+
+    /// Takes `p`'s assembly apart, queueing its parts to be grouped again;
+    /// `was` notes each part's old assembly (numbered in `olds`) and place.
+    fn dissolve(
+        &mut self,
+        p: Ref,
+        todo: &mut Vec<Ref>,
+        queued: &mut HashSet<Ref>,
+        was: &mut HashMap<Ref, (usize, usize)>,
+        olds: &mut usize,
+    ) {
         let Some(gi) = self.group.remove(&p) else { return };
         let members = std::mem::take(&mut self.groups[gi]);
         self.roots[gi] = (Ref::none(), false);
         self.free.push(gi);
-        for m in members {
+        let id = *olds;
+        *olds += 1;
+        for (at, m) in members.into_iter().enumerate() {
             self.group.remove(&m);
-            self.best.remove(&m);
+            was.insert(m, (id, at));
             if queued.insert(m) {
                 todo.push(m);
             }
@@ -2393,5 +2469,66 @@ mod tests {
             "#,
         )
         .unwrap();
+    }
+
+    /// A welded map coming apart piece by piece keeps each split assembly's
+    /// order instead of re-sorting it: after every removal the graph still
+    /// equals a full build, root and member order included.
+    #[test]
+    fn a_welded_map_coming_apart_matches_full_build() {
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(Document::new_place(), RunMode::Run));
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            local s = 777
+            local function rnd(n) s = (s * 1103515245 + 12345) % 2147483648 return s % n + 1 end
+            local map = Instance.new('Model') map.Name = 'Map'
+            local floors = {}
+            for f = 1, 3 do local m = Instance.new('Model') m.Name = 'Floor' .. f m.Parent = map table.insert(floors, m) end
+            local base = Instance.new('Part') base.Anchored = true base.Parent = map
+            local parts, welds = {}, {}
+            local function weld(a, b)
+                local w = Instance.new(if rnd(3) == 1 then 'Weld' else 'WeldConstraint')
+                w.Part0, w.Part1 = a, b
+                w.Parent = if rnd(2) == 1 then a else floors[rnd(#floors)]
+                table.insert(welds, w)
+            end
+            for i = 1, 160 do
+                local p = Instance.new('Part')
+                p.Size = Vector3.new(rnd(4), 1, 1)
+                p.Parent = floors[rnd(#floors)]
+                if i > 1 then weld(parts[i - 1], p) end
+                if i > 8 and rnd(3) == 1 then weld(parts[rnd(i - 1)], p) end
+                if rnd(10) == 1 then weld(base, p) end
+                table.insert(parts, p)
+            end
+            map.Parent = workspace
+            _G.step = function()
+                local k = rnd(10)
+                _G.last = k
+                if k <= 5 and #welds > 0 then
+                    table.remove(welds, rnd(#welds)):Destroy()
+                elseif k == 6 and #welds > 0 then
+                    local w = welds[rnd(#welds)] w.Enabled = not w.Enabled
+                elseif k == 7 and #parts > 0 then
+                    table.remove(parts, rnd(#parts)):Destroy()
+                elseif k == 8 and #welds > 0 then
+                    welds[rnd(#welds)].Parent = floors[rnd(#floors)]
+                elseif k == 9 and #parts > 1 then
+                    weld(parts[rnd(#parts)], parts[rnd(#parts)])
+                else
+                    local p = parts[rnd(#parts)] if p then p.Anchored = not p.Anchored end
+                end
+            end
+        "#).exec().unwrap();
+        let step: mlua::Function = rt.lua.globals().get("step").unwrap();
+        for i in 0..400 {
+            let _ = step.call::<()>(());
+            let w = rt.world_mut().unwrap();
+            let d = w.d();
+            let diff = with_graph(d, |g| g.diff(&build(d)));
+            let last: i64 = rt.lua.globals().get("last").unwrap_or(0);
+            assert!(diff.is_empty(), "step {i} (kind {last}): {}", diff.join("\n"));
+        }
     }
 }
