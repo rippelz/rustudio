@@ -1076,70 +1076,83 @@ impl TagCache {
     }
 }
 
-pub(super) fn tagged(lua: &Lua, tag: &str) -> mlua::Result<Vec<Ref>> {
+fn ensure_tag_cache(lua: &Lua) {
     if lua.app_data_ref::<TagCache>().is_none() {
         lua.set_app_data(TagCache::default());
     }
-    let mut w = world(lua)?;
-    let d = w.dm();
-    let marks = d.marks_for(doc::Reader::Tags);
+}
+
+fn sync_tag_cache<'a>(lua: &'a Lua, d: &mut Document) -> mlua::Result<mlua::AppDataRefMut<'a, TagCache>> {
     let mut c = lua
         .app_data_mut::<TagCache>()
         .ok_or_else(|| rt_err("tag cache missing"))?;
     let key = ustr("Tags");
     let root = d.dom.root_ref();
-    let in_dm = |x: Ref| x == root || d.is_ancestor(root, x);
-    let marks = if c.doc_id != d.id || !c.valid { doc::Marks::All } else { marks };
-    match marks {
-        doc::Marks::All => {
-            c.by_tag.clear();
-            c.of.clear();
-            for i in d.dom.descendants() {
-                let t = tags_in(i.properties.get(&key));
-                if !t.is_empty() {
-                    c.set(i.referent(), t);
+    let in_dm = |d: &Document, x: Ref| x == root || d.is_ancestor(root, x);
+    let need_all = c.doc_id != d.id || !c.valid;
+    let mut tree_marks: Vec<Ref> = Vec::new();
+    let mut prop_marks: Vec<Ref> = Vec::new();
+    let incremental = if need_all {
+        d.discard_marks_for(doc::Reader::Tags);
+        false
+    } else {
+        d.visit_marks_for(doc::Reader::Tags, |mk| match *mk {
+            doc::Mark::Tree(r) => tree_marks.push(r),
+            doc::Mark::Prop(r, n) if n == key => prop_marks.push(r),
+            _ => {}
+        })
+    };
+    if !incremental {
+        c.by_tag.clear();
+        c.of.clear();
+        for i in d.dom.descendants() {
+            let t = tags_in(i.properties.get(&key));
+            if !t.is_empty() {
+                c.set(i.referent(), t);
+            }
+        }
+        c.doc_id = d.id;
+        c.valid = true;
+    } else {
+        for r in tree_marks {
+            let inside = in_dm(d, r);
+            for x in d.subtree(r) {
+                if inside {
+                    let t = d
+                        .dom
+                        .get_by_ref(x)
+                        .map(|i| tags_in(i.properties.get(&key)))
+                        .unwrap_or_default();
+                    if !t.is_empty() || c.of.contains_key(&x) {
+                        c.set(x, t);
+                    }
+                } else if c.of.contains_key(&x) {
+                    c.set(x, Vec::new());
                 }
             }
-            c.doc_id = d.id;
-            c.valid = true;
         }
-        doc::Marks::Some(m) => {
-            for mk in m {
-                match mk {
-                    doc::Mark::Tree(r) => {
-                        let inside = in_dm(r);
-                        for x in d.subtree(r) {
-                            if inside {
-                                let t = d
-                                    .dom
-                                    .get_by_ref(x)
-                                    .map(|i| tags_in(i.properties.get(&key)))
-                                    .unwrap_or_default();
-                                if !t.is_empty() || c.of.contains_key(&x) {
-                                    c.set(x, t);
-                                }
-                            } else if c.of.contains_key(&x) {
-                                c.set(x, Vec::new());
-                            }
-                        }
-                    }
-                    doc::Mark::Prop(r, n) if n.as_str() == "Tags" => {
-                        if in_dm(r) {
-                            let t = d
-                                .dom
-                                .get_by_ref(r)
-                                .map(|i| tags_in(i.properties.get(&key)))
-                                .unwrap_or_default();
-                            c.set(r, t);
-                        } else if c.of.contains_key(&r) {
-                            c.set(r, Vec::new());
-                        }
-                    }
-                    _ => {}
-                }
+        for r in prop_marks {
+            if in_dm(d, r) {
+                let t = d
+                    .dom
+                    .get_by_ref(r)
+                    .map(|i| tags_in(i.properties.get(&key)))
+                    .unwrap_or_default();
+                c.set(r, t);
+            } else if c.of.contains_key(&r) {
+                c.set(r, Vec::new());
             }
         }
     }
+    Ok(c)
+}
+
+pub(super) fn tagged(lua: &Lua, tag: &str) -> mlua::Result<Vec<Ref>> {
+    ensure_tag_cache(lua);
+    let mut w = world(lua)?;
+    let d = w.dm();
+    let root = d.dom.root_ref();
+    let mut c = sync_tag_cache(lua, d)?;
     let c = &mut *c;
     Ok(match c.by_tag.get_mut(tag) {
         Some(e) => {
@@ -1147,7 +1160,7 @@ pub(super) fn tagged(lua: &Lua, tag: &str) -> mlua::Result<Vec<Ref>> {
             let (list, set, _) = e;
             let of = &mut c.of;
             list.retain(|r| {
-                let keep = set.contains(r) && d.dom.get_by_ref(*r).is_some() && in_dm(*r);
+                let keep = set.contains(r) && d.dom.get_by_ref(*r).is_some() && (*r == root || d.is_ancestor(root, *r));
                 if !keep && set.remove(r) {
                     of.remove(r);
                 }
@@ -1158,6 +1171,35 @@ pub(super) fn tagged(lua: &Lua, tag: &str) -> mlua::Result<Vec<Ref>> {
         }
         None => Vec::new(),
     })
+}
+
+pub(super) fn all_tags(lua: &Lua) -> mlua::Result<Vec<String>> {
+    ensure_tag_cache(lua);
+    let mut w = world(lua)?;
+    let d = w.dm();
+    let root = d.dom.root_ref();
+    let mut c = sync_tag_cache(lua, d)?;
+    let c = &mut *c;
+    let of = &mut c.of;
+    let mut out: Vec<String> = Vec::new();
+    c.by_tag.retain(|tag, (list, set, dirty)| {
+        list.retain(|r| {
+            let keep = set.contains(r) && d.dom.get_by_ref(*r).is_some() && (*r == root || d.is_ancestor(root, *r));
+            if !keep && set.remove(r) {
+                of.remove(r);
+            }
+            keep
+        });
+        *dirty = false;
+        if !list.is_empty() {
+            out.push(tag.clone());
+            true
+        } else {
+            false
+        }
+    });
+    out.sort();
+    Ok(out)
 }
 
 type TerrainQuery = (Ref, std::sync::Arc<rustudio_core::terrain::Voxels>, Option<([f32; 3], [f32; 3])>);
@@ -6624,22 +6666,7 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             one(Value::Table(list(lua, found)?))
         }
         "GetAllTags" => {
-            let mut all: Vec<String> = {
-                let w = world(lua)?;
-                let d = w.d();
-                d.dom
-                    .descendants()
-                    .filter_map(|i| match i.properties.get(&ustr("Tags")) {
-                        Some(Variant::Tags(t)) => {
-                            Some(t.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-                        }
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect()
-            };
-            all.sort();
-            all.dedup();
+            let all = all_tags(lua)?;
             one(Value::Table(lua.create_sequence_from(all)?))
         }
         "GetInstanceAddedSignal" | "GetInstanceRemovedSignal" => {

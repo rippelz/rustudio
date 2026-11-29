@@ -2060,7 +2060,9 @@ fn parse_upload_budget(v: Option<&str>) -> usize {
     }
 }
 
-fn sync_decode() -> bool {
+/// Whether asset work runs in the requesting frame (fixed-step captures,
+/// RUSTUDIO_SYNC_DECODE) rather than on worker threads.
+pub fn sync_decode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // Fixed-step captures must not race wall-clock workers. Decode and upload
     // in the requesting frame, rather than blocking workers whose memory

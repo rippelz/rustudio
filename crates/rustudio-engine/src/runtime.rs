@@ -10737,6 +10737,33 @@ mod weld_offset_tests {
     }
 
     #[test]
+    fn collection_service_get_all_tags_tracks_add_remove_and_destroy() {
+        let out = run(
+            |_| {},
+            r#"
+            local CS = game:GetService("CollectionService")
+            local a = Instance.new("Part")
+            local b = Instance.new("Part")
+            a.Parent = workspace
+            b.Parent = workspace
+            CS:AddTag(a, "Beta")
+            CS:AddTag(a, "Alpha")
+            CS:AddTag(b, "Beta")
+            local t1 = table.concat(CS:GetAllTags(), ",")
+            CS:RemoveTag(a, "Alpha")
+            local t2 = table.concat(CS:GetAllTags(), ",")
+            a:Destroy()
+            local t3 = table.concat(CS:GetAllTags(), ",")
+            b:Destroy()
+            local t4 = table.concat(CS:GetAllTags(), ",")
+            print("TAGS", t1, "|", t2, "|", t3, "|", t4)
+            "#,
+        );
+        assert!(out.iter().all(|(l, _)| *l != Level::Error), "{out:?}");
+        assert_eq!(line(&out, "TAGS"), "Alpha,Beta | Beta | Beta |", "{out:?}");
+    }
+
+    #[test]
     fn require_module_error_prints_stack_trace() {
         let out = run(
             |d| {

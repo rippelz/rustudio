@@ -1129,10 +1129,50 @@ pub enum EnterPose {
     Replicated,
 }
 
+/// Whether a joint in Workspace needs an immediate pose walk on replication:
+/// false when either endpoint isn't in Workspace, both are anchored, or the
+/// endpoints already satisfy `Part0.CFrame * C0 * C1⁻¹ == Part1.CFrame`
+/// (`pose_close`). A map's welds streaming in after its parts, both of which
+/// were already there and posed by the sender, would otherwise walk the
+/// whole assembly (and force `Graph::sync`) on every arriving weld.
+fn replicated_joint_needs_pose(d: &Document, j: Ref) -> bool {
+    let Some((p0, p1, c0, c1)) = rustudio_core::body::joint_frames(d, j) else {
+        return false;
+    };
+    if p0 == p1 || !in_workspace(d, p0) || !in_workspace(d, p1) {
+        return false;
+    }
+    if anchored(d, p0) && anchored(d, p1) {
+        return false;
+    }
+    let (Some(xf0), Some(xf1)) = (xf(d, p0, "CFrame"), xf(d, p1, "CFrame")) else {
+        return false;
+    };
+    !pose_close(cf_mul(&cf_mul(&xf0, &c0), &cf_inv(&c1)), xf1)
+}
+
 pub(crate) fn entering_joint_moves(d: &Document, tree: &[Ref], how: EnterPose) -> Vec<(Ref, Xform)> {
-    if !tree.iter().any(|r| d.class_of(*r).is_some_and(|class| {
-        doc::is_a(&class, "BasePart") || poses_immediately(class.as_str())
-    })) {
+    let mut has_part = false;
+    let mut has_joint = false;
+    let mut has_unsatisfied_joint = false;
+    for &r in tree {
+        let Some(class) = d.class_of(r) else { continue };
+        if doc::is_a(&class, "BasePart") {
+            has_part = true;
+        } else if poses_immediately(class.as_str()) {
+            has_joint = true;
+            if how == EnterPose::Replicated && !has_unsatisfied_joint && replicated_joint_needs_pose(d, r) {
+                has_unsatisfied_joint = true;
+            }
+        }
+    }
+    if !has_part && !has_joint {
+        return Vec::new();
+    }
+    // Replicated joint-only arrivals (e.g. a map's Welds/Snaps streaming in
+    // after its Parts) whose endpoints are already at their welded CFrames
+    // cannot move anything; skip `with_graph` so the graph sync coalesces.
+    if how == EnterPose::Replicated && !has_part && !has_unsatisfied_joint {
         return Vec::new();
     }
     with_graph(d, |g| {
@@ -1145,10 +1185,15 @@ pub(crate) fn entering_joint_moves(d: &Document, tree: &[Ref], how: EnterPose) -
                 joints.extend(incident.iter().copied());
             }
         }
-        let edits = joints.into_iter()
+        let edits: HashMap<Ref, JointPoseEdit> = joints
+            .into_iter()
             .filter(|j| d.class_of(*j).is_some_and(|c| poses_immediately(c.as_str())))
+            .filter(|j| how != EnterPose::Replicated || replicated_joint_needs_pose(d, *j))
             .map(|j| (j, JointPoseEdit::Activate))
             .collect();
+        if edits.is_empty() {
+            return Vec::new();
+        }
         let arrived: Option<HashSet<Ref>> = (how == EnterPose::Replicated).then(|| tree.iter().copied().collect());
         joint_pose_moves(d, g, &edits, arrived.as_ref())
     })

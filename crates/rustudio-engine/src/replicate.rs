@@ -1146,6 +1146,32 @@ mod tests {
         assert_eq!(at, "5, 12, 0 5, 10, 0");
     }
 
+    /// Welds arriving via replication for Parts already in Workspace at their
+    /// welded CFrames (e.g. a map streaming Parts then Welds) do not walk the
+    /// assembly on every weld.
+    #[test]
+    fn welds_arriving_for_already_posed_map_do_not_walk_it() {
+        let (s, c, mut map) = pair();
+        s.lua.load("local m = Instance.new('Model') m.Name = 'Map'\n\
+            local base = Instance.new('Part') base.Name = 'Base' base.Anchored = true base.Parent = m\n\
+            for i = 1, 400 do local p = Instance.new('Part') p.Name = 'P' .. i p.Position = Vector3.new(i, 0, 0) p.Parent = m end\n\
+            m.Parent = workspace").exec().unwrap();
+        sync(&s, &c, &mut map, false);
+        // Now stream welds connecting the existing parts in a grid + chain.
+        s.lua.load("local m = workspace.Map local prev = m.Base\n\
+            for i = 1, 400 do local p = m['P' .. i]\n\
+              local w = Instance.new('Weld') w.Part0 = prev w.Part1 = p w.C0 = prev.CFrame:Inverse() * p.CFrame w.Parent = p\n\
+              if i > 1 then local w2 = Instance.new('Weld') w2.Part0 = m.Base w2.Part1 = p w2.C0 = m.Base.CFrame:Inverse() * p.CFrame w2.Parent = p end\n\
+              prev = p end").exec().unwrap();
+        let mut o = ops(&s);
+        rustudio_core::bench::take_sections();
+        drain_weld_map(&s, &c, &mut map, &mut o);
+        let walked: f64 = rustudio_core::bench::take_sections().iter().filter(|e| e.0 == "count: jp_walked").map(|e| e.1).sum();
+        assert_eq!(walked, 0.0, "{walked} parts walked for already-posed welds");
+        let root: String = c.lua.load("return workspace.Map.P400.AssemblyRootPart.Name").eval().unwrap();
+        assert_eq!(root, "Base");
+    }
+
     #[test]
     fn fresh_streamed_leaf_has_parent_and_properties_when_signaled() {
         let (server, client, mut map, player) = streaming_probe("grid");

@@ -19,8 +19,28 @@ pub fn trim() {
     }
 }
 
+/// Runs [`trim`] on a background thread (at most one in flight at a time).
+/// `malloc_trim(0)` walks glibc's arenas synchronously and stalled the main
+/// thread for 28–42 ms whenever a burst of asset loading settled.
+fn trim_async() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("rustudio-heap-trim".into())
+        .spawn(|| {
+            trim();
+            RUNNING.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
 /// Called every frame with whether assets are still loading: trims once,
-/// a second after a burst of loading ends.
+/// a second after a burst of loading ends, off the calling thread.
 pub fn settle(busy: bool) {
     use std::sync::Mutex;
     use std::time::Instant;
@@ -34,7 +54,7 @@ pub fn settle(busy: bool) {
             Some(t) if t.elapsed().as_secs_f32() >= 1.0 => {
                 *s = (false, None);
                 drop(s);
-                trim();
+                trim_async();
             }
             Some(_) => {}
         }

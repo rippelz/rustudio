@@ -3086,14 +3086,22 @@ impl Game {
                 st.lightgrid_moves = false;
                 break 'build;
             }
-            st.lightgrid_inputs = Some((inputs, terrain.clone()));
+            if let Some(old_inputs) = st.lightgrid_inputs.replace((inputs, terrain.clone())) {
+                egui_wgpu::prewarm::drop_later(old_inputs);
+            }
             let local_lights = lights.to_vec();
             // The last build's state, occupancy and local lights go to the
             // job (no local job runs alongside one, so nothing else needs
             // them meanwhile); it builds on them when only parts changed.
+            // When the grid moved on, drop the old multi-MB voxel state on
+            // the drop thread: dropping it here stalled a teleport frame
+            // for 10–12 ms.
             let kept = match (st.lightgrid_state.take(), st.lightgrid_occ.take(), st.lightgrid_locals.take()) {
                 (Some(s), Some(o), Some(l)) if st.lightgrid_shown == Some(origin) => Some((s, o, l)),
-                _ => None,
+                old => {
+                    egui_wgpu::prewarm::drop_later(old);
+                    None
+                }
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let mut prims = prims;

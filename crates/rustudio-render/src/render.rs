@@ -3025,9 +3025,16 @@ pub struct Renderer {
     /// Raw 128px base mip of the current skybox (for baking Atmosphere into
     /// mips base..levels before GGX prefiltering, matching Studio's
     /// PrefilteredEnvTexture).
-    sky_base_raw: Option<Vec<u8>>,
+    sky_base_raw: Option<std::sync::Arc<Vec<u8>>>,
     sky_gen: u64,
     sky_env_key: Option<SkyEnvKey>,
+    /// In-flight background GGX prefilter of `sky_base_raw`:
+    /// `(desired_key, receiver of (sky_gen, base_mip, key, mips))`.
+    /// Keeps the main thread from stalling ~40 ms whenever sky/atmosphere changes.
+    sky_env_job: Option<(
+        Option<SkyEnvKey>,
+        std::sync::mpsc::Receiver<(u64, u32, Option<SkyEnvKey>, Vec<(u32, Vec<u8>)>)>,
+    )>,
     /// Studio's indoor environment (textures/sky/indoor512); white 1×1 until
     /// loaded. The scene probe's slots start as it (env_probe_gpu).
     indoor_view: wgpu::TextureView,
@@ -3868,6 +3875,7 @@ impl Renderer {
             sky_base_raw: None,
             sky_gen: 0,
             sky_env_key: None,
+            sky_env_job: None,
             indoor_view,
             probe,
             probe_globals_bg,
@@ -4875,6 +4883,7 @@ impl Renderer {
     ) {
         self.sky_gen = self.sky_gen.wrapping_add(1);
         self.sky_env_key = None;
+        self.sky_env_job = None;
         self.sky_base_raw = None;
         match mipped {
             Some(f) if size > 0 => {
@@ -4898,7 +4907,7 @@ impl Renderer {
                             let o = face * face_len + base_off;
                             raw.extend_from_slice(&f[o..o + bytes]);
                         }
-                        self.sky_base_raw = Some(raw);
+                        self.sky_base_raw = Some(std::sync::Arc::new(raw));
                     }
                 }
             }
@@ -4911,72 +4920,90 @@ impl Renderer {
     /// `PrefilteredEnvTexture` when an Atmosphere is active: evaluates
     /// `AdvSkyLinearEnvFS` (sky + haze + sun glare) at 128px, then builds
     /// the filtered mip levels.
+    fn upload_sky_env_mips(&self, queue: &wgpu::Queue, base: u32, mips: Vec<(u32, Vec<u8>)>) {
+        for (i, (w, bytes)) in mips.into_iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sky_tex,
+                    mip_level: base + i as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(w),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: w,
+                    depth_or_array_layers: 6,
+                },
+            );
+        }
+    }
+
     fn update_sky_env(&mut self, queue: &wgpu::Queue, globals: &mut Globals) {
+        // Collect any finished background prefilter first.
+        if let Some((_, rx)) = &self.sky_env_job {
+            match rx.try_recv() {
+                Ok((gen, base, key, mips)) => {
+                    self.sky_env_job = None;
+                    if gen == self.sky_gen {
+                        self.upload_sky_env_mips(queue, base, mips);
+                        self.sky_env_key = key;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.sky_env_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let pre = rustudio_core::mech::ENV_PREFILTER_SIZE;
         let active = globals.atmos[3] > 0.5 && globals.params[3] > 0.5 && self.sky_size >= pre * 2;
-        if active {
-            let Some(base_raw) = self.sky_base_raw.as_deref() else {
+        let desired_key = if active {
+            if self.sky_base_raw.is_none() {
                 globals.atmos_glare[3] = 0.0;
                 return;
-            };
-            let key = SkyEnvKey::from_globals(self.sky_gen, globals);
-            if self.sky_env_key != Some(key) {
-                let base = (self.sky_size / pre).trailing_zeros();
-                let mips = prefilter_env_mips(base_raw, pre, Some(globals));
-                for (i, (w, bytes)) in mips.into_iter().enumerate() {
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &self.sky_tex,
-                            mip_level: base + i as u32,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        &bytes,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(w * 4),
-                            rows_per_image: Some(w),
-                        },
-                        wgpu::Extent3d {
-                            width: w,
-                            height: w,
-                            depth_or_array_layers: 6,
-                        },
-                    );
-                }
-                self.sky_env_key = Some(key);
             }
-            globals.atmos_glare[3] = 1.0;
+            Some(SkyEnvKey::from_globals(self.sky_gen, globals))
         } else {
-            globals.atmos_glare[3] = 0.0;
-            if self.sky_env_key.take().is_some() {
-                if let Some(base_raw) = self.sky_base_raw.as_deref() {
-                    let base = (self.sky_size / pre).trailing_zeros();
-                    let mips = prefilter_env_mips(base_raw, pre, None);
-                    for (i, (w, bytes)) in mips.into_iter().enumerate() {
-                        queue.write_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &self.sky_tex,
-                                mip_level: base + i as u32,
-                                origin: wgpu::Origin3d::ZERO,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            &bytes,
-                            wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(w * 4),
-                                rows_per_image: Some(w),
-                            },
-                            wgpu::Extent3d {
-                                width: w,
-                                height: w,
-                                depth_or_array_layers: 6,
-                            },
-                        );
+            None
+        };
+        if self.sky_env_key != desired_key {
+            if let Some(base_raw) = self.sky_base_raw.clone() {
+                let base = (self.sky_size / pre).trailing_zeros();
+                let sync = rustudio_core::assets::sync_decode() || rbx_dom_weak::deterministic();
+                if sync {
+                    let mips = prefilter_env_mips(&base_raw, pre, active.then_some(globals));
+                    self.upload_sky_env_mips(queue, base, mips);
+                    self.sky_env_key = desired_key;
+                } else if self.sky_env_job.is_none() {
+                    // Run GGX cubemap prefiltering off the main thread (one job
+                    // at a time so continuous clock changes coalesce cleanly).
+                    let sky_gen = self.sky_gen;
+                    let atmos = active.then_some(*globals);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let job_raw = base_raw.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("rustudio-sky-env".into())
+                        .spawn(move || {
+                            let mips = prefilter_env_mips(&job_raw, pre, atmos.as_ref());
+                            let _ = tx.send((sky_gen, base, desired_key, mips));
+                        });
+                    if spawned.is_ok() {
+                        self.sky_env_job = Some((desired_key, rx));
+                    } else {
+                        let mips = prefilter_env_mips(&base_raw, pre, atmos.as_ref());
+                        self.upload_sky_env_mips(queue, base, mips);
+                        self.sky_env_key = desired_key;
                     }
                 }
             }
         }
+        globals.atmos_glare[3] = if active && self.sky_env_key.is_some() { 1.0 } else { 0.0 };
     }
 
     /// Uploads the light grid (lightgrid.rs: skylight and sun bytes, X, then Z, then Y).

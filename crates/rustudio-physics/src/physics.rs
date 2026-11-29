@@ -323,6 +323,23 @@ struct Sig {
     massless: bool,
 }
 
+/// Lightweight pose + size read for `follow_client`: avoids `part_sig`'s
+/// MeshId String allocation and shape/collision reads when only CFrame and Size
+/// are compared.
+fn part_pose_size(doc: &Document, r: Ref, cframe_key: rbx_dom_weak::Ustr, size_key: rbx_dom_weak::Ustr) -> Option<(Xform, Vec3)> {
+    let inst = doc.dom.get_by_ref(r)?;
+    let xf = match inst.properties.get(&cframe_key) {
+        Some(Variant::CFrame(c)) => Xform::from_cframe(c).orthonormalized(),
+        _ => xform_of(doc, r)?,
+    };
+    let size = match inst.properties.get(&size_key) {
+        Some(Variant::Vector3(v)) => Vec3::new(v.x, v.y, v.z),
+        _ => vec3_of(doc.prop(r, "Size")).unwrap_or(Vec3::new(4.0, 1.2, 2.0)),
+    }
+    .max(Vec3::splat(0.05));
+    Some((xf, size))
+}
+
 fn part_sig(doc: &Document, r: Ref) -> Option<(Xform, Sig)> {
     let class = doc.class_of(r)?;
     let xf = xform_of(doc, r)?;
@@ -2373,27 +2390,16 @@ impl Physics {
         let mut trees: Vec<Ref> = Vec::new();
         let mut collide: Vec<Ref> = Vec::new();
         let mut all = false;
-        let changed: Vec<Ref> = match client.marks_for(doc::Reader::ClientPhysics) {
-            doc::Marks::All => {
-                all = true;
-                c2s.keys().copied().collect()
-            }
-            doc::Marks::Some(marks) => marks
-                .into_iter()
-                .filter_map(|m| match m {
-                    doc::Mark::Prop(c, name) if name == cframe || name == size => Some(c),
-                    doc::Mark::Prop(c, name) if name == can_collide => {
-                        collide.push(c);
-                        None
-                    }
-                    doc::Mark::Tree(c) => {
-                        trees.push(c);
-                        None
-                    }
-                    _ => None,
-                })
-                .collect(),
-        };
+        let mut changed: Vec<Ref> = Vec::new();
+        if !client.visit_marks_for(doc::Reader::ClientPhysics, |m| match *m {
+            doc::Mark::Prop(c, name) if name == cframe || name == size => changed.push(c),
+            doc::Mark::Prop(c, name) if name == can_collide => collide.push(c),
+            doc::Mark::Tree(c) => trees.push(c),
+            _ => {}
+        }) {
+            all = true;
+            changed.extend(c2s.keys().copied());
+        }
         // RUSTUDIO_SOLVER=studio: replicated parts the client took out of its Workspace
         // (physics_client_link.rs).
         if self.studio.is_some() && !client_link::off() && (all || !trees.is_empty()) {
@@ -2433,7 +2439,7 @@ impl Physics {
                         && pb.local.rotation.w.abs() > 1.0 - 1e-6
                 });
                 if is_root && seen.insert(c) {
-                    if let (Some((cx, _)), Some((sx, _))) = (part_sig(client, c), part_sig(server, s)) {
+                    if let (Some((cx, _)), Some((sx, _))) = (part_pose_size(client, c, cframe, size), part_pose_size(server, s, cframe, size)) {
                         let near = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-3;
                         if !(near(cx.pos, sx.pos) && cx.rot.abs_diff_eq(sx.rot, 1e-4)) {
                             self.teleport(s, &cx);
@@ -2459,23 +2465,23 @@ impl Physics {
             if !seen.insert(c) {
                 continue;
             }
-            let (Some((cx, csig)), Some((sx, ssig))) = (part_sig(client, c), part_sig(server, s)) else {
+            let (Some((cx, csize)), Some((sx, ssize))) = (part_pose_size(client, c, cframe, size), part_pose_size(server, s, cframe, size)) else {
                 continue;
             };
             let near = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-3;
-            let same = near(cx.pos, sx.pos) && cx.rot.abs_diff_eq(sx.rot, 1e-4) && near(csig.size, ssig.size);
+            let same = near(cx.pos, sx.pos) && cx.rot.abs_diff_eq(sx.rot, 1e-4) && near(csize, ssize);
             // The size the collider has now.
-            let had = override_size.unwrap_or(ssig.size);
+            let had = override_size.unwrap_or(ssize);
             if !same {
-                self.client_over.insert(s, (cx, csig.size));
-                if near(had, csig.size) {
+                self.client_over.insert(s, (cx, csize));
+                if near(had, csize) {
                     self.set_followed(s, true);
                     self.teleport(s, &cx);
                 } else {
                     resized.insert(s);
                 }
             } else if self.client_over.remove(&s).is_some() {
-                if near(had, ssig.size) {
+                if near(had, ssize) {
                     self.set_followed(s, false);
                     self.teleport(s, &sx);
                 } else {

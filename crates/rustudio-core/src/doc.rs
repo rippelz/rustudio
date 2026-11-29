@@ -863,6 +863,41 @@ impl Document {
         out
     }
 
+    /// Visits every mark `reader` hasn't seen yet without cloning the journal
+    /// slice. Returns `false` when `reader` must rebuild from scratch (`Marks::All`).
+    pub fn visit_marks_for(&mut self, reader: Reader, mut visit: impl FnMut(&Mark)) -> bool {
+        let ok = {
+            let j = &mut self.journal;
+            if reader == Reader::Query {
+                match j.query.as_mut() {
+                    Some(q) => {
+                        for m in q.iter() {
+                            visit(m);
+                        }
+                        q.clear();
+                        true
+                    }
+                    None => {
+                        j.query = Some(Vec::new());
+                        false
+                    }
+                }
+            } else {
+                match j.read[reader as usize] {
+                    Some(pos) if pos >= j.base => {
+                        for m in &j.marks[(pos - j.base) as usize..] {
+                            visit(m);
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        };
+        self.advance_mark_reader(reader);
+        ok
+    }
+
     /// Advance past changes already known to a reader, such as its own writes.
     pub fn discard_marks_for(&mut self, reader: Reader) {
         if reader == Reader::Query {
@@ -2249,6 +2284,25 @@ mod tests {
         assert!(matches!(doc.marks_for(Reader::Query), Marks::Some(m) if m == [changed]));
         doc.mark_all();
         assert!(matches!(doc.marks_for(Reader::Query), Marks::All));
+    }
+
+    #[test]
+    fn visit_marks_for_matches_marks_for() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let mut seen = Vec::new();
+        // First call returns false (Marks::All).
+        assert!(!doc.visit_marks_for(Reader::ClientPhysics, |m| seen.push(m.clone())));
+        assert!(seen.is_empty());
+        doc.mark_prop(root, ustr("CFrame"));
+        doc.mark_tree(root);
+        assert!(doc.visit_marks_for(Reader::ClientPhysics, |m| seen.push(m.clone())));
+        assert_eq!(seen, vec![Mark::Prop(root, ustr("CFrame")), Mark::Tree(root)]);
+        seen.clear();
+        assert!(doc.visit_marks_for(Reader::ClientPhysics, |m| seen.push(m.clone())));
+        assert!(seen.is_empty());
+        doc.mark_all();
+        assert!(!doc.visit_marks_for(Reader::ClientPhysics, |m| seen.push(m.clone())));
     }
 
     #[test]
