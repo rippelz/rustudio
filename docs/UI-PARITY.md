@@ -22,7 +22,7 @@ Status: **done** = matches Studio; **partial** = as noted; **open** = not yet.
 | Collaborate, share, notifications | top right | shown, disabled with "not in rustudio yet" (Team Create is parked, TEAMCREATE.md) | done (disabled) |
 | Ribbon tabs | Home, Model, Avatar, UI, Script, Plugins, + (centred) | the same, centred; + disabled | done |
 | Title | place name in the window title | place name at the menu bar's right, and on the viewport's document tab | done |
-| Document tab | the place's file name over the 3D view | the place's name (was "Viewport") | done |
+| Document tab | the place's file name over the 3D view | the place's name (was "Viewport"); document tabs keep their title's width, left-aligned, and the open tab is the lighter one | done |
 | Panel headers | full-width bar, name centred, float / close at the right | full-width centred title with close; no float button | partial |
 | Command bar | Script > Command Bar at the bottom (on by default) | not built: Window > Script > Command Bar disabled | open |
 | Status bar | none in this Studio | rustudio keeps its status bar (selection, parts, camera, snap, fps; rebuild_check reads it) | different on purpose |
@@ -91,6 +91,7 @@ Folder… (round 15's project folders).
 | Context menu (part) | Cut, Copy, Copy As ▸ · Duplicate, Delete, Rename · Group as Model, Group as Folder, Solid Modeling ▸, Insert ▸, Hierarchy ▸ · Zoom to, Show Orientation Indicator · Convert to Package, Save / Export ▸ · Help | the same order; Copy As, Solid Modeling, Show Orientation Indicator, Convert to Package disabled; Insert ▸ Insert Part / Insert Object… / Import Roblox Model; Hierarchy ▸ Select Children; Save / Export ▸ Save to File…; Help opens the class's docs | done |
 | Context menu (service) | Copy As, Rename, Insert, Script Sync, Save / Export, Show Services…, Hide Service, Help | uses the part menu | open |
 | Class icons | one per class | one Tabler glyph per class (about 230 classes listed, the rest by family) | partial (classes outside the list share their family's icon) |
+| Folder icon tint | `Folder.IconTint` recolours the folder's Explorer icon; it is a hue-only tint, so colours stay pastel and black is the default "no tint" | the same: the icon keeps its saturation and value and takes the picked hue (`src/class_icons.rs::folder_tint`) | done |
 
 ## 3D view (round 17)
 

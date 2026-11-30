@@ -498,8 +498,21 @@ impl Editor {
         let gui_hidden = !self.starter_gui_shown()
             && sg_ref.is_some_and(|sg| r == sg || self.game.doc.is_ancestor(sg, r));
         let icon_rect = Rect::from_center_size(Pos2::new(x0 + 22.0, rect.center().y), Vec2::splat(16.0));
+        // Studio's Folder.IconTint recolours the folder's Explorer icon.
+        let icon_tint = (class == "Folder")
+            .then(|| self.game.doc.prop(r, "IconTint"))
+            .flatten()
+            .and_then(|v| match v {
+                rbx_types::Variant::Color3(c) => Some(Color32::from_rgb(
+                    (c.r * 255.0).round() as u8,
+                    (c.g * 255.0).round() as u8,
+                    (c.b * 255.0).round() as u8,
+                )),
+                rbx_types::Variant::Color3uint8(c) => Some(Color32::from_rgb(c.r, c.g, c.b)),
+                _ => None,
+            });
         if !icons::paint_part_icon(&painter, icon_rect, &class, shape) {
-            icons::paint_class_icon(&painter, icon_rect, &class);
+            icons::paint_class_icon_tinted(&painter, icon_rect, &class, icon_tint);
         }
         let text_pos = Pos2::new(x0 + 34.0, rect.center().y);
         // StarterGui eye toggle (ShowDevelopmentGui): toggles edit-mode UI

@@ -262,6 +262,21 @@ const TABLE: &[(&str, &str, Color32)] = &[
     ("PackageLink", "package", MISC),
 ];
 
+/// `Folder.IconTint` in the Explorer: Studio tints the folder icon by the
+/// chosen colour's hue and keeps the icon's own saturation and value, so a
+/// red pick is a folder red (not the yellow multiplied by red) and picks stay
+/// pastel — black and white are not folder colours either. The property's
+/// default, black, means the theme's folder colour.
+pub fn folder_tint(base: Color32, tint: Color32) -> Color32 {
+    if tint.r() == 0 && tint.g() == 0 && tint.b() == 0 {
+        return base;
+    }
+    let tint = egui::ecolor::Hsva::from_srgb([tint.r(), tint.g(), tint.b()]);
+    let base = egui::ecolor::Hsva::from_srgb([base.r(), base.g(), base.b()]);
+    let [r, g, b] = egui::ecolor::Hsva::new(tint.h, base.s, base.v, 1.0).to_srgb();
+    Color32::from_rgb(r, g, b)
+}
+
 /// The icon and colour for `class`: its own entry, else its family's.
 pub fn icon_for(class: &str) -> (&'static str, Color32) {
     if let Some((_, i, c)) = TABLE.iter().find(|(k, _, _)| *k == class) {
@@ -304,6 +319,8 @@ pub fn icon_for(class: &str) -> (&'static str, Color32) {
 
 #[cfg(test)]
 mod tests {
+    use egui::Color32;
+
     /// Every icon the table and the families name exists in the bundled set.
     #[test]
     fn icons_exist() {
@@ -316,5 +333,24 @@ mod tests {
             .filter(|i| !rustudio_engine::ti::has(i))
             .collect();
         assert!(missing.is_empty(), "not in Tabler: {missing:?}");
+    }
+
+    /// Folder.IconTint recolours the folder icon by hue only: black is the
+    /// property default (no tint), and a pick keeps the icon's pastel
+    /// saturation and value.
+    #[test]
+    fn folder_tint_takes_the_picked_hue() {
+        let base = Color32::from_rgb(232, 196, 100);
+        assert_eq!(super::folder_tint(base, Color32::BLACK), base);
+
+        let blue = Color32::from_rgb(0, 0, 255);
+        let tinted = super::folder_tint(base, blue);
+        assert_ne!(tinted, base);
+        let want = egui::ecolor::Hsva::from_srgb([0, 0, 255]);
+        let got = egui::ecolor::Hsva::from_srgb([tinted.r(), tinted.g(), tinted.b()]);
+        assert!((want.h - got.h).abs() < 0.01, "{want:?} vs {got:?}");
+        let base = egui::ecolor::Hsva::from_srgb([232, 196, 100]);
+        assert!((base.s - got.s).abs() < 0.01);
+        assert!((base.v - got.v).abs() < 0.05);
     }
 }
