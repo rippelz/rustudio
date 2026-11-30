@@ -291,9 +291,7 @@ impl<Tab> DockArea<'_, Tab> {
             tabs_ui.set_clip_rect(clip_rect);
 
             // Desired size for tabs in "expanded" mode.
-            let prefered_width = style
-                .tab_bar
-                .fill_tab_bar
+            let prefered_width = (style.tab_bar.fill_tab_bar && tab_viewer.fill_tab_bar(&leaf.tabs))
                 .then_some(available_width / (leaf.tabs.len() as f32));
 
             let tab_hovered = self.tabs(

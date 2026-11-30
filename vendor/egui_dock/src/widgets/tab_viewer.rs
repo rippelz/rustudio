@@ -119,6 +119,13 @@ pub trait TabViewer {
         false
     }
 
+    /// rustudio: whether these tab titles stretch to fill the tab bar
+    /// (Studio's panel headers) or keep their own width (Studio's
+    /// document tabs). The bar's empty space is then left visible.
+    fn fill_tab_bar(&self, _tabs: &[Self::Tab]) -> bool {
+        true
+    }
+
     /// Specifies a tab's ability to be shown in a window.
     ///
     /// Returns `false` if this tab should never be turned into a window.

@@ -91,13 +91,20 @@ pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
     s.tab_bar.height = 24.0;
     // Studio's panels have a full-width title bar with the name centred.
     s.tab_bar.fill_tab_bar = true;
-    s.tab.active.bg_fill = PANEL_DARK;
+    // Studio's document tabs keep their title's width (a 2021 capture:
+    // "Script" 92 px, "LocalScript" 119, "ModuleScript" 130): no stretch,
+    // and the bar's empty part stays visible beside them.
+    s.tab.minimum_width = Some(90.0);
+    // The open tab is the lighter one, as Studio's active document tab;
+    // inactive tabs sit on the bar's own colour with dimmer text.
+    s.tab.active.bg_fill = ACTIVE_TAB;
     s.tab.active.text_color = TEXT;
-    s.tab.focused.bg_fill = PANEL_DARK;
+    s.tab.focused.bg_fill = ACTIVE_TAB;
     s.tab.focused.text_color = TEXT;
     s.tab.inactive.bg_fill = PANEL_DARK;
     s.tab.inactive.text_color = TEXT_DIM;
     s.tab.hovered.bg_fill = HOVER_BG;
+    s.tab.hovered.text_color = TEXT;
     s.tab.tab_body.bg_fill = PANEL;
     s.tab.tab_body.inner_margin = egui::Margin::same(4);
     s.separator.width = 2.0;
@@ -130,5 +137,18 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    /// The open tab is the lighter one; an inactive tab sits on the bar.
+    #[test]
+    fn the_open_tab_stands_out() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let style = ctx.global_style();
+        let dock = dock_style(&style);
+        assert!(dock.tab.active.bg_fill.r() > dock.tab.inactive.bg_fill.r());
+        assert!(dock.tab.focused.bg_fill.r() > dock.tab.inactive.bg_fill.r());
+        assert!(dock.tab.inactive.bg_fill.r() <= dock.tab_bar.bg_fill.r());
+        assert!(dock.tab.minimum_width.is_some_and(|w| w > 0.0));
     }
 }

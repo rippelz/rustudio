@@ -22,7 +22,7 @@ Status: **done** = matches Studio; **partial** = as noted; **open** = not yet.
 | Collaborate, share, notifications | top right | shown, disabled with "not in rustudio yet" (Team Create is parked, TEAMCREATE.md) | done (disabled) |
 | Ribbon tabs | Home, Model, Avatar, UI, Script, Plugins, + (centred) | the same, centred; + disabled | done |
 | Title | place name in the window title | place name at the menu bar's right, and on the viewport's document tab | done |
-| Document tab | the place's file name over the 3D view | the place's name (was "Viewport") | done |
+| Document tab | the place's file name over the 3D view | the place's name (was "Viewport"); document tabs keep their title's width, left-aligned, and the open tab is the lighter one | done |
 | Panel headers | full-width bar, name centred, float / close at the right | full-width centred title with close; no float button | partial |
 | Command bar | Script > Command Bar at the bottom (on by default) | not built: Window > Script > Command Bar disabled | open |
 | Status bar | none in this Studio | rustudio keeps its status bar (selection, parts, camera, snap, fps; rebuild_check reads it) | different on purpose |

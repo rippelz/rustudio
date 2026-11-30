@@ -1978,6 +1978,13 @@ impl Editor {
     }
 }
 
+/// A leaf holding the place viewport or a script is a document leaf: its
+/// tabs keep their own width, left aligned, as Studio's document tabs do.
+/// Panel title bars still span their dock.
+fn is_document_leaf(tabs: &[Tab]) -> bool {
+    tabs.iter().any(|t| matches!(t, Tab::Viewport | Tab::Script(_)))
+}
+
 struct Viewer<'a> {
     ed: &'a mut Editor,
     /// The panel window this dock is in (None: the main window).
@@ -2115,6 +2122,12 @@ impl TabViewer for Viewer<'_> {
     fn no_tab_bar(&self, tabs: &[Tab]) -> bool {
         // The 3D view alone: no strip with the place's name over it.
         tabs == [Tab::Viewport]
+    }
+
+    fn fill_tab_bar(&self, tabs: &[Tab]) -> bool {
+        // Studio's document tabs (the place and its scripts) keep their own
+        // width, left-aligned; panel title bars still span their dock.
+        !is_document_leaf(tabs)
     }
 
     fn show_eject_in_context_menu(&self, _tab: &Tab) -> bool {
@@ -3333,5 +3346,19 @@ fn set_starter_gui_shown_in(doc: &mut Document, shown: bool) {
             vec![(sg, rbx_dom_weak::ustr("ShowDevelopmentGui"), rbx_dom_weak::types::Variant::Bool(shown))],
             None,
         );
+    }
+}
+
+#[cfg(test)]
+mod tab_bar_tests {
+    use super::{is_document_leaf, Tab};
+
+    #[test]
+    fn document_tabs_keep_their_width() {
+        let script = Tab::Script(rbx_dom_weak::types::Ref::new());
+        assert!(is_document_leaf(&[Tab::Viewport, script.clone()]));
+        assert!(is_document_leaf(&[script]));
+        // Panel leaves keep Studio's full-width title bar.
+        assert!(!is_document_leaf(&[Tab::Explorer, Tab::Output]));
     }
 }
