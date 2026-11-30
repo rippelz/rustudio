@@ -163,18 +163,18 @@ impl Gui {
 
 /// A rounded rectangle's outline with `n` segments per corner whatever
 /// the radius (so two outlines of different radii pair up point by point).
-fn rounded_n(rect: Rect, radius: f32, n: usize) -> Vec<Pos2> {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+fn rounded_n(rect: Rect, radii: CornerRadii, n: usize) -> Vec<Pos2> {
+    let r = radii.clamped(rect);
     let mut pts = Vec::with_capacity(4 * (n + 1));
-    for (c, start) in [
-        (Pos2::new(rect.left() + r, rect.top() + r), 180.0f32),
-        (Pos2::new(rect.right() - r, rect.top() + r), 270.0),
-        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0),
-        (Pos2::new(rect.left() + r, rect.bottom() - r), 90.0),
+    for (c, start, radius) in [
+        (Pos2::new(rect.left() + r.top_left, rect.top() + r.top_left), 180.0f32, r.top_left),
+        (Pos2::new(rect.right() - r.top_right, rect.top() + r.top_right), 270.0, r.top_right),
+        (Pos2::new(rect.right() - r.bottom_right, rect.bottom() - r.bottom_right), 0.0, r.bottom_right),
+        (Pos2::new(rect.left() + r.bottom_left, rect.bottom() - r.bottom_left), 90.0, r.bottom_left),
     ] {
         for k in 0..=n {
             let a = (start + 90.0 * k as f32 / n as f32).to_radians();
-            pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
+            pts.push(Pos2::new(c.x + radius * a.cos(), c.y + radius * a.sin()));
         }
     }
     pts
@@ -360,7 +360,7 @@ impl Walk<'_, '_> {
     /// 1 - Transparency. ShowBehindParent false leaves out the part under
     /// the box (its own outline, Offset ignored). Not drawn: Inset, Text
     /// mode, a UIGradient under the shadow.
-    pub(super) fn shadow(&mut self, host: Ref, rect: Rect, corner: f32, me: &Down) {
+    pub(super) fn shadow(&mut self, host: Ref, rect: Rect, corner: CornerRadii, me: &Down) {
         let d = self.input.doc;
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
@@ -408,7 +408,10 @@ impl Walk<'_, '_> {
             // what's behind it) out to where the shadow ends.
             let start = if show_behind { -half } else { (-spread.x.min(spread.y)).max(-half) };
             let end = half.max(start);
-            let ring = |e: f32| rounded_n(base.expand(e), (corner + spread.x.min(spread.y) + e).max(0.0), 6);
+            let ring = |e: f32| {
+                let radii = corner.map(|r| (r + spread.x.min(spread.y) + e).max(0.0));
+                rounded_n(base.expand(e), radii, 6)
+            };
             let with_alpha = |e: f32| rgba(ct, a * fade(e));
             let mut mesh = Mesh::default();
             if show_behind {

@@ -1071,57 +1071,132 @@ fn corner_segments(r: f32) -> usize {
     }
 }
 
-/// A rounded rectangle's deduplicated clockwise boundary with exact outward normals.
-/// For sharp corners (`r < 0.5`), normals are miter offsets `(±1, ±1)` so `±half * normal`
-/// shifts each axis-aligned edge orthogonally by `±half`.
-fn rounded_path(rect: Rect, radius: f32) -> Vec<(Pos2, egui::Vec2)> {
-    let r = radius
-        .min(rect.width() * 0.5)
-        .min(rect.height() * 0.5)
-        .max(0.0);
-    if r < 0.5 {
-        return vec![
-            (rect.left_top(), egui::vec2(-1.0, -1.0)),
-            (rect.right_top(), egui::vec2(1.0, -1.0)),
-            (rect.right_bottom(), egui::vec2(1.0, 1.0)),
-            (rect.left_bottom(), egui::vec2(-1.0, 1.0)),
-        ];
-    }
-    let n = corner_segments(r);
-    let arc = quarter_arc(n);
-    // Avoid duplicated seam points when opposite corners meet (circles and pills).
-    let flat_x = rect.width() > 2.0 * r + 1e-3;
-    let flat_y = rect.height() > 2.0 * r + 1e-3;
-    let mut pts = Vec::with_capacity(4 * (n + 1));
-    let (l, t, ri, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+/// A UICorner's four corner radii in pixels, clockwise from top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CornerRadii {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
 
-    // Q0: top-left, 180° -> 270° (normal: (-c, -s))
-    let c0 = Pos2::new(l + r, t + r);
-    let end0 = if flat_x { n + 1 } else { n };
-    for &(co, si) in &arc[..end0] {
-        let normal = egui::vec2(-co, -si);
-        pts.push((c0 + normal * r, normal));
+impl CornerRadii {
+    pub(crate) fn uniform(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
     }
-    // Q1: top-right, 270° -> 360° (normal: (s, -c))
-    let c1 = Pos2::new(ri - r, t + r);
-    let end1 = if flat_y { n + 1 } else { n };
-    for &(co, si) in &arc[..end1] {
-        let normal = egui::vec2(si, -co);
-        pts.push((c1 + normal * r, normal));
+
+    pub(crate) fn max(self) -> f32 {
+        self.top_left
+            .max(self.top_right)
+            .max(self.bottom_right)
+            .max(self.bottom_left)
     }
-    // Q2: bottom-right, 0° -> 90° (normal: (c, s))
-    let c2 = Pos2::new(ri - r, b - r);
-    let end2 = if flat_x { n + 1 } else { n };
-    for &(co, si) in &arc[..end2] {
-        let normal = egui::vec2(co, si);
-        pts.push((c2 + normal * r, normal));
+
+    pub(crate) fn is_rounded(self) -> bool {
+        self.max() >= 0.5
     }
-    // Q3: bottom-left, 90° -> 180° (normal: (-s, c))
-    let c3 = Pos2::new(l + r, b - r);
-    let end3 = if flat_y { n + 1 } else { n };
-    for &(co, si) in &arc[..end3] {
-        let normal = egui::vec2(-si, co);
-        pts.push((c3 + normal * r, normal));
+
+    pub(crate) fn map(self, f: impl Fn(f32) -> f32) -> Self {
+        Self {
+            top_left: f(self.top_left),
+            top_right: f(self.top_right),
+            bottom_right: f(self.bottom_right),
+            bottom_left: f(self.bottom_left),
+        }
+    }
+
+    fn nonnegative(self) -> Self {
+        self.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 })
+    }
+
+    /// Shrinks all four radii together when adjacent pairs would overlap
+    /// (the CSS rounded-rectangle rule), so a small box keeps its shape.
+    pub(crate) fn clamped(self, rect: Rect) -> Self {
+        let r = self.nonnegative();
+        let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
+        let mut f = 1.0f32;
+        for (sum, room) in [
+            (r.top_left + r.top_right, w),
+            (r.bottom_left + r.bottom_right, w),
+            (r.top_left + r.bottom_left, h),
+            (r.top_right + r.bottom_right, h),
+        ] {
+            if sum > 1e-6 {
+                f = f.min(room / sum);
+            }
+        }
+        r.map(|v| v * f.clamp(0.0, 1.0))
+    }
+}
+
+/// A rounded rectangle's deduplicated clockwise boundary with exact outward normals.
+/// Each corner uses its own radius. For sharp corners (`r < 0.5`), normals are miter
+/// offsets `(±1, ±1)` so `±half * normal` shifts each axis-aligned edge orthogonally by
+/// `±half`.
+fn rounded_path(rect: Rect, radii: CornerRadii) -> Vec<(Pos2, egui::Vec2)> {
+    const EPS: f32 = 1e-3;
+    let r = radii.clamped(rect);
+    let (l, t, ri, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let mut pts = Vec::with_capacity(4 * 33);
+
+    // Q0: top-left, left edge -> top edge (normal: (-c, -s)).
+    if r.top_left < 0.5 {
+        pts.push((Pos2::new(l, t), egui::vec2(-1.0, -1.0)));
+    } else {
+        let n = corner_segments(r.top_left);
+        let arc = quarter_arc(n);
+        // Include the end only when the next edge has length: opposite
+        // corners meeting (circles, pills) must not duplicate the seam.
+        let end = if ri - l > r.top_left + r.top_right + EPS { n + 1 } else { n };
+        let c = Pos2::new(l + r.top_left, t + r.top_left);
+        for &(co, si) in &arc[..end] {
+            let normal = egui::vec2(-co, -si);
+            pts.push((c + normal * r.top_left, normal));
+        }
+    }
+    // Q1: top-right, top edge -> right edge (normal: (s, -c)).
+    if r.top_right < 0.5 {
+        pts.push((Pos2::new(ri, t), egui::vec2(1.0, -1.0)));
+    } else {
+        let n = corner_segments(r.top_right);
+        let arc = quarter_arc(n);
+        let end = if b - t > r.top_right + r.bottom_right + EPS { n + 1 } else { n };
+        let c = Pos2::new(ri - r.top_right, t + r.top_right);
+        for &(co, si) in &arc[..end] {
+            let normal = egui::vec2(si, -co);
+            pts.push((c + normal * r.top_right, normal));
+        }
+    }
+    // Q2: bottom-right, right edge -> bottom edge (normal: (c, s)).
+    if r.bottom_right < 0.5 {
+        pts.push((Pos2::new(ri, b), egui::vec2(1.0, 1.0)));
+    } else {
+        let n = corner_segments(r.bottom_right);
+        let arc = quarter_arc(n);
+        let end = if ri - l > r.bottom_right + r.bottom_left + EPS { n + 1 } else { n };
+        let c = Pos2::new(ri - r.bottom_right, b - r.bottom_right);
+        for &(co, si) in &arc[..end] {
+            let normal = egui::vec2(co, si);
+            pts.push((c + normal * r.bottom_right, normal));
+        }
+    }
+    // Q3: bottom-left, bottom edge -> left edge (normal: (-s, c)).
+    if r.bottom_left < 0.5 {
+        pts.push((Pos2::new(l, b), egui::vec2(-1.0, 1.0)));
+    } else {
+        let n = corner_segments(r.bottom_left);
+        let arc = quarter_arc(n);
+        let end = if b - t > r.bottom_left + r.top_left + EPS { n + 1 } else { n };
+        let c = Pos2::new(l + r.bottom_left, b - r.bottom_left);
+        for &(co, si) in &arc[..end] {
+            let normal = egui::vec2(-si, co);
+            pts.push((c + normal * r.bottom_left, normal));
+        }
     }
     pts
 }
@@ -1158,7 +1233,7 @@ fn fill_mesh(pts: &[Pos2], col: &dyn Fn(Pos2) -> Color32) -> Mesh {
 /// When `uv` is `Some`, maps vertex UVs inside that sub-rect (clamped to `[0, 1]`).
 fn fill_rounded_aa_mesh(
     rect: Rect,
-    radius: f32,
+    radii: CornerRadii,
     feather: f32,
     uv: Option<Rect>,
     tex: egui::TextureId,
@@ -1169,7 +1244,7 @@ fn fill_rounded_aa_mesh(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return m;
     }
-    let path = rounded_path(rect, radius);
+    let path = rounded_path(rect, radii);
     let n = path.len();
     if n < 3 {
         return m;
@@ -1249,7 +1324,7 @@ fn fill_rounded_aa_mesh(
 /// `UIStroke` Border mode) with concentric rounded corners and zero miter spikes.
 fn stroke_rounded_aa_mesh(
     rect: Rect,
-    corner: Option<f32>,
+    corner: Option<CornerRadii>,
     thickness: f32,
     feather: f32,
     col: &dyn Fn(Pos2) -> Color32,
@@ -1258,11 +1333,14 @@ fn stroke_rounded_aa_mesh(
     if thickness <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return m;
     }
-    let clamped_r = corner
-        .map(|c| c.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0))
-        .unwrap_or(0.0);
     let mid_rect = rect.expand(thickness * 0.5);
-    let mid_r = if clamped_r >= 0.5 { clamped_r + thickness * 0.5 } else { 0.0 };
+    let mid_r = corner.unwrap_or_default().map(|c| {
+        if c >= 0.5 {
+            c + thickness * 0.5
+        } else {
+            0.0
+        }
+    });
     let path = rounded_path(mid_rect, mid_r);
     let n = path.len();
     if n < 3 {
@@ -1343,10 +1421,10 @@ fn rounded_quad_mesh(
     uv: Rect,
     tex: egui::TextureId,
     col: &dyn Fn(Pos2) -> Color32,
-    radius: f32,
+    radii: CornerRadii,
     feather: f32,
 ) -> Mesh {
-    fill_rounded_aa_mesh(rect, radius, feather, Some(uv), tex, col, true)
+    fill_rounded_aa_mesh(rect, radii, feather, Some(uv), tex, col, true)
 }
 
 fn quad_mesh(
@@ -3121,7 +3199,7 @@ mod tests {
     #[test]
     fn rounded_path_deduplicates_circles_and_pills() {
         let circle = Rect::from_min_size(Pos2::ZERO, egui::vec2(44.0, 44.0));
-        let pts = rounded_path(circle, 22.0);
+        let pts = rounded_path(circle, CornerRadii::uniform(22.0));
         assert_eq!(pts.len(), 64); // 4 * 16 segments, zero duplicates
         for i in 0..pts.len() {
             let (p0, n0) = pts[i];
@@ -3131,7 +3209,7 @@ mod tests {
         }
 
         let pill = Rect::from_min_size(Pos2::ZERO, egui::vec2(96.0, 44.0));
-        let p_pts = rounded_path(pill, 22.0);
+        let p_pts = rounded_path(pill, CornerRadii::uniform(22.0));
         assert_eq!(p_pts.len(), 66); // 64 + 2 tangent endpoints along flat top/bottom
         for i in 0..p_pts.len() {
             let (p0, _) = p_pts[i];
@@ -3140,12 +3218,39 @@ mod tests {
         }
     }
 
+    /// Per-corner radii are geometry, not data: a rounded corner must not
+    /// round the other three (upstream's first cut drew the largest radius
+    /// on every corner).
+    #[test]
+    fn rounded_path_rounds_each_corner_separately() {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 60.0));
+        let radii = CornerRadii {
+            top_left: 20.0,
+            top_right: 0.0,
+            bottom_right: 30.0,
+            bottom_left: 0.0,
+        };
+        let mesh = fill_rounded_aa_mesh(
+            rect,
+            radii,
+            0.0,
+            None,
+            egui::TextureId::default(),
+            &|_| Color32::WHITE,
+            false,
+        );
+        assert!(mesh_alpha_at(&mesh, Pos2::new(2.0, 2.0)).is_none(), "top-left should be cut");
+        assert!(mesh_alpha_at(&mesh, Pos2::new(98.0, 2.0)).is_some(), "top-right must stay square");
+        assert!(mesh_alpha_at(&mesh, Pos2::new(98.0, 58.0)).is_none(), "bottom-right should be cut");
+        assert!(mesh_alpha_at(&mesh, Pos2::new(2.0, 58.0)).is_some(), "bottom-left must stay square");
+    }
+
     #[test]
     fn rounded_aa_fill_and_stroke_have_feathered_edges_and_valid_indices() {
         let r = Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(96.0, 44.0));
         let fill = fill_rounded_aa_mesh(
             r,
-            22.0,
+            CornerRadii::uniform(22.0),
             1.0,
             None,
             egui::TextureId::default(),
@@ -3156,7 +3261,7 @@ mod tests {
         assert!(fill.vertices.iter().any(|v| v.color == Color32::TRANSPARENT));
         assert!(fill.vertices.iter().any(|v| v.color == Color32::WHITE));
 
-        let stroke = stroke_rounded_aa_mesh(r, Some(22.0), 2.0, 1.0, &|_| Color32::WHITE);
+        let stroke = stroke_rounded_aa_mesh(r, Some(CornerRadii::uniform(22.0)), 2.0, 1.0, &|_| Color32::WHITE);
         assert!(stroke.is_valid());
         let max_bound = r.expand(3.0);
         // No miter spikes: every vertex stays tightly within rect + thickness + feather.
@@ -3164,7 +3269,7 @@ mod tests {
 
         // Textured rounded quad clamps UVs to the requested sub-rect.
         let uv = Rect::from_min_max(Pos2::new(0.25, 0.25), Pos2::new(0.75, 0.75));
-        let img = rounded_quad_mesh(r, uv, egui::TextureId::default(), &|_| Color32::WHITE, 12.0, 1.0);
+        let img = rounded_quad_mesh(r, uv, egui::TextureId::default(), &|_| Color32::WHITE, CornerRadii::uniform(12.0), 1.0);
         assert!(img.is_valid());
         assert!(img.vertices.iter().all(|v| {
             v.uv.x >= 0.2499 && v.uv.x <= 0.7501 && v.uv.y >= 0.2499 && v.uv.y <= 0.7501
@@ -3220,7 +3325,7 @@ mod tests {
         let uv = Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV);
         for (name, shape) in [
             ("square", quad_mesh(rect, uv, egui::TextureId::default(), &white, 1)),
-            ("rounded", fill_rounded_aa_mesh(rect, 6.0, 1.0, None, egui::TextureId::default(), &white, true)),
+            ("rounded", fill_rounded_aa_mesh(rect, CornerRadii::uniform(6.0), 1.0, None, egui::TextureId::default(), &white, true)),
         ] {
             let m = gr.mesh(shape, &col);
             for y in [3.0, 8.5, 14.0] {
@@ -3317,7 +3422,7 @@ mod tests {
             };
             for (name, shape) in [
                 ("square", quad_mesh(rect, uv, egui::TextureId::default(), &white, 1)),
-                ("rounded", fill_rounded_aa_mesh(rect, 8.0, 1.0, None, egui::TextureId::default(), &white, true)),
+                ("rounded", fill_rounded_aa_mesh(rect, CornerRadii::uniform(8.0), 1.0, None, egui::TextureId::default(), &white, true)),
             ] {
                 let m = gr.mesh(shape, &col);
                 for i in 0..20 {

@@ -2179,18 +2179,21 @@ impl Walk<'_, '_> {
         }
         // Background (buttons darken while hovered / pressed: AutoButtonColor).
         // (each corner's radius when set, else CornerRadius: Foundation's
-        // StyleSheets set the four; drawn with one radius, the corners'
-        // largest, as the rounded paths here take one)
+        // StyleSheets set the four; each corner is drawn with its own radius)
         let mut corner = child_of_class(d, r, "UICorner").map(|c| {
             let base = udim(d, c, "CornerRadius");
-            crate::runtime::UICORNER_RADII
-                .iter()
-                .map(|k| match d.prop(c, k) {
-                    Some(Variant::UDim(u)) => [u.scale, u.offset as f32],
-                    _ => base,
-                })
-                .map(|u| u[0] * rect.width().min(rect.height()) + u[1] * me.scale)
-                .fold(0.0f32, f32::max)
+            let one = |key: &str| match d.prop(c, key) {
+                Some(Variant::UDim(u)) => {
+                    u.scale * rect.width().min(rect.height()) + u.offset as f32 * me.scale
+                }
+                _ => base[0] * rect.width().min(rect.height()) + base[1] * me.scale,
+            };
+            CornerRadii {
+                top_left: one("TopLeftRadius"),
+                top_right: one("TopRightRadius"),
+                bottom_right: one("BottomRightRadius"),
+                bottom_left: one("BottomLeftRadius"),
+            }
         });
         // Frame.Style RobloxSquare (2) / RobloxRound (3): Studio's
         // blackBkg_square/_round.png, black at 179/255 with an 8 px
@@ -2202,11 +2205,11 @@ impl Walk<'_, '_> {
         };
         let styled = matches!(frame_style, 2 | 3);
         if frame_style == 3 {
-            corner = Some(8.0 * me.scale);
+            corner = Some(CornerRadii::uniform(8.0 * me.scale));
         }
         // UIShadow: the box's drop shadow, under its background.
         if !culled {
-            self.shadow(r, rect, corner.unwrap_or(0.0), &me);
+            self.shadow(r, rect, corner.unwrap_or_default(), &me);
         }
         let gradient = child_of_class(d, r, "UIGradient");
         let is_button = doc::is_a(&class, "GuiButton");
@@ -2251,7 +2254,7 @@ impl Walk<'_, '_> {
             (th > 0.0 && st < 1.0).then_some((s, th, st))
         });
         let feather = 1.0 / self.ctx.pixels_per_point().max(1e-3);
-        let has_corner = corner.is_some_and(|c| c >= 0.5);
+        let has_corner = corner.is_some_and(CornerRadii::is_rounded);
         if !culled && bg_t < 1.0 && rect.width() > 0.0 && rect.height() > 0.0 {
             let a = (1.0 - bg_t) * me.alpha;
             let tint = me.tint;
@@ -2280,10 +2283,11 @@ impl Walk<'_, '_> {
                     }
                 }
             }
-            let fill_r = corner.map(|c| {
-                let base = c.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-                if base >= 0.5 { base + seam_overlap } else { 0.0 }
-            }).unwrap_or(0.0);
+            let fill_r = corner
+                .map(|c| {
+                    c.clamped(rect).map(|r| if r >= 0.5 { r + seam_overlap } else { 0.0 })
+                })
+                .unwrap_or_default();
             let fill_feather = if has_corner || !me.aff.is_id() { feather } else { 0.0 };
             let mesh = match gradient {
                 Some(g) => {
@@ -2692,7 +2696,7 @@ impl Walk<'_, '_> {
         r: Ref,
         is_core: bool,
         rect: Rect,
-        corner: Option<f32>,
+        corner: Option<CornerRadii>,
         feather: f32,
         me: &Down,
     ) {
@@ -2722,7 +2726,9 @@ impl Walk<'_, '_> {
                     let c = rgba(color(d, s, "Color", [1.0, 1.0, 1.0]), (1.0 - st) * me.alpha);
                     let expand = th;
                     let sel_rect = rect.expand(expand);
-                    let sel_corner = corner.map(|rad| rad + expand);
+                    let sel_corner = corner.map(|r| {
+                        r.map(|rad| if rad >= 0.5 { rad + expand } else { 0.0 })
+                    });
                     self.push(
                         Shape::Mesh(stroke_rounded_aa_mesh(sel_rect, sel_corner, th, feather, &|_| c).into()),
                         me,
@@ -2754,7 +2760,7 @@ impl Walk<'_, '_> {
             (Color32::from_rgb(cr, cg, cb), 2.0, 2.0)
         };
         let sel_rect = rect.expand(expand);
-        let sel_corner = corner.map(|rad| rad + expand);
+        let sel_corner = corner.map(|r| r.map(|rad| if rad >= 0.5 { rad + expand } else { 0.0 }));
         self.push(
             Shape::Mesh(stroke_rounded_aa_mesh(sel_rect, sel_corner, th, feather, &|_| c).into()),
             me,
@@ -2762,7 +2768,7 @@ impl Walk<'_, '_> {
     }
 
     /// ImageLabel / ImageButton with ImageRect*, ScaleType and UIGradient.
-    fn image(&mut self, r: Ref, rect: Rect, me: &Down, gradient: Option<Ref>, corner: Option<f32>) {
+    fn image(&mut self, r: Ref, rect: Rect, me: &Down, gradient: Option<Ref>, corner: Option<CornerRadii>) {
         let d = self.input.doc;
         let video = matches!(d.class_of(r).as_deref(), Some("VideoFrame" | "VideoDisplay"));
         let id = if video {
@@ -2829,7 +2835,7 @@ impl Walk<'_, '_> {
         };
         // UICorner rounds the image too (Stretch, Fit, Crop).
         let feather = 1.0 / self.ctx.pixels_per_point().max(1e-3);
-        let quad = |dst: Rect, uv: Rect| match corner.filter(|c| *c >= 0.5) {
+        let quad = |dst: Rect, uv: Rect| match corner.filter(|c| c.is_rounded()) {
             Some(c) => rounded_quad_mesh(dst, uv, tex, &col, c, feather),
             None => quad_mesh(dst, uv, tex, &col, 1),
         };
