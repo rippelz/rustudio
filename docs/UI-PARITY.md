@@ -91,6 +91,7 @@ Folder… (round 15's project folders).
 | Context menu (part) | Cut, Copy, Copy As ▸ · Duplicate, Delete, Rename · Group as Model, Group as Folder, Solid Modeling ▸, Insert ▸, Hierarchy ▸ · Zoom to, Show Orientation Indicator · Convert to Package, Save / Export ▸ · Help | the same order; Copy As, Solid Modeling, Show Orientation Indicator, Convert to Package disabled; Insert ▸ Insert Part / Insert Object… / Import Roblox Model; Hierarchy ▸ Select Children; Save / Export ▸ Save to File…; Help opens the class's docs | done |
 | Context menu (service) | Copy As, Rename, Insert, Script Sync, Save / Export, Show Services…, Hide Service, Help | uses the part menu | open |
 | Class icons | one per class | one Tabler glyph per class (about 230 classes listed, the rest by family) | partial (classes outside the list share their family's icon) |
+| Folder icon tint | `Folder.IconTint` recolours the folder's Explorer icon; it is a hue-only tint, so colours stay pastel and black is the default "no tint" | the same: the icon keeps its saturation and value and takes the picked hue (`src/class_icons.rs::folder_tint`) | done |
 
 ## 3D view (round 17)
 

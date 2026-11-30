@@ -44,8 +44,18 @@ pub fn logo_rgba(size: u32) -> Vec<u8> {
 /// Small icon for a class in the Explorer and dialogs: its own Tabler glyph
 /// in its family's colour (src/class_icons.rs).
 pub fn paint_class_icon(p: &Painter, r: Rect, class: &str) {
+    paint_class_icon_tinted(p, r, class, None);
+}
+
+/// `paint_class_icon` for an instance, with what recolours it: a Folder's
+/// `IconTint` (a hue-only tint, see `class_icons::folder_tint`).
+pub fn paint_class_icon_tinted(p: &Painter, r: Rect, class: &str, tint: Option<egui::Color32>) {
     if paint_part_icon(p, r, class, None) { return; }
     let (name, color) = crate::class_icons::icon_for(class);
+    let color = match (class, tint) {
+        ("Folder", Some(tint)) => crate::class_icons::folder_tint(color, tint),
+        _ => color,
+    };
     rustudio_engine::ti::paint(p, r.expand(1.0), name, color);
 }
 
