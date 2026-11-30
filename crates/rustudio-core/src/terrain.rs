@@ -629,6 +629,79 @@ impl Voxels {
         (lo[0] <= hi[0]).then_some((lo, hi))
     }
 
+    /// Inclusive min/max voxel coordinates of every Water voxel (including
+    /// shoreline water stored beside a partial solid). None without water.
+    pub fn water_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for (k, c) in &self.chunks {
+            if c.water.is_none() && !c.mat.contains(&WATER) {
+                continue;
+            }
+            let base = k.map(|c| c << CHUNK_SHIFT);
+            let w = c.water.as_deref();
+            for y in 0..CS {
+                for z in 0..CS {
+                    let s = lidx(0, y, z);
+                    for x in 0..CS {
+                        let i = s + x;
+                        if c.mat[i] == WATER || w.is_some_and(|w| w[i] != 0) {
+                            let v = [base[0] + x as i32, base[1] + y as i32, base[2] + z as i32];
+                            for a in 0..3 {
+                                lo[a] = lo[a].min(v[a]);
+                                hi[a] = hi[a].max(v[a]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (lo[0] <= hi[0]).then_some((lo, hi))
+    }
+
+    /// World-space (studs) box enclosing every Water voxel.
+    pub fn water_world_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.water_bounds().map(|(lo, hi)| {
+            (
+                lo.map(|c| c as f32 * VOXEL),
+                hi.map(|c| (c + 1) as f32 * VOXEL),
+            )
+        })
+    }
+
+    /// Per-column (x, z) min/max voxel y of water. A part whose box spans no
+    /// water column, or only columns whose water lies above/below it, cannot
+    /// touch water: buoyancy rejects it before subdividing the part.
+    pub fn water_grid(&self) -> WaterGrid {
+        let mut columns: rustc_hash::FxHashMap<[i32; 2], (i32, i32)> = Default::default();
+        for (k, c) in &self.chunks {
+            if c.water.is_none() && !c.mat.contains(&WATER) {
+                continue;
+            }
+            let base = k.map(|c| c << CHUNK_SHIFT);
+            let w = c.water.as_deref();
+            for y in 0..CS {
+                for z in 0..CS {
+                    let s = lidx(0, y, z);
+                    for x in 0..CS {
+                        let i = s + x;
+                        if c.mat[i] == WATER || w.is_some_and(|w| w[i] != 0) {
+                            let gy = base[1] + y as i32;
+                            columns
+                                .entry([base[0] + x as i32, base[2] + z as i32])
+                                .and_modify(|(lo, hi)| {
+                                    *lo = (*lo).min(gy);
+                                    *hi = (*hi).max(gy);
+                                })
+                                .or_insert((gy, gy));
+                        }
+                    }
+                }
+            }
+        }
+        WaterGrid { columns }
+    }
+
     /// World-space (studs) box enclosing every non-Air voxel.
     pub fn world_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         self.bounds().map(|(lo, hi)| {
@@ -2117,6 +2190,37 @@ impl Voxels {
     }
 }
 
+/// Water occupancy by world (x, z) voxel column: the lowest and highest
+/// voxel y holding water. Built once per terrain, used by buoyancy to reject
+/// parts that cannot touch water.
+#[derive(Debug, Clone, Default)]
+pub struct WaterGrid {
+    columns: rustc_hash::FxHashMap<[i32; 2], (i32, i32)>,
+}
+
+impl WaterGrid {
+    /// Whether the box `lo ..= hi` (studs) overlaps any water voxel column.
+    /// Exact for rejection: a box outside every stored column's y range has
+    /// no water in any voxel it covers.
+    pub fn overlaps_box(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        if self.columns.is_empty() {
+            return false;
+        }
+        let lo = lo.map(|v| (v / VOXEL).floor() as i32);
+        let hi = hi.map(|v| (v / VOXEL).floor() as i32);
+        for x in lo[0]..=hi[0] {
+            for z in lo[2]..=hi[2] {
+                if let Some(&(wy0, wy1)) = self.columns.get(&[x, z]) {
+                    if wy1 >= lo[1] && wy0 <= hi[1] {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Which SmoothGrid materials the grid holds.
 pub fn materials_present(v: &Voxels) -> [bool; 23] {
     let mut out = [false; 23];
@@ -2179,6 +2283,28 @@ pub fn collision_mesh(meshes: &[MaterialMesh]) -> (Vec<[f32; 3]>, Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
+    // The water index covers exactly the water voxels: bounds and per-column
+    // y ranges reject dry boxes without rejecting any box a voxel touches.
+    #[test]
+    fn water_bounds_and_grid_cover_exactly_the_water() {
+        let mut v = Voxels::empty();
+        v.set([0, 0, 0], WATER, 1.0);
+        v.set([1, 2, 0], WATER, 1.0);
+        v.set([10, 5, 10], 2, 1.0);
+        let (lo, hi) = v.water_world_bounds().expect("water");
+        assert_eq!(lo, [0.0, 0.0, 0.0]);
+        assert_eq!(hi, [8.0, 12.0, 4.0]);
+        let g = v.water_grid();
+        // Both water columns, at their own heights.
+        assert!(g.overlaps_box([1.0, 1.0, 1.0], [2.0, 2.0, 2.0]));
+        assert!(g.overlaps_box([5.0, 9.0, 1.0], [6.0, 10.0, 2.0]));
+        // The solid voxel's column is dry, and each water column rejects a box
+        // above it (the first) or below it (the second).
+        assert!(!g.overlaps_box([41.0, 21.0, 41.0], [42.0, 22.0, 42.0]));
+        assert!(!g.overlaps_box([1.0, 12.0, 1.0], [2.0, 13.0, 2.0]));
+        assert!(!g.overlaps_box([5.0, 1.0, 1.0], [6.0, 4.0, 2.0]));
+    }
+
     // The water mesh skips dry chunks without changing a byte of it.
     #[test]
     fn water_mesh_skips_dry_chunks_exactly() {

@@ -1429,6 +1429,12 @@ pub struct Physics {
     voxels: Option<terrain::Voxels>,
     /// World-space bounds of `voxels` for fast buoyancy broadphase rejection.
     terrain_bounds: Option<(Vec3, Vec3)>,
+    /// World-space bounds of the terrain's Water voxels (None = no water).
+    water_bounds: Option<(Vec3, Vec3)>,
+    /// Whether `water_bounds` was computed for the current terrain.
+    water_bounds_known: bool,
+    /// Per-column water index for exact per-part buoyancy rejection.
+    water_grid: Option<terrain::WaterGrid>,
     /// PhysicsService collision groups (shared with the session's runtimes)
     /// and the version last applied to the colliders.
     pub groups: rustudio_core::collision_groups::Shared,
@@ -1643,6 +1649,9 @@ impl Physics {
             terrain_tris: 0,
             voxels: None,
             terrain_bounds: None,
+            water_bounds: None,
+            water_bounds_known: false,
+            water_grid: None,
             groups: rustudio_core::collision_groups::shared(),
             groups_seen: 0,
             char_group: rustudio_core::collision_groups::DEFAULT.to_string(),
@@ -1765,6 +1774,9 @@ impl Physics {
             terrain_tris: 0,
             voxels: None,
             terrain_bounds: None,
+            water_bounds: None,
+            water_bounds_known: false,
+            water_grid: None,
             groups,
             groups_seen: 0,
             char_group: rustudio_core::collision_groups::DEFAULT.to_string(),
@@ -2787,6 +2799,9 @@ impl Physics {
             && self.voxels.as_ref().zip(voxels.as_ref()).is_some_and(|(old, new)| new.same_solid(old))
         {
             self.terrain_bounds = voxels.as_ref().and_then(|v| v.world_bounds()).map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+            self.water_bounds = voxels.as_ref().and_then(|v| v.water_world_bounds()).map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+            self.water_bounds_known = true;
+            self.water_grid = voxels.as_ref().map(|v| v.water_grid());
             if let (Some((lo, hi)), Some(sv)) = (self.terrain_bounds, self.studio.as_mut()) {
                 sv.region_changed(lo, hi);
             }
@@ -2812,6 +2827,9 @@ impl Physics {
         self.terrain_tris = 0;
         self.voxels = None;
         self.terrain_bounds = None;
+        self.water_bounds = None;
+        self.water_bounds_known = true;
+        self.water_grid = None;
         self.terrain = terrain;
         let (Some(t), Some(voxels)) = (terrain, voxels) else { return };
         if voxels.count() == 0 {
@@ -2821,7 +2839,13 @@ impl Physics {
         let (pos, idx) = terrain::collision_mesh(&terrain::build_solid_meshes(&voxels));
         drop(mesh_scope);
         let _col = rustudio_core::bench::scope("pt_colliders");
-        self.terrain_bounds = voxels.world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+        {
+            let _w = rustudio_core::bench::scope("pt_water_index");
+            self.terrain_bounds = voxels.world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+            self.water_bounds = voxels.water_world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+            self.water_bounds_known = true;
+            self.water_grid = Some(voxels.water_grid());
+        }
         self.voxels = Some(voxels);
         // Bucket triangles by the cell holding their centroid.
         let cell = mech::TERRAIN_COLLIDER_CELL.max(terrain::VOXEL);
@@ -3466,6 +3490,13 @@ impl Physics {
         let (Some(voxels), Some((t_lo, t_hi))) = (&self.voxels, self.terrain_bounds) else {
             return;
         };
+        // No water voxels anywhere: no part can float. (Tests set the voxels
+        // and bounds by hand without this index, so only trust it when known.)
+        if self.water_bounds_known && self.water_bounds.is_none() {
+            return;
+        }
+        let water_box = self.water_bounds;
+        let water_grid = self.water_grid.as_ref();
         if self.asms.is_empty() || self.gravity.abs() < 1e-6 {
             return;
         }
@@ -3512,6 +3543,16 @@ impl Physics {
                 let lo = p_xf.pos - ext;
                 let hi = p_xf.pos + ext;
                 if hi.x < t_lo.x || lo.x > t_hi.x || hi.y < t_lo.y || lo.y > t_hi.y || hi.z < t_lo.z || lo.z > t_hi.z {
+                    continue;
+                }
+                // Most parts in a big place are nowhere near water: reject
+                // against the water's own box before subdividing and sampling.
+                if let Some((w_lo, w_hi)) = water_box {
+                    if hi.x < w_lo.x || lo.x > w_hi.x || hi.y < w_lo.y || lo.y > w_hi.y || hi.z < w_lo.z || lo.z > w_hi.z {
+                        continue;
+                    }
+                }
+                if water_grid.is_some_and(|g| !g.overlaps_box([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])) {
                     continue;
                 }
 
@@ -4424,7 +4465,10 @@ impl Physics {
                 self.humanoid_forces(h);
             }
             self.link_forces(h);
-            self.apply_buoyancy(h);
+            {
+                let _b = rustudio_core::bench::scope("ph_buoyancy");
+                self.apply_buoyancy(h);
+            }
             let wsc = rustudio_core::bench::scope("ph_world_step");
             self.world_step();
             drop(wsc);
@@ -4503,7 +4547,10 @@ impl Physics {
                 self.apply_ropes(doc, h);
                 self.apply_springs(doc, h);
             }
-            self.apply_buoyancy(h);
+            {
+                let _b = rustudio_core::bench::scope("ph_buoyancy");
+                self.apply_buoyancy(h);
+            }
             let wsc = rustudio_core::bench::scope("ph_world_step");
             self.world_step();
             drop(wsc);
@@ -7289,6 +7336,9 @@ mod tests {
             }
         }
         p.terrain_bounds = v.world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+        p.water_bounds = v.water_world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+        p.water_bounds_known = true;
+        p.water_grid = Some(v.water_grid());
         p.voxels = Some(v);
 
         for _ in 0..240 {
@@ -7355,6 +7405,9 @@ mod tests {
             }
         }
         p.terrain_bounds = v.world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+        p.water_bounds = v.water_world_bounds().map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi)));
+        p.water_bounds_known = true;
+        p.water_grid = Some(v.water_grid());
         p.voxels = Some(v);
 
         for _ in 0..300 {
