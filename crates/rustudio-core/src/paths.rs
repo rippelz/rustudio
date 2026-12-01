@@ -5,6 +5,12 @@
 //! config; on macOS `~/Library/Application Support` for data, config and
 //! state, `~/Library/Caches` for caches), the same config folder
 //! rustudio-account uses.
+//!
+//! iOS takes the `dirs` branch too, NOT the XDG one: the sandbox forbids
+//! creating `.local`, `.cache` and friends at the container root (mkdir
+//! fails with EPERM), while `~/Library/Application Support` and
+//! `~/Library/Caches` are writable. Every download that lands on disk
+//! (asset cache, plugins, Studio content) goes through here.
 
 use std::path::PathBuf;
 
@@ -17,7 +23,7 @@ pub fn home() -> PathBuf {
     home.unwrap_or_else(|| PathBuf::from("."))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
 fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
@@ -29,41 +35,41 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 /// rustudio already put there (the content link, the Studio download) keep
 /// being found.
 pub fn data() -> PathBuf {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     return home().join(".local/share");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"))))]
     return dirs::data_local_dir().unwrap_or_else(home);
 }
 
 /// Settings: `$XDG_CONFIG_HOME` or `~/.config` on Linux.
 pub fn config() -> PathBuf {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     return xdg("XDG_CONFIG_HOME", ".config");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"))))]
     return dirs::config_dir().unwrap_or_else(home);
 }
 
 /// State that outlives a run: `$XDG_STATE_HOME` or `~/.local/state` on Linux.
 pub fn state() -> PathBuf {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     return xdg("XDG_STATE_HOME", ".local/state");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"))))]
     return dirs::data_local_dir().unwrap_or_else(home);
 }
 
 /// Caches: `$XDG_CACHE_HOME` or `~/.cache` on Linux.
 pub fn cache() -> PathBuf {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     return xdg("XDG_CACHE_HOME", ".cache");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"))))]
     return dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
 }
 
 /// Where screenshots go: `~/Pictures` on Linux, the Pictures folder elsewhere.
 pub fn pictures() -> PathBuf {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     return home().join("Pictures");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"))))]
     return dirs::picture_dir().unwrap_or_else(|| home().join("Pictures"));
 }
 

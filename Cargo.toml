@@ -26,7 +26,7 @@ rustudio-player = { path = "crates/rustudio-player" }
 rustudio-profiler-ui = { path = "crates/rustudio-profiler-ui" }
 rustudio-net = { path = "crates/rustudio-net" }
 libc = "0.2"
-eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "links"] }
+eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts", "links"] }
 winit = { version = "0.30", default-features = false }
 egui = "0.36"
 egui-wgpu = "0.36"
@@ -49,14 +49,15 @@ mlua = { version = "0.12", features = ["luau"] }
 rapier3d = { version = "0.36", features = ["parallel", "profiler"] }
 draco-core = { version = "2.3", default-features = false, features = ["decoder", "edgebreaker_valence_decode", "legacy_bitstream_decode"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis", "mp3", "wav", "flac"] }
-notify = "8"
+# notify is declared per-target below: it has no iOS backend.
 glob = "0.3"
 toml = "0.9"
 rustc-hash = "2"
 # services domain: HttpService (real HTTP), EncodingService (zstd, hashes)
 ureq = "3"
 # HttpService:CreateWebStreamClient (WebSocket type)
-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# tungstenite is declared per-target at the bottom of [dependencies]:
+# native roots on desktop, webpki roots on iOS (no filesystem cert store).
 zstd = "0.13"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -81,6 +82,21 @@ debug = "line-tables-only"
 # The Recycle Bin (platform.rs); thread/process CPU time, cycles and peak
 # memory for --bench / --result (bench.rs, app.rs).
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_ProcessStatus"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# eframe's X11/Wayland backends only exist on Linux; other platforms
+# (macOS, Windows, iOS) use their own winit backends.
+eframe = { version = "0.36", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# Project-folder live sync watcher (src/project_sync.rs); no iOS backend.
+notify = "8"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# iOS has no filesystem certificate store for rustls-native-roots to
+# read; ship the webpki root set instead.
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Finder trash (platform.rs), the app menu and Finder's Open (macos.rs).
@@ -118,6 +134,12 @@ parry3d = { path = "vendor/parry3d" }
 # userdata_copy_of: typed property writes (runtime_routes.rs). AppData keeps
 # its 8 most recent entries in front of the map (types/app_data.rs).
 mlua = { path = "vendor/mlua" }
+# rfd 0.15.4 + an iOS stub backend (src/backend/ios.rs, marked rustudio):
+# upstream rfd selects its backend purely by target_os and has none for
+# iOS, so the crate does not compile there at all (its dialog traits have
+# no impls). The stub answers every dialog as cancelled until a real
+# UIDocumentPicker backend replaces it; other platforms are untouched.
+rfd = { path = "vendor/rfd" }
 # egui 0.36.2 patched (text_selection/, scroll_area.rs): double/
 # triple click select on the press, not the release, like Studio.
 egui = { path = "vendor/egui" }

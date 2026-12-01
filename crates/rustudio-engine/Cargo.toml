@@ -13,9 +13,8 @@ rustudio-render = { path = "../rustudio-render" }
 # data_messaging) and the account session go through it. No cycle: account is
 # a leaf.
 rustudio-account = { path = "../rustudio-account" }
-# luau-jit: Luau's code generator for --!native scripts (vendor mlua: only
-# those, as Roblox; RUSTUDIO_NO_NATIVE=1 turns it off).
-mlua = { version = "0.12", features = ["luau", "luau-jit"] }
+# mlua is declared per-target at the bottom of this file: iOS builds get
+# no luau-jit (see there).
 # theme.rs's dock_style and gui.rs's paint callback take egui's (and the dock's)
 # types; gui.rs hands the renderer egui_wgpu's RenderState.
 egui = "0.36"
@@ -35,8 +34,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 flate2 = "1"
 # services domain: HttpService (real HTTP), EncodingService (zstd, hashes).
 ureq = "3"
-# HttpService:CreateWebStreamClient (WebSocket type).
-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# HttpService:CreateWebStreamClient (WebSocket type). tungstenite is
+# declared per-target at the bottom of this file (TLS roots differ).
 zstd = "0.13"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -52,3 +51,20 @@ rapier3d = { version = "0.36", features = ["parallel", "profiler"] }
 
 [dev-dependencies]
 rustudio-physics = { path = "../rustudio-physics", features = ["test-support"] }
+
+# luau-jit: Luau's code generator for --!native scripts (vendor mlua: only
+# those, as Roblox; RUSTUDIO_NO_NATIVE=1 turns it off). iOS is the
+# exception: the default iOS build compiles mlua WITHOUT luau-jit, because
+# iOS does not allow unsigned JIT code pages, so every script runs
+# interpreted (runtime.rs forces the RUSTUDIO_NO_NATIVE path on iOS, and
+# Lua::enable_jit / compile_native do not exist without the feature).
+# A JIT iOS variant for use with a JIT enabler (e.g. StikDebug) only
+# needs the ios entry below switched back to luau-jit.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mlua = { version = "0.12", features = ["luau", "luau-jit"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+mlua = { version = "0.12", features = ["luau"] }
+# iOS has no filesystem certificate store; use webpki roots.
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }

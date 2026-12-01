@@ -16,5 +16,9 @@ rfd = "0.15"
 pollster = "0.4"
 
 [dev-dependencies]
-eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"] }
+eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# eframe's X11/Wayland backends only exist on Linux.
+eframe = { version = "0.36", default-features = false, features = ["wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

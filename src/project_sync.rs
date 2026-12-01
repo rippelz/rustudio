@@ -47,8 +47,16 @@ pub struct ProjectState {
     pub disk: HashMap<PathBuf, Vec<u8>>,
     /// Which document the map belongs to (Play swaps documents).
     pub doc_id: u64,
+    // The notify file watcher. notify has no iOS backend, so on iOS
+    // these are inert placeholders and watch() below is a no-op.
+    #[cfg(not(target_os = "ios"))]
     watcher: Option<notify::RecommendedWatcher>,
+    #[cfg(target_os = "ios")]
+    watcher: Option<()>,
+    #[cfg(not(target_os = "ios"))]
     events: Option<mpsc::Receiver<notify::Result<notify::Event>>>,
+    #[cfg(target_os = "ios")]
+    events: Option<mpsc::Receiver<()>>,
     /// Changes seen on disk, applied once quiet for the debounce.
     pending: HashSet<PathBuf>,
     pending_since: Option<std::time::Instant>,
@@ -334,7 +342,15 @@ fn dom_clone(from: &rbx_dom_weak::WeakDom, r: Ref, doc: &mut Document, parent: R
 }
 
 impl ProjectState {
-    /// Starts watching the project folder.
+    /// Starts watching the project folder. iOS: no watcher (notify has
+    /// no backend there, and the sandbox makes watching arbitrary
+    /// folders moot), project sync stays manual.
+    #[cfg(target_os = "ios")]
+    fn watch(&mut self) {
+        self.warnings.push("file watcher unavailable on iOS: project sync is manual".to_string());
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn watch(&mut self) {
         use notify::Watcher;
         let (tx, rx) = mpsc::channel();
@@ -355,6 +371,8 @@ impl ProjectState {
     /// from what rustudio last read or wrote (its own writes come back as
     /// events and are dropped here).
     pub fn poll_disk(&mut self) -> Option<HashSet<PathBuf>> {
+        // On iOS there is no watcher feeding this channel (see watch()).
+        #[cfg(not(target_os = "ios"))]
         if let Some(rx) = &self.events {
             while let Ok(ev) = rx.try_recv() {
                 let Ok(ev) = ev else { continue };

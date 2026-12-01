@@ -236,6 +236,10 @@ pub struct Editor {
     pub marquee: Option<egui::Pos2>,
     /// The selection when the box started (Shift / Ctrl add to it).
     pub marquee_base: Vec<Ref>,
+    /// iOS: a touch drag on empty space orbits the camera instead of
+    /// marquee-selecting (there is no right-drag to look with). Set when
+    /// a marquee drag travels far enough, cleared on release.
+    pub touch_orbit: bool,
     pub(crate) marquee_centres: crate::viewport::MarqueeCentres,
     /// Attachments with Visible on, cached by document revision (the green
     /// spheres Studio draws in the viewport).
@@ -472,6 +476,7 @@ impl RustudioApp {
             drag: None,
             marquee: None,
             marquee_base: Vec::new(),
+            touch_orbit: false,
             marquee_centres: Default::default(),
             visible_attachments: Default::default(),
             output_view: Default::default(),

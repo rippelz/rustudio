@@ -491,6 +491,9 @@ pub fn run() -> eframe::Result<()> {
     );
     rustudio_core::load_trace::init();
     // First: a panic or fatal signal from here on leaves a report.
+    // (Not on iOS: the signal-based reporter would fight the OS crash
+    // reporter, and the iOS entry path is separate anyway.)
+    #[cfg(not(target_os = "ios"))]
     rustudio_core::crash::install();
     // Studio's installations of the engine's start-up hooks (the plugin API
     // domain; see src/studio_hooks.rs). Before any command below makes a
