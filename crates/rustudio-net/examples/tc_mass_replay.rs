@@ -230,6 +230,18 @@ fn replay(
         if m.is_empty() {
             continue;
         }
+        let unwrapped;
+        let m: &[u8] = if m[0] == packet_id::COMPRESSED {
+            match rustudio_net::replicator::decompress_packet(&m[1..]) {
+                Ok(inner) => {
+                    unwrapped = inner;
+                    &unwrapped
+                }
+                Err(_) => m,
+            }
+        } else {
+            m
+        };
         let pid = m[0];
         if pid == packet_id::NEW_SCHEMA {
             schema = Some(m.to_vec());

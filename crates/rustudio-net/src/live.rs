@@ -511,6 +511,29 @@ async fn receive_lane(
             use std::io::Write;
             let _ = file.write_all(&rtcio::frame(&frame));
         }
+        let frame = if frame[0] == packet_id::COMPRESSED {
+            match crate::replicator::decompress_packet(&frame[1..]) {
+                Ok(inner) => inner,
+                Err(error) => {
+                    log::error!(
+                        "Team Create compressed packet error (place={place}, channel={channel}, lane={tag:02x?}, bytes={}): {error:?}",
+                        frame.len()
+                    );
+                    emit(
+                        &tx,
+                        &cancel,
+                        LiveEvent::Error(
+                            "Some live place data could not be decoded; the session was stopped".into(),
+                        ),
+                    )
+                    .await;
+                    lane_ended.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        } else {
+            frame
+        };
         if frame[0] == packet_id::SET_GLOBALS {
             initial.lock().unwrap().streaming = frame.get(1) == Some(&1);
             match crate::replicator::assigned_peer_scope(&frame[1..]) {

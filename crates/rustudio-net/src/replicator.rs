@@ -33,6 +33,9 @@ pub mod packet_id {
     pub const NEW_SCHEMA: u8 = 0x97;
     /// CSG / SolidMesh geometry fragments [inferred].
     pub const SOLID_MESH: u8 = 0xa5;
+    /// LZ4-compressed packet wrapper: varint uncompressed length + raw LZ4 block
+    /// containing a normal packet (packet id + body) [verified: capture].
+    pub const COMPRESSED: u8 = 0xa9;
 }
 
 /// The replicator item kinds. Names match the type names (`NewObjectItem`,
@@ -1074,6 +1077,26 @@ pub fn lz4_block(src: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Unwrap a `0xa9` (`COMPRESSED`) packet body into the inner packet
+/// (`[inner_packet_id, inner_body...]`).
+///
+/// Wire layout: `<u64 varint uncompressed_len> <raw LZ4 block>`.
+pub fn decompress_packet(body: &[u8]) -> R<Vec<u8>> {
+    let mut c = Cur::new(body);
+    let size = usize::try_from(c.varint()?)
+        .map_err(|_| DecodeError::Bad("compressed packet size overflow".into()))?;
+    if size == 0 || size > MAX_NET_ASSET_BYTES {
+        return bad("compressed packet size out of range");
+    }
+    let out = lz4_block(&body[c.o..])
+        .filter(|o| o.len() == size)
+        .ok_or_else(|| DecodeError::Bad("compressed packet LZ4 data didn't decode".into()))?;
+    if out[0] == packet_id::COMPRESSED {
+        return bad("nested compressed packet");
+    }
+    Ok(out)
+}
+
 /// Split a reassembled `rbx-rtcio` stream into channel, tag and messages.
 pub fn split_stream(b: &[u8]) -> Option<(u8, [u8; 4], Vec<&[u8]>)> {
     if b.len() < 7 || b[0] != 0x06 || b[1] != 0x01 {
@@ -1301,6 +1324,15 @@ impl Decoder {
 
     /// Decode one message (`packet_id` = its first byte, `body` = the rest).
     pub fn decode_frame(&mut self, packet_id: u8, body: &[u8]) -> Vec<RepOp> {
+        if packet_id == packet_id::COMPRESSED {
+            return match decompress_packet(body) {
+                Ok(inner) => self.decode_frame(inner[0], &inner[1..]),
+                Err(e) => {
+                    self.errors.push(format!("packet {packet_id:#x}: {e:?}"));
+                    Vec::new()
+                }
+            };
+        }
         let mut ops = Vec::new();
         let r = match packet_id {
             packet_id::NEW_SCHEMA => self.schema_msg(body),
@@ -2789,5 +2821,41 @@ mod tests {
         let b = vec![0x29, 2, 0, 0, 0, 1, 0x10, 0, 0, 0, 1, 0, 2];
         let ops = decode_then_marker(&mut dec, b);
         assert!(ops.is_empty());
+    }
+
+    #[test]
+    fn compressed_0xa9_unwraps_tag13_and_rejects_nested() {
+        // Real 0x83 TagItem 13 packet: `83 10 0d 00 00 00 00` (7 bytes),
+        // encoded as a single LZ4 literal sequence: token 0x70 + 7 literal bytes.
+        let compressed = vec![0x07, 0x70, 0x83, 0x10, 0x0d, 0x00, 0x00, 0x00, 0x00];
+        let inner = decompress_packet(&compressed).expect("decompress");
+        assert_eq!(inner, [0x83, 0x10, 0x0d, 0x00, 0x00, 0x00, 0x00]);
+
+        let mut dec = Decoder::new();
+        let ops = dec.decode_frame(packet_id::COMPRESSED, &compressed);
+        assert!(ops.is_empty());
+        assert!(dec.errors.is_empty(), "{:?}", dec.errors);
+        assert!(dec.initial_data_complete);
+
+        // Nested 0xa9 inside 0xa9 must be rejected instead of recursing.
+        let nested = vec![0x02, 0x20, packet_id::COMPRESSED, 0x00];
+        assert!(decompress_packet(&nested).is_err());
+
+        // Real captured 0xa9-wrapped 0x83 PingItem (29 bytes uncompressed).
+        let ping_a9 = [
+            0x1d, 0x70, 0x83, 0x05, 0x10, 0xee, 0x22, 0x05, 0x00, 0x01, 0x00,
+            0x04, 0x08, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        let ping_inner = decompress_packet(&ping_a9).expect("decompress ping");
+        assert_eq!(ping_inner.len(), 29);
+        assert_eq!(ping_inner[0], packet_id::DATA);
+        assert_eq!(ping_inner[1], 0x05);
+        let ops = dec.decode_frame(packet_id::COMPRESSED, &ping_a9);
+        assert!(dec.errors.is_empty(), "{:?}", dec.errors);
+        assert!(matches!(
+            ops.as_slice(),
+            [RepOp::Unhandled { kind: ItemKind::Ping }]
+        ));
     }
 }
