@@ -2895,13 +2895,27 @@ impl RustudioApp {
             });
         }
         // RUSTUDIO_GPU_TIMING: resolve this frame's GPU timestamps, collect finished ones.
-        if let Some(rs) = ed.game.render_state.as_ref() {
-            rustudio_render::gpu_timing::end_frame(&rs.device, &rs.queue);
+        if let Some(rs) = ed.game.render_state.as_ref().filter(|_| rustudio_render::gpu_timing::on()) {
+            // (after the frame's submits, which may still be on the render
+            // thread; a job only while GPU spans are timed)
+            let (device, queue) = (rs.device.clone(), rs.queue.clone());
+            rustudio_render::render_thread::run(move || rustudio_render::gpu_timing::end_frame(&device, &queue));
         }
         if ed.harness.run.bench_frame(&mut ed.game, &ctx, work_ms, dt) {
             ed.finish_run(&ctx, "bench");
         }
-        if ed.drag.is_some()
+        let throttle = ed.game.play.is_some()
+            && rustudio_engine::runtime::THROTTLE_FRAMERATE.load(std::sync::atomic::Ordering::Relaxed);
+        if throttle
+            && ed.drag.is_none()
+            && !ed.game.assets.busy()
+            && !ed.game.textures.decoding()
+            && ed.harness.run.screenshot.is_none()
+            && ed.harness.selftest.is_none()
+            && !ed.game.account.busy()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / rustudio_core::mech::APP_THROTTLE_FPS));
+        } else if ed.drag.is_some()
             || ed.game.play.is_some()
             || (ed.game.play.is_none() && ed.game.edit_audio.has_active())
             || ed.game.assets.busy()

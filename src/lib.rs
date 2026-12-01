@@ -1247,6 +1247,7 @@ pub fn run() -> eframe::Result<()> {
             app::RustudioApp::frame,
         );
         rustudio_core::telemetry::flush();
+        drain_render_thread();
         std::process::exit(code.max(app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed)));
     }
     let options = eframe::NativeOptions {
@@ -1276,6 +1277,7 @@ pub fn run() -> eframe::Result<()> {
             Ok(Box::new(app::RustudioApp::new(cc, open, harness, demo)))
         }),
     );
+    drain_render_thread();
     // --fail-on-error (app::Editor::finish_run); a windowed test run's exit
     // status reaches the caller through the headless wrapper's status file.
     let code = app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);
@@ -1283,4 +1285,14 @@ pub fn run() -> eframe::Result<()> {
         std::process::exit(code);
     }
     r
+}
+
+/// Wait for the render thread and background GPU workers to finish before
+/// process exit so driver teardown never races live GPU work.
+fn drain_render_thread() {
+    let _ = std::panic::catch_unwind(rustudio_render::render_thread::wait);
+    let limit = std::time::Duration::from_secs_f32(rustudio_core::mech::GPU_WORKER_EXIT_WAIT_S);
+    if !rustudio_render::render_thread::quiesce(limit) {
+        eprintln!("rustudio: a GPU worker was still busy at exit");
+    }
 }
