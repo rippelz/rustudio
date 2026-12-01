@@ -7987,6 +7987,28 @@ mod tests {
         "#).exec().unwrap();
     }
 
+    /// A UITextSizeConstraint with MinTextSize over MaxTextSize: the walk
+    /// draws the text at MinTextSize, but reading AbsoluteSize of an
+    /// AutomaticSize label (and TextBounds) panicked in `clamp`.
+    #[test]
+    fn text_size_constraint_min_over_max_reads() {
+        let rt = Runtime::new().unwrap();
+        let mut w = World::new(Document::new_place(), RunMode::Play);
+        w.side = crate::runtime::Side::Client;
+        rt.enter(w);
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            local screen = Instance.new("ScreenGui", workspace)
+            local label = Instance.new("TextLabel", screen)
+            label.AutomaticSize = Enum.AutomaticSize.XY
+            label.Text = ""
+            local c = Instance.new("UITextSizeConstraint", label)
+            c.MaxTextSize = 20
+            c.MinTextSize = 40
+            local _ = label.AbsoluteSize, label.TextBounds
+        "#).exec().unwrap();
+    }
+
     #[test]
     fn layout_signals_follow_live_connections_and_waiters() {
         let rt = Runtime::new().unwrap();

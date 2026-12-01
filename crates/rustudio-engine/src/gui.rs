@@ -3856,7 +3856,7 @@ pub fn text_bounds_now(d: &Document, r: Ref, size: [f32; 2], ui_scale: f32) -> O
     let mut ts = num(d, r, "TextSize", 14.0) * ui_scale * legacy_scale;
     if !scaled {
         if let Some(c) = tsc {
-            ts = ts.clamp(num(d, c, "MinTextSize", 1.0) * ui_scale, num(d, c, "MaxTextSize", 100.0) * ui_scale);
+            ts = walk::constrain_font_size(ts, num(d, c, "MinTextSize", 1.0) * ui_scale, num(d, c, "MaxTextSize", 100.0) * ui_scale);
         }
     }
     if text.is_empty() || (rich && content_text(&text).is_empty()) {
@@ -3937,7 +3937,8 @@ impl walk::AutoText for FaceText {
         let legacy_scale = legacy_text_scale(&font);
         let mut size = num(d, r, "TextSize", 14.0) * scale * legacy_scale;
         if let Some(c) = child_of_class(d, r, "UITextSizeConstraint") {
-            size = size.clamp(
+            size = walk::constrain_font_size(
+                size,
                 num(d, c, "MinTextSize", 1.0) * scale,
                 num(d, c, "MaxTextSize", 100.0) * scale,
             );
