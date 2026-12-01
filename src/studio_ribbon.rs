@@ -256,10 +256,16 @@ impl Editor {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
                 // The account: a round button and its menu (Add Account, Log Out).
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                let signed = self.game.account.signed_in();
-                let fill = if signed { theme::ACCENT.gamma_multiply(0.8) } else { theme::PANEL_ALT };
-                ui.painter().circle_filled(r.center(), 12.0, fill);
-                rustudio_engine::ti::paint(ui.painter(), r.shrink(5.0), "user", theme::TEXT);
+                if let Some(id) = self.game.account.user_id() {
+                    let name = self.game.account.profile().map(|p| p.name.as_str()).unwrap_or("");
+                    self.game.account.paint_head(ui, r, id, name);
+                    if resp.hovered() {
+                        ui.painter().circle_stroke(r.center(), 12.0, egui::Stroke::new(1.5, theme::ACCENT));
+                    }
+                } else {
+                    ui.painter().circle_filled(r.center(), 12.0, theme::PANEL_ALT);
+                    rustudio_engine::ti::paint(ui.painter(), r.shrink(5.0), "user", theme::TEXT);
+                }
                 self.ui_rects.insert("account", r);
                 let resp = resp.on_hover_text(self.game.account.status_short());
                 if resp.clicked() {

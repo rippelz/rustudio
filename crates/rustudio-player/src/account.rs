@@ -577,6 +577,7 @@ impl Account {
         }
         self.heads_asked.extend(ids.iter().copied());
         let tx = self.tx.clone();
+        let repaint = ctx.clone();
         std::thread::spawn(move || {
             let Ok(list) = rustudio_account::headshots(&ids) else { return };
             for (id, bytes) in list {
@@ -585,6 +586,7 @@ impl Account {
                 let size = [img.width() as usize, img.height() as usize];
                 let _ = tx.send(Msg::Head(id, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())));
             }
+            repaint.request_repaint();
         });
     }
 

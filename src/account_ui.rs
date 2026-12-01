@@ -25,8 +25,10 @@ impl Editor {
             self.cloud.forget_lists();
             self.start.forget_lists();
         }
-        if self.game.account.open {
+        if self.game.account.open || self.game.account.signed_in() {
             self.game.account.heads(ctx);
+        }
+        if self.game.account.open {
             self.account_popover(ctx);
         }
         self.roblox_destination_window(ctx);
