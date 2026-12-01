@@ -466,7 +466,7 @@ impl RustudioApp {
             part_snap: mech::PART_SNAP_ON_BY_DEFAULT,
             use_bounding_boxes: mech::USE_BOUNDING_BOXES_BY_DEFAULT,
             align_dragged: mech::ALIGN_DRAGGED_BY_DEFAULT,
-            show_grid: true,
+            show_grid: false,
             clean_view: false,
             clipboard: None,
             hover: None,
