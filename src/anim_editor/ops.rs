@@ -720,6 +720,7 @@ pub fn paste_keyframes(state: &mut EditorState, target_tick: Tick) {
     let default_rot = state.settings.default_rotation_type;
     let default_order = state.settings.default_euler_angles_order;
     let mut paste_mismatch = false;
+    let mut pasted_targets: Vec<(String, Vec<String>, Tick)> = Vec::new();
 
     if let Some(anim) = state.animation_data.as_mut() {
         for (inst_name, entries) in copied {
@@ -746,6 +747,7 @@ pub fn paste_keyframes(state: &mut EditorState, target_tick: Tick) {
                         for (orig_tick, kf) in entry.data {
                             let insert_tick = clamp_tick(target_tick + (orig_tick - earliest));
                             track.add_keyframe(insert_tick, kf);
+                            pasted_targets.push((inst_name.clone(), full_path.clone(), insert_tick));
                         }
                     } else {
                         paste_mismatch = true;
@@ -759,6 +761,20 @@ pub fn paste_keyframes(state: &mut EditorState, target_tick: Tick) {
 
     if paste_mismatch {
         state.notifications.cannot_paste_error = true;
+    }
+
+    if !pasted_targets.is_empty() {
+        state.selected_keyframes.clear();
+        state.selected_events.clear();
+        for (inst_name, full_path, insert_tick) in pasted_targets {
+            crate::anim_editor::selection::select_keyframe(
+                state,
+                &inst_name,
+                &full_path,
+                insert_tick,
+                true,
+            );
+        }
     }
 
     finalize_animation_data_update(state);

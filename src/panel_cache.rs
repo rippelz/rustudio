@@ -23,6 +23,7 @@ struct Panel {
     geometry: Geometry,
     fonts: Fonts,
     style: Arc<Style>,
+    visual_rev: (u64, u64, u64, u64),
     content: Rect,
     paint: UiSnapshot,
     rows: usize,
@@ -69,17 +70,19 @@ struct Fonts {
     scale: f32,
     size: [usize; 2],
     fill: f32,
+    atlas_gen: u64,
     defs: (usize, usize, usize),
 }
 
 impl Fonts {
     fn current(ctx: &Context) -> Self {
-        let (size, fill, defs) = ctx.fonts(|f| {
+        let (size, fill, atlas_gen, defs) = ctx.fonts(|f| {
             let d = f.definitions();
             let entries: usize = d.families.values().map(Vec::len).sum();
             (
                 f.font_image_size(),
                 f.font_atlas_fill_ratio(),
+                f.font_atlas_generation(),
                 (d.font_data.len(), d.families.len(), entries),
             )
         });
@@ -87,6 +90,7 @@ impl Fonts {
             scale: ctx.pixels_per_point(),
             size,
             fill,
+            atlas_gen,
             defs,
         }
     }
@@ -95,6 +99,7 @@ impl Fonts {
         self.scale == now.scale
             && self.size == now.size
             && self.fill <= now.fill
+            && self.atlas_gen == now.atlas_gen
             && self.defs == now.defs
     }
 }
@@ -120,8 +125,15 @@ impl Editor {
             focus.is_some_and(|id| egui::text_edit::TextEditState::load(&ctx, id).is_some());
         if !editing_text && self.panel_inactive(&ctx, area, tab) {
             let fonts = Fonts::current(&ctx);
+            let visual_rev = (
+                rustudio_engine::theme::rev(),
+                crate::icons::rev(),
+                rustudio_engine::ti::font_pack_rev(),
+                crate::addons::explorer_decor_rev(),
+            );
             if let Some(panel) = saved.as_mut() {
                 if panel.geometry == geometry
+                    && panel.visual_rev == visual_rev
                     && panel.fonts.reusable(&fonts)
                     && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
                     && self.panel_unchanged(&mut panel.state)
@@ -143,6 +155,7 @@ impl Editor {
                     geometry,
                     fonts: Fonts::current(&ctx),
                     style,
+                    visual_rev,
                     content: ui.min_rect(),
                     paint,
                     rows: *self.panel_rows(tab),
@@ -179,7 +192,16 @@ impl Editor {
                 Tab::Explorer => {
                     self.explorer.renaming.is_none() && self.explorer.scroll_to.is_none()
                 }
-                Tab::Properties => !self.properties_interacting(),
+                Tab::Properties => {
+                    let has_addon_section = self
+                        .game
+                        .doc
+                        .selection
+                        .first()
+                        .and_then(|&r| self.game.doc.class_of(r))
+                        .is_some_and(|cls| self.ui.addon_host.has_properties_sections_for(&cls));
+                    !self.properties_interacting() && !has_addon_section
+                }
                 Tab::Output => true,
                 _ => false,
             }

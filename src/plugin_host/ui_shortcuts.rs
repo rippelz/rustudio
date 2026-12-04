@@ -46,10 +46,19 @@ pub fn file() -> PathBuf {
 impl Shortcuts {
     fn map(&mut self) -> &mut BTreeMap<String, String> {
         self.bindings.get_or_insert_with(|| {
-            std::fs::read_to_string(file())
-                .ok()
-                .and_then(|t| serde_json::from_str::<BTreeMap<String, String>>(&t).ok())
-                .unwrap_or_default()
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::plugin_store::web_fs::local_storage_get("rustudio.plugin_shortcuts.v1")
+                    .and_then(|t| serde_json::from_str::<BTreeMap<String, String>>(&t).ok())
+                    .unwrap_or_default()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::fs::read_to_string(file())
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<BTreeMap<String, String>>(&t).ok())
+                    .unwrap_or_default()
+            }
         })
     }
 
@@ -77,12 +86,20 @@ impl Shortcuts {
 
     fn save(&mut self) -> Result<(), String> {
         let map = self.map().clone();
-        let path = file();
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let text = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+            return crate::plugin_store::web_fs::local_storage_set("rustudio.plugin_shortcuts.v1", &text);
         }
-        let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| e.to_string())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = file();
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+            std::fs::write(&path, text).map_err(|e| e.to_string())
+        }
     }
 }
 

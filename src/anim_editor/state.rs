@@ -631,6 +631,7 @@ pub struct MigrationItem {
 #[derive(Debug, Clone)]
 pub struct ImportSettingsDialogState {
     pub fbx_path: Option<PathBuf>,
+    pub fbx_bytes: Option<Vec<u8>>,
     pub rest_pose_source: String,
     pub scale_unit_index: usize,
     pub scale_factor_text: String,
@@ -643,6 +644,7 @@ impl Default for ImportSettingsDialogState {
     fn default() -> Self {
         Self {
             fbx_path: None,
+            fbx_bytes: None,
             rest_pose_source: "AnimationEditorRig".to_string(),
             scale_unit_index: 0,
             scale_factor_text: "1.0".to_string(),
@@ -1030,6 +1032,10 @@ pub struct RigCache {
     pub hierarchy_order: Vec<String>,
     /// Saved joint transforms captured when attaching to the rig (`Status.StartingPose`).
     pub starting_pose: HashMap<String, Xform>,
+    /// Exact pre-edit `CFrame` of every descendant `BasePart` captured when
+    /// attaching to the rig, used for drift-free `WeldConstraint` FK and exact
+    /// world-space restoration on close/release.
+    pub initial_part_cframes: HashMap<Ref, Xform>,
     pub anim_saves: Vec<RigAnimSaveEntry>,
     pub legacy_anim_saves: Vec<RigAnimSaveEntry>,
     pub has_humanoid: bool,

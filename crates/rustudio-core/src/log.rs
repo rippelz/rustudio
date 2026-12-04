@@ -45,6 +45,34 @@ pub fn tee_log(text: &str) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+static PLAY_LOG_MIRROR_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Resets the per-Play-session cap for mirroring `[Server]`/`[Client]` errors
+/// and warnings to the browser console / remote debug log on `wasm32`.
+pub fn reset_play_log_mirror() {
+    #[cfg(target_arch = "wasm32")]
+    PLAY_LOG_MIRROR_COUNT.store(0, Ordering::Relaxed);
+}
+
+/// Mirrors Play script errors and warnings to `log` on `wasm32` (capped per
+/// session) since `eprintln!` is a no-op on `wasm32-unknown-unknown`.
+pub fn mirror_play_log(level: Level, text: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if text.starts_with("[Server] ") || text.starts_with("[Client] ") {
+        let n = PLAY_LOG_MIRROR_COUNT.fetch_add(1, Ordering::Relaxed);
+        if n < 60 {
+            match level {
+                Level::Error => log::error!(target: "rustudio::play", "{text}"),
+                Level::Warn => log::warn!(target: "rustudio::play", "{text}"),
+                _ => {}
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (level, text);
+}
+
 // ------------------------------------------------------------------ secret scrubbing
 
 const MAX_TAG_LEN: usize = 20;

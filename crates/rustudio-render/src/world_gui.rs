@@ -147,6 +147,10 @@ pub struct FxFrame {
     pub strips: Vec<FxVertex>,
     pub indices: Vec<u32>,
     pub particles: Vec<FxParticle>,
+    /// Source effect `Ref` for each entry in `particles` (1:1 when populated by `Effects::frame`).
+    pub particle_sources: Vec<rbx_dom_weak::types::Ref>,
+    /// Source effect `Ref` and `(start_index, end_index)` into `indices` for each drawn strip.
+    pub strip_sources: Vec<(rbx_dom_weak::types::Ref, u32, u32)>,
     /// The see-through parts in view, and per effect the ones in front of
     /// it (FxVertex / FxParticle::glass).
     pub glass: Vec<FxGlass>,
@@ -161,6 +165,8 @@ impl FxFrame {
         self.strips.clear();
         self.indices.clear();
         self.particles.clear();
+        self.particle_sources.clear();
+        self.strip_sources.clear();
     }
 
     /// Appends a strip's triangles, joining the last draw when it has the
@@ -1415,10 +1421,18 @@ fn ensure_buf(
             Some(buf)
         }
     };
+    let replace_slot = |slot: &mut Option<wgpu::Buffer>, next: Option<wgpu::Buffer>| {
+        if let Some(old) = std::mem::replace(slot, next) {
+            #[cfg(target_arch = "wasm32")]
+            old.destroy();
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(old);
+        }
+    };
     let need = (len as u64).next_power_of_two().max(4096);
     if let Some(buf) = try_alloc(need) {
         let cap = buf.size() as usize;
-        *slot = Some(buf);
+        replace_slot(slot, Some(buf));
         return cap;
     }
     // Keep existing buffer if it already has usable capacity and exact alloc
@@ -1428,20 +1442,20 @@ fn ensure_buf(
     if exact < need {
         if let Some(buf) = try_alloc(exact) {
             let cap = buf.size() as usize;
-            *slot = Some(buf);
+            replace_slot(slot, Some(buf));
             return cap;
         }
     }
     if old_size > 0 {
         // Reclaim old buffer before retrying exact size; if that still fails,
         // fall back to smaller capacities down to 4 KiB.
-        *slot = None;
+        replace_slot(slot, None);
     }
     let mut attempt = exact;
     loop {
         if let Some(buf) = try_alloc(attempt) {
             let cap = buf.size() as usize;
-            *slot = Some(buf);
+            replace_slot(slot, Some(buf));
             return cap;
         }
         if attempt <= 4096 {

@@ -163,12 +163,12 @@ impl crate::app::Editor {
             "Live Scripting"
         };
         let (text, color, tip) = match &state {
-            Indicator::Joining => ("● Team Create: joining…".to_string(), theme::WARN, "Downloading the live place".to_string()),
+            Indicator::Joining => ("● Team Create: joining…".to_string(), theme::warn(), "Downloading the live place".to_string()),
             Indicator::Connected { pending: n } => {
                 let rtt_suffix = rtt.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
                 (
                     format!("● Team Create: connected{rtt_suffix}{}", pending(*n)),
-                    if *n == 0 { egui::Color32::from_rgb(90, 200, 120) } else { theme::WARN },
+                    if *n == 0 { egui::Color32::from_rgb(90, 200, 120) } else { theme::warn() },
                     if *n == 0 {
                         format!("Mode: {mode_label}. Every edit is on the server; closing needs no save")
                     } else {
@@ -178,12 +178,12 @@ impl crate::app::Editor {
             }
             Indicator::Paused { pending: n } => (
                 format!("● Team Create: connected (paused for Play){}", pending(*n)),
-                theme::WARN,
+                theme::warn(),
                 "Server changes are applied when Play stops".to_string(),
             ),
             Indicator::Ended { reason } => (
                 "● Team Create: disconnected".to_string(),
-                theme::ERROR,
+                theme::error(),
                 format!("{reason}. Edits since then are only in this window: keep a local copy (Save As), then reconnect"),
             ),
         };
@@ -203,14 +203,13 @@ impl crate::app::Editor {
                                 .size(11.0)
                                 .color(egui::Color32::WHITE),
                         )
-                        .fill(theme::ACCENT)
+                        .fill(theme::accent())
                         .corner_radius(3.0),
                     )
                     .on_hover_text("Rejoin the live Team Create session")
                     .clicked()
                 {
-                    self.cloud.ended_live = None;
-                    self.open_team_create(u, p);
+                    self.request(crate::app::PendingAction::ReconnectTeamCreate(u, p));
                 }
             }
         }

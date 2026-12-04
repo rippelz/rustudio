@@ -121,6 +121,24 @@ pub trait TabViewer {
         None
     }
 
+    /// rustudio: per-leaf style override with access to all tabs in the leaf.
+    /// Defaults to [`Self::tab_style_override`].
+    fn leaf_tab_style_override(
+        &self,
+        _tabs: &[Self::Tab],
+        tab: &Self::Tab,
+        global_style: &TabStyle,
+    ) -> Option<TabStyle> {
+        self.tab_style_override(tab, global_style)
+    }
+
+    /// rustudio: override `TabBarStyle::fill_tab_bar` per leaf.
+    /// `Some(false)` uses compact content-sized tabs aligned to the left;
+    /// `Some(true)` stretches tabs across the tab bar; `None` uses the style default.
+    fn fill_tab_bar(&self, _tabs: &[Self::Tab]) -> Option<bool> {
+        None
+    }
+
     /// rustudio: true draws a leaf with these tabs without any tab bar
     /// (and without the button that shows it again).
     fn no_tab_bar(&self, _tabs: &[Self::Tab]) -> bool {

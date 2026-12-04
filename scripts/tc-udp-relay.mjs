@@ -21,7 +21,8 @@ import { fileURLToPath } from "node:url";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_DGRAM_BYTES = 2048;
-const IDLE_TIMEOUT_MS = 60_000;
+const IDLE_TIMEOUT_MS = 180_000;
+const PING_INTERVAL_MS = 25_000;
 
 function parseAllowedOrigins(raw) {
   if (!raw) return null;
@@ -146,6 +147,16 @@ export function attachUdpRelay(server, opts = {}) {
   const allowedOrigins = parseAllowedOrigins(opts.allowedOrigins ?? process.env.TC_RELAY_ALLOWED_ORIGINS);
   const maxPerIp = Math.max(0, Number(opts.maxPerIp ?? process.env.TC_RELAY_MAX_PER_IP ?? 0) || 0);
   const maxConns = Math.max(0, Number(opts.maxConns ?? process.env.TC_RELAY_MAX_CONNS ?? 0) || 0);
+  const idleTimeoutMs = Math.max(
+    100,
+    Number(opts.idleTimeoutMs ?? process.env.TC_RELAY_IDLE_TIMEOUT_MS ?? IDLE_TIMEOUT_MS) ||
+      IDLE_TIMEOUT_MS,
+  );
+  const rawPing = opts.pingIntervalMs ?? process.env.TC_RELAY_PING_INTERVAL_MS;
+  const pingIntervalMs =
+    rawPing === undefined || rawPing === ""
+      ? PING_INTERVAL_MS
+      : Math.max(0, Number(rawPing) || 0);
 
   let totalConns = 0;
   const connsByIp = new Map();
@@ -191,6 +202,7 @@ export function attachUdpRelay(server, opts = {}) {
 
     const accept = crypto.createHash("sha1").update(key + WS_MAGIC).digest("base64");
     socket.setNoDelay(true);
+    socket.setKeepAlive?.(true, 30_000);
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\n" +
         "Upgrade: websocket\r\n" +
@@ -205,16 +217,32 @@ export function attachUdpRelay(server, opts = {}) {
     let fragOpcode = 0;
     let fragChunks = [];
 
-    let idleTimer = setTimeout(() => cleanup("idle timeout"), IDLE_TIMEOUT_MS);
+    let idleTimer = setTimeout(() => cleanup("idle timeout"), idleTimeoutMs);
+    idleTimer.unref?.();
     function bumpIdle() {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => cleanup("idle timeout"), IDLE_TIMEOUT_MS);
+      idleTimer = setTimeout(() => cleanup("idle timeout"), idleTimeoutMs);
+      idleTimer.unref?.();
+    }
+
+    let pingTimer = null;
+    if (pingIntervalMs > 0) {
+      pingTimer = setInterval(() => {
+        if (closed || socket.destroyed || !socket.writable) return;
+        try {
+          socket.write(encodeWsFrame(0x9, Buffer.alloc(0)));
+        } catch {
+          cleanup();
+        }
+      }, pingIntervalMs);
+      pingTimer.unref?.();
     }
 
     function cleanup() {
       if (closed) return;
       closed = true;
       clearTimeout(idleTimer);
+      if (pingTimer) clearInterval(pingTimer);
       totalConns = Math.max(0, totalConns - 1);
       const next = (connsByIp.get(clientIp) || 1) - 1;
       if (next <= 0) connsByIp.delete(clientIp);

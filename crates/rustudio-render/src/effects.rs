@@ -1411,13 +1411,16 @@ impl EmitterState {
             self.carry -= k;
             n += k as usize;
         }
-        // Rate's particles were born over the step and age with it.
-        let rng = rng_of(&mut self.rng, r);
-        self.spawn(c, xf, size, n, host_vel, rng);
-        // Motion: Acceleration (world, or the part's frame when
-        // LockedToPart: calibration s, +X on a part turned 90° about Z
-        // moves the particle up), Drag (speed halves every 1 / Drag s,
-        // toward GlobalWind with WindAffectsDrag).
+        // Motion (particle integration):
+        // Existing particles integrate before newly born ones (Studio sets
+        // birth flag bit 0 on emitted particles and skips integration on their
+        // spawn frame so both rate-spawned and Emit() particles render at
+        // age = 0 on frame 0).
+        // Acceleration (world, or the part's frame when LockedToPart:
+        // calibration s, +X on a part turned 90° about Z moves the particle
+        // up), Drag (speed halves every 1 / Drag s, toward GlobalWind with
+        // WindAffectsDrag). Position integrates with pre-drag velocity and
+        // `0.5 * a * dt^2`, then velocity adds `a * dt` and applies drag.
         let accel = if c.world_accel == Vec3::ZERO {
             c.accel
         } else if c.locked {
@@ -1427,25 +1430,26 @@ impl EmitterState {
         };
         let wind = if !c.wind { Vec3::ZERO } else if c.locked { xf.rot.transpose() * wind } else { wind };
         let keep = 0.5f32.powf(c.drag * dts);
+        let half_dt2 = 0.5 * dts * dts;
         for p in &mut self.particles {
             p.age += dts;
+            p.pos += p.vel * dts + accel * half_dt2;
             p.vel += accel * dts;
             if c.drag != 0.0 {
                 p.vel = wind + (p.vel - wind) * keep;
             }
-            p.pos += p.vel * dts;
             // (RotSpeed turns the other way from Rotation: calibration f,
             // +10°/s turns a particle clockwise on screen, Rotation +30 is
             // counter-clockwise)
             p.rot -= p.spin * dts;
         }
         self.particles.retain(|p| p.age < p.life);
-        // Emit()'s come from scripts just before this frame is drawn: they
-        // show at age 0, not a frame old (a gun's muzzle flash lives 35-50 ms,
-        // two or three frames: aged at birth it showed one faded frame, at
-        // 40 fps none; Studio shows it from its first frame).
-        let rng = rng_of(&mut self.rng, r);
-        self.spawn(c, xf, size, emit as usize, host_vel, rng);
+        // Spawn rate-emitted and script Emit() particles at age 0.
+        let spawn_total = n.saturating_add(emit as usize);
+        if spawn_total > 0 {
+            let rng = rng_of(&mut self.rng, r);
+            self.spawn(c, xf, size, spawn_total, host_vel, rng);
+        }
     }
 
     fn spawn(&mut self, c: &EmitterCfg, xf: &Xform, size: Vec3, n: usize, host_vel: Vec3, mut rng: Rng) {
@@ -1563,9 +1567,21 @@ fn unpremul(rgb: Vec3, a: f32) -> [u8; 4] {
 /// One effect's geometry, drawn far to near with the others.
 struct Draw {
     dist: f32,
+    /// Stable tie-breaker when two effects share identical sort depth
+    /// (e.g. multiple ParticleEmitters on the same Attachment with equal ZOffset).
+    order: usize,
     texture: TextureId,
     wrap: bool,
+    source: Ref,
     geom: Geom,
+}
+
+#[inline]
+fn xorshift32(mut v: u32) -> u32 {
+    v ^= v << 13;
+    v ^= v >> 17;
+    v ^= v << 5;
+    v
 }
 
 enum Geom {
@@ -1686,7 +1702,6 @@ fn particles_draw(
     };
     let glass = view.glass_ids(xf.pos, radius + (xf.pos - centre).length(), host);
     let mut out = Vec::with_capacity(order.len().min(*budget));
-    let mut far = 0.0f32;
     for (depth, i, center) in order {
         if *budget == 0 {
             break;
@@ -1738,31 +1753,38 @@ fn particles_draw(
         let (sa, sb) = if s <= 0.0 { (1.0 - s, 1.0 / (1.0 - s)) } else { (1.0 / (1.0 + s), 1.0 + s) };
         let (sin, cos) = p.rot.to_radians().sin_cos();
         let m = [cos * half_x * sa, -sin * half_x * sb, sin * half_y * sa, cos * half_y * sb];
-        // ParticleOrientation: FacingCamera, FacingCameraWorldUp,
-        // VelocityParallel, VelocityPerpendicular (ParticleCustomVS's axes).
+        // ParticleOrientation: FacingCamera (0), FacingCameraWorldUp (1),
+        // VelocityParallel (2), VelocityPerpendicular (3), FacingEmitter (4)
+        // — exact match to Studio's ParticleCustomVS.1.glsl.
         let vel = if c.locked { xf.rot * p.vel } else { p.vel };
         let speed = vel.length();
         // Calibration j / k (a texture of four coloured quarters): the
         // image's X runs along X, its Y along Y, and X × Y = −velocity.
         let (ax, ay) = match c.orientation {
             1 => (view.right, Vec3::Y),
+            // FacingEmitter (ParticleCustomVS.1.glsl: CB1[3].x == 4, FFlag
+            // RenderParticleFacingEmitter = true): emitter's local X and Y axes.
+            4 => (xf.rot.x_axis, xf.rot.y_axis),
             // VelocityParallel: X along the velocity, Y = forward × v (a
             // particle moving right shows its image upside down).
             2 if speed > 1e-4 => {
                 let v = vel / speed;
                 (v, view.forward.cross(v).normalize_or(view.up))
             }
-            // VelocityPerpendicular (ParticleCustomVS with default identity
-            // CB1[4]): Y is world up
-            // made square to the velocity, X = v × Y (independent of host
-            // part rotation). Straight up or down: Y = v × the part's X.
+            // VelocityPerpendicular (ParticleCustomVS.1.glsl with FFlag
+            // RenderFixParticleDegenCrossProduct = true): Y = normalize(emitX × v)
+            // when |emitX × v|^2 > 0.02, else emitY projected perpendicular to v
+            // (fallback world +Y); X = v × Y.
             3 if speed > 1e-4 => {
                 let v = vel / speed;
-                let up = Vec3::Y - v * v.y;
-                let y = if up.length_squared() > 1e-6 {
-                    up.normalize()
+                let cross = xf.rot.x_axis.cross(v);
+                let cross2 = cross.length_squared();
+                let y = if cross2 > 0.02 {
+                    cross / cross2.sqrt()
                 } else {
-                    v.cross(xf.rot.x_axis).normalize_or(Vec3::Z)
+                    let proj = xf.rot.y_axis - v * xf.rot.y_axis.dot(v);
+                    let proj2 = proj.length_squared();
+                    if proj2 > 1e-12 { proj / proj2.sqrt() } else { Vec3::Y }
                 };
                 (v.cross(y), y)
             }
@@ -1770,36 +1792,55 @@ fn particles_draw(
         };
         // The flipbook frame (row-major from the top left), and with
         // FlipbookBlendFrames the next one and how far toward it
-        // (ParticleCustomVS: TEXCOORD7 = frame, next frame, fraction).
+        // (matching ParticleCustomVS TEXCOORD7).
         let (frame, next, blend) = if frames <= 1 {
             (0, 0, 0.0)
         } else {
-            let x = (p.frame0 + p.age * p.fps).max(0.0);
-            let k = x.floor() as u32;
-            let f = x - x.floor();
+            let frames_f = frames as f32;
+            let last_f = (frames - 1) as f32;
+            let base = (p.frame0 + p.age * p.fps).max(0.0);
             match c.flip_mode {
-                // OneShot: once over the lifetime, the last frame reached at
-                // its end (calibration i, Grid4x4: half way through the
-                // life shows frames 7 and 8 mixed half and half, 0.625 of
-                // it 9 → 10 at 0.375).
+                // OneShot: spans frame0..end over lifetime where
+                // end = frames - 1 when blending, else frames (so every frame
+                // receives equal duration, including the final frame).
                 1 => {
-                    let x = t * (frames - 1) as f32;
-                    let k = (x as u32).min(frames - 1);
-                    (k, (k + 1).min(frames - 1), x - x.floor())
+                    let end = if c.flip_blend { last_f } else { frames_f };
+                    let x = (p.frame0 + (end - p.frame0) * t).clamp(0.0, last_f);
+                    let k = x.floor() as u32;
+                    let next = if c.flip_blend { (k + 1) % frames } else { k };
+                    (k, next, if c.flip_blend { x - x.floor() } else { 0.0 })
                 }
-                // PingPong: there and back.
+                // PingPong: reflects across `frames - 1` (blend)
+                // or `frames - (x - (frames - 1))` (non-blend, equal dwell on ends).
                 2 => {
-                    let period = (2 * frames - 2).max(1);
-                    let at = |j: u32| {
-                        let j = j % period;
-                        if j < frames { j } else { period - j }
-                    };
-                    (at(k), at(k + 1), f)
+                    let two_last = 2.0 * last_f;
+                    let mut x = if two_last > 0.0 { base % two_last } else { 0.0 };
+                    if x > last_f {
+                        x = if c.flip_blend { two_last - x } else { frames_f - (x - last_f) };
+                    }
+                    x = x.clamp(0.0, last_f);
+                    let k = x.floor() as u32;
+                    let next = if c.flip_blend { (k + 1) % frames } else { k };
+                    (k, next, if c.flip_blend { x - x.floor() } else { 0.0 })
                 }
-                // Random: a new random frame at each tick of the frame rate
-                // (not blended).
-                3 => ((p.seed.wrapping_add(k.wrapping_mul(0x9e37_79b9)) >> 7) % frames, 0, 0.0),
-                _ => (k % frames, (k + 1) % frames, f),
+                // Random: xorshift32 per-particle phase offset in
+                // [0, 62/63], deterministic hashed frame per tick, with optional
+                // FlipbookBlendFrames interpolation to tick + 1.
+                3 => {
+                    let phase = (xorshift32(p.seed.wrapping_add(0x5555_5555)) % 63) as f32 / 63.0;
+                    let x = (base + phase).max(0.0);
+                    let step = x.floor() as u32;
+                    let key = (p.seed << 16).wrapping_add(step);
+                    let k = xorshift32(key) % frames;
+                    let next = if c.flip_blend { xorshift32(key.wrapping_add(1)) % frames } else { k };
+                    (k, next, if c.flip_blend { x - x.floor() } else { 0.0 })
+                }
+                // Loop.
+                _ => {
+                    let x = base % frames_f;
+                    let k = x.floor() as u32;
+                    (k, (k + 1) % frames, x - x.floor())
+                }
             }
         };
         let blend = if c.flip_blend && tex.1 { blend } else { 0.0 };
@@ -1830,7 +1871,6 @@ fn particles_draw(
             check,
             glass,
         });
-        far = far.max(depth);
         *budget -= 1;
     }
     if out.is_empty() {
@@ -1841,7 +1881,12 @@ fn particles_draw(
         ParticleShader::CurveAdd => Geom::CurveAdd(out),
         ParticleShader::Custom | ParticleShader::CurveGlow => Geom::Particles(out),
     };
-    Some(Draw { dist: far, texture: tex.0, wrap: false, geom })
+    // Emitter sort depth is the emitter's world origin depth biased by
+    // `(-0.1 - ZOffset)`, NOT `max(particle depth)`.
+    // Using the emitter origin + ZOffset keeps layered VFX emitters strictly
+    // ordered without per-particle drift causing frame-to-frame flickering.
+    let emitter_dist = (xf.pos - view.pos).dot(view.forward) - 0.1 - c.zoffset;
+    Some(Draw { dist: emitter_dist, order: 0, texture: tex.0, wrap: false, source: Ref::none(), geom })
 }
 
 /// A strip of (point, side half-vector, t along, u) rows as triangles;
@@ -1928,7 +1973,7 @@ fn strip(
     }
     // (clamped when untextured: repeat would filter egui's white texel at
     // the atlas corner with the far edges' empty ones)
-    Some(Draw { dist: far, texture: tex.0, wrap: tex.1, geom: Geom::Strip(vertices, indices) })
+    Some(Draw { dist: far, order: 0, texture: tex.0, wrap: tex.1, source: Ref::none(), geom: Geom::Strip(vertices, indices) })
 }
 
 fn bezier(p: [Vec3; 4], t: f32) -> (Vec3, Vec3) {
@@ -2513,8 +2558,8 @@ impl Effects {
         let (mut t_trail, mut t_con) = (0.0f64, 0.0f64);
         let _l = rustudio_core::bench::scope("fx_loop");
         let (mut n_beams, mut n_kept) = (0u64, 0u64);
-        // Emitters nearest first get the particle budget.
-        let mut emitters: Vec<(f32, Ref, Xform, Vec3)> = Vec::new();
+        // Emitters nearest first get the particle budget (stable order tie-break).
+        let mut emitters: Vec<(f32, usize, Ref, Xform, Vec3)> = Vec::new();
         let fixed_clock = rustudio_core::sim_clock::on();
         let studio_forcefield = crate::forcefield::style() == crate::forcefield::ForceFieldStyle::Studio;
         for (index, &r) in self.list.iter().enumerate() {
@@ -2545,7 +2590,9 @@ impl Effects {
             match cfg {
                 Cfg::Constraint(r) => {
                     let t0 = rustudio_core::bench::now();
-                    if let Some(dr) = constraints::draw(d, *r, &view) {
+                    if let Some(mut dr) = constraints::draw(d, *r, &view) {
+                        dr.source = *r;
+                        dr.order = index * 4;
                         if dr.dist < mech::FX_MAX_DIST { draws.push(dr); }
                     }
                     t_con += rustudio_core::bench::now() - t0;
@@ -2567,7 +2614,7 @@ impl Effects {
                     t_sim += rustudio_core::bench::now() - t0;
                     if !st.particles.is_empty() {
                         live = true;
-                        emitters.push((dist, r, xf, size));
+                        emitters.push((dist, index, r, xf, size));
                     }
                 }
                 Cfg::Sparkles(pair) => {
@@ -2593,7 +2640,7 @@ impl Effects {
                     t_sim += rustudio_core::bench::now() - t0;
                     if !st1.particles.is_empty() || !st2.particles.is_empty() {
                         live = true;
-                        emitters.push((dist, r, xf, size));
+                        emitters.push((dist, index, r, xf, size));
                     }
                 }
                 Cfg::ForceField(layers) => {
@@ -2637,7 +2684,7 @@ impl Effects {
                     // so the very first frame warms up and emits immediately.
                     live = true;
                     if any {
-                        emitters.push((dist, r, xf, size));
+                        emitters.push((dist, index, r, xf, size));
                     }
                 }
                 Cfg::Beam(c) => {
@@ -2679,7 +2726,7 @@ impl Effects {
                         }
                         t_strip += rustudio_core::bench::now() - t0;
                         if far < mech::FX_MAX_DIST {
-                            draws.push(Draw { dist: far, texture: tex.0, wrap: tex.1, geom: Geom::Kept(r) });
+                            draws.push(Draw { dist: far, order: index * 4, texture: tex.0, wrap: tex.1, source: r, geom: Geom::Kept(r) });
                         }
                         continue;
                     }
@@ -2692,7 +2739,9 @@ impl Effects {
                         }
                     }
                     t_strip += rustudio_core::bench::now() - t0;
-                    if let Some(dr) = dr {
+                    if let Some(mut dr) = dr {
+                        dr.source = r;
+                        dr.order = index * 4;
                         if dr.dist < mech::FX_MAX_DIST {
                             draws.push(dr);
                         }
@@ -2710,7 +2759,9 @@ impl Effects {
                         live = true;
                     }
                     let Some(tex) = texture_id(&c.texture, &mut texture) else { continue };
-                    if let Some(dr) = st.draw(c, Some((x0.pos, x1.pos)), &view, now, tex) {
+                    if let Some(mut dr) = st.draw(c, Some((x0.pos, x1.pos)), &view, now, tex) {
+                        dr.source = r;
+                        dr.order = index * 4;
                         if dr.dist < mech::FX_MAX_DIST {
                             draws.push(dr);
                         }
@@ -2729,10 +2780,10 @@ impl Effects {
         rustudio_core::bench::add("fx_beams", t_strip, n_beams);
         rustudio_core::bench::add("fx_beams_kept", 0.0, n_kept);
         let _pd = rustudio_core::bench::scope("fx_pdraw");
-        emitters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        emitters.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let particle_budget = f.quality.map_or(mech::FX_PARTICLES_MAX, |profile| profile.particle_budget());
         let mut budget = particle_budget;
-        for (_, r, xf, _) in emitters {
+        for (_, index, r, xf, _) in emitters {
             match self.cfg.get(&r) {
                 Some(Cfg::Emitter(c)) => {
                     let Some(st) = self.emitters.get(&r) else { continue };
@@ -2741,36 +2792,45 @@ impl Effects {
                         continue;
                     }
                     let Some(tex) = texture_id(&c.texture, &mut texture) else { continue };
-                    if let Some(dr) = particles_draw(c, st, &xf, &view, tex, &mut budget) {
+                    if let Some(mut dr) = particles_draw(c, st, &xf, &view, tex, &mut budget) {
+                        dr.source = r;
+                        dr.order = index * 4;
                         draws.push(dr);
                     }
                 }
                 Some(Cfg::Sparkles(pair)) => {
-                    for (c, st) in [
+                    for (sub, (c, st)) in [
                         (&pair[0], self.emitters.get(&r)),
                         (&pair[1], self.sparkles_extra.get(&r)),
-                    ] {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         let Some(st) = st else { continue };
                         if st.particles.is_empty() || c.texture.is_none() {
                             continue;
                         }
                         n_particles += st.particles.len();
                         let Some(tex) = texture_id(&c.texture, &mut texture) else { continue };
-                        if let Some(dr) = particles_draw(c, st, &xf, &view, tex, &mut budget) {
+                        if let Some(mut dr) = particles_draw(c, st, &xf, &view, tex, &mut budget) {
+                            dr.source = r;
+                            dr.order = index * 4 + sub;
                             draws.push(dr);
                         }
                     }
                 }
                 Some(Cfg::ForceField(layers)) => {
                     let Some(states) = self.forcefield_states.get(&r) else { continue };
-                    for (c, st) in layers.iter().zip(states.iter()) {
+                    for (sub, (c, st)) in layers.iter().zip(states.iter()).enumerate() {
                         if st.particles.is_empty() || c.texture.is_none() {
                             continue;
                         }
                         n_particles += st.particles.len();
                         let Some(tex) = texture_id(&c.texture, &mut texture) else { continue };
                         let layer_xf = Xform { pos: xf.pos + xf.rot * c.local_offset, rot: xf.rot };
-                        if let Some(dr) = particles_draw(c, st, &layer_xf, &view, tex, &mut budget) {
+                        if let Some(mut dr) = particles_draw(c, st, &layer_xf, &view, tex, &mut budget) {
+                            dr.source = r;
+                            dr.order = index * 4 + sub;
                             draws.push(dr);
                         }
                     }
@@ -2785,8 +2845,10 @@ impl Effects {
 
         drop(_pd);
         let _push = rustudio_core::bench::scope("fx_push");
-        // Far to near, so nearer effects blend over farther ones.
-        draws.sort_by(|a, b| b.dist.total_cmp(&a.dist));
+        // Far to near, so nearer effects blend over farther ones; ties break
+        // deterministically by document traversal order so co-located emitters
+        // with equal ZOffset never flicker.
+        draws.sort_by(|a, b| b.dist.total_cmp(&a.dist).then_with(|| a.order.cmp(&b.order)));
         let out = &mut self.out;
         out.clear();
         out.glass_idx = view.glass_idx.take();
@@ -2806,6 +2868,8 @@ impl Effects {
         let l = f.light;
         out.light = [l.ambient, l.outdoor, l.sun, l.env].map(|v| [v.x, v.y, v.z, 0.0]);
         for dr in draws {
+            let p0 = out.particles.len();
+            let i0 = out.indices.len() as u32;
             match dr.geom {
                 Geom::Strip(v, i) => out.push_strip(dr.texture, dr.wrap, &v, &i),
                 Geom::Particles(p) => out.push_particles(dr.texture, &p),
@@ -2816,6 +2880,13 @@ impl Effects {
                         out.push_strip(dr.texture, dr.wrap, &k.vertices, &k.indices);
                     }
                 }
+            }
+            if out.particles.len() > p0 {
+                out.particle_sources.resize(out.particles.len(), dr.source);
+            }
+            let i1 = out.indices.len() as u32;
+            if i1 > i0 && dr.source.is_some() {
+                out.strip_sources.push((dr.source, i0, i1));
             }
         }
         self.fresh = true;
@@ -2921,9 +2992,10 @@ mod tests {
         for _ in 0..10 {
             st.step(&c, Ref::new(), &xf, Vec3::ZERO, 0.1, 0, None, Vec3::ZERO);
         }
-        // The first one: 1.1 s old, its speed halved per second.
+        // The first one: born at age 0 on step 1 (Studio birth-frame skip),
+        // then integrated for 10 steps (1.0 s old), its speed halved per second.
         let p = &st.particles[0];
-        assert!((p.vel.length() - 4.0 * 0.5f32.powf(1.1)).abs() < 1e-3);
+        assert!((p.vel.length() - 4.0 * 0.5f32.powf(1.0)).abs() < 1e-3);
         assert_eq!(st.particles.len(), 11);
         // Emit adds at once; past the lifetime they go.
         st.step(&c, Ref::new(), &xf, Vec3::ZERO, 0.0, 5, None, Vec3::ZERO);
@@ -3194,6 +3266,170 @@ mod tests {
         assert!(st.particles.iter().all(|p| p.life == 20.0 && p.age < 20.0));
         assert!(st.particles.iter().all(|p| p.pos.x.abs() <= 74.5 && p.pos.y.abs() <= 0.5 && p.pos.z.abs() <= 44.5));
         assert!(mech::FX_PARTICLES_MAX >= st.particles.len() * 4);
+    }
+
+    #[test]
+    fn physics_integration_uses_pre_drag_velocity_and_half_accel_dt2() {
+        // Particle integration: position advances by
+        // `v * dt + 0.5 * a * dt^2` before drag damps `v + a * dt`.
+        let mut c = emitter_test_cfg();
+        c.speed = (10.0, 10.0);
+        c.accel = Vec3::new(0.0, -4.0, 0.0);
+        c.drag = 4.0;
+        c.life = (5.0, 5.0);
+        let xf = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
+        let mut st = EmitterState::default();
+        st.step(&c, Ref::new(), &xf, Vec3::ZERO, 0.0, 1, None, Vec3::ZERO);
+        assert_eq!(st.particles[0].pos, Vec3::ZERO);
+        assert!((st.particles[0].vel - Vec3::new(0.0, 10.0, 0.0)).length() < 1e-5);
+        let dt = 0.25;
+        st.step(&c, Ref::new(), &xf, Vec3::ZERO, dt, 0, None, Vec3::ZERO);
+        let p = &st.particles[0];
+        let expected_y = 10.0 * dt + 0.5 * (-4.0) * dt * dt;
+        let expected_vy = (10.0 + (-4.0) * dt) * 0.5f32.powf(4.0 * dt);
+        assert!((p.pos.y - expected_y).abs() < 1e-5, "pos.y={} expected={}", p.pos.y, expected_y);
+        assert!((p.vel.y - expected_vy).abs() < 1e-5, "vel.y={} expected={}", p.vel.y, expected_vy);
+    }
+
+    #[test]
+    fn velocity_perpendicular_and_facing_emitter_follow_studio_shader() {
+        let cam = Camera { pos: Vec3::new(0.0, 0.0, 10.0), ..Camera::default() };
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let light = SceneLight::default();
+        let view = View {
+            vp: cam.view_proj_reverse_z(rect),
+            pos: cam.pos,
+            right: cam.right(),
+            up: cam.up(),
+            forward: cam.forward(),
+            px_per_stud: rect.height() / (2.0 * (cam.fov_deg.to_radians() * 0.5).tan()),
+            light: &light,
+            glass: &[],
+            check: false,
+            glass_idx: std::cell::RefCell::new(Vec::new()),
+        };
+        let rot = Mat3::from_rotation_z(0.6) * Mat3::from_rotation_x(0.4);
+        let xf = Xform { pos: Vec3::ZERO, rot };
+        let tex = (TextureId::User(1), true);
+
+        // VelocityPerpendicular (3): emitting along emitter +Y -> ay = emitZ, ax = emitX.
+        let mut c = emitter_test_cfg();
+        c.orientation = 3;
+        c.size = Seq(vec![(0.0, 2.0, 0.0)]);
+        let mut st = EmitterState::default();
+        st.particles.push(Particle {
+            pos: Vec3::ZERO,
+            vel: rot.y_axis * 5.0,
+            age: 0.1,
+            life: 1.0,
+            rot: 0.0,
+            spin: 0.0,
+            env: [0.0; 3],
+            frame0: 0.0,
+            fps: 1.0,
+            seed: 1,
+        });
+        let mut budget = 10;
+        let dr = particles_draw(&c, &st, &xf, &view, tex, &mut budget).unwrap();
+        let Geom::Particles(ps) = dr.geom else { panic!("expected Particles") };
+        let e1 = Vec3::from(ps[0].e1).normalize();
+        let e2 = Vec3::from(ps[0].e2).normalize();
+        assert!((e1 - rot.x_axis).length() < 1e-4, "ax={e1:?} expected {:?}", rot.x_axis);
+        assert!((e2 - rot.z_axis).length() < 1e-4, "ay={e2:?} expected {:?}", rot.z_axis);
+
+        // Degenerate case: velocity parallel to emitX -> falls back to projected emitY.
+        st.particles[0].vel = rot.x_axis * 5.0;
+        let mut budget = 10;
+        let dr = particles_draw(&c, &st, &xf, &view, tex, &mut budget).unwrap();
+        let Geom::Particles(ps) = dr.geom else { panic!("expected Particles") };
+        let e1 = Vec3::from(ps[0].e1).normalize();
+        let e2 = Vec3::from(ps[0].e2).normalize();
+        assert!((e2 - rot.y_axis).length() < 1e-4, "fallback ay={e2:?} expected {:?}", rot.y_axis);
+        assert!((e1 - rot.z_axis).length() < 1e-4, "fallback ax={e1:?} expected {:?}", rot.z_axis);
+
+        // FacingEmitter (4): ax = emitX, ay = emitY regardless of velocity.
+        c.orientation = 4;
+        st.particles[0].vel = Vec3::ZERO;
+        let mut budget = 10;
+        let dr = particles_draw(&c, &st, &xf, &view, tex, &mut budget).unwrap();
+        let Geom::Particles(ps) = dr.geom else { panic!("expected Particles") };
+        let e1 = Vec3::from(ps[0].e1).normalize();
+        let e2 = Vec3::from(ps[0].e2).normalize();
+        assert!((e1 - rot.x_axis).length() < 1e-4, "facing ax={e1:?} expected {:?}", rot.x_axis);
+        assert!((e2 - rot.y_axis).length() < 1e-4, "facing ay={e2:?} expected {:?}", rot.y_axis);
+    }
+
+    #[test]
+    fn flipbook_oneshot_pingpong_and_random_match_studio() {
+        let cam = Camera { pos: Vec3::new(0.0, 0.0, 10.0), ..Camera::default() };
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let light = SceneLight::default();
+        let view = View {
+            vp: cam.view_proj_reverse_z(rect),
+            pos: cam.pos,
+            right: cam.right(),
+            up: cam.up(),
+            forward: cam.forward(),
+            px_per_stud: rect.height() / (2.0 * (cam.fov_deg.to_radians() * 0.5).tan()),
+            light: &light,
+            glass: &[],
+            check: false,
+            glass_idx: std::cell::RefCell::new(Vec::new()),
+        };
+        let xf = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
+        let tex = (TextureId::User(1), true);
+        let sample = |c: &EmitterCfg, age: f32, frame0: f32| -> (u32, u32, f32) {
+            let mut st = EmitterState::default();
+            st.particles.push(Particle {
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                age,
+                life: 1.0,
+                rot: 0.0,
+                spin: 0.0,
+                env: [0.0; 3],
+                frame0,
+                fps: 4.0,
+                seed: 42,
+            });
+            let mut budget = 10;
+            let dr = particles_draw(c, &st, &xf, &view, tex, &mut budget).unwrap();
+            let Geom::Particles(ps) = dr.geom else { panic!("expected Particles") };
+            let f0 = (ps[0].uv0[0] * c.grid.0 as f32).round() as u32
+                + (ps[0].uv0[1] * c.grid.1 as f32).round() as u32 * c.grid.0;
+            let f1 = (ps[0].uv1[0] * c.grid.0 as f32).round() as u32
+                + (ps[0].uv1[1] * c.grid.1 as f32).round() as u32 * c.grid.0;
+            (f0, f1, ps[0].blend)
+        };
+
+        // OneShot (blend=false) on Grid4x4: last frame (15) starts at t = 15/16 = 0.9375.
+        let mut c = emitter_test_cfg();
+        c.grid = (4, 4);
+        c.flip_mode = 1;
+        c.flip_blend = false;
+        assert_eq!(sample(&c, 0.95, 0.0), (15, 15, 0.0));
+        assert_eq!(sample(&c, 0.5, 0.0), (8, 8, 0.0));
+        // FlipbookStartRandom = frame0 = 8 -> t = 0.5 maps to 8 + (16 - 8) * 0.5 = 12.
+        assert_eq!(sample(&c, 0.5, 8.0), (12, 12, 0.0));
+
+        // OneShot (blend=true) on Grid4x4 (calibration i): t = 0.5 -> 7 -> 8 at 0.5.
+        c.flip_blend = true;
+        let (f0, f1, b) = sample(&c, 0.5, 0.0);
+        assert_eq!((f0, f1), (7, 8));
+        assert!((b - 0.5).abs() < 1e-5);
+
+        // PingPong (blend=false) on Grid2x2 (4 frames, period 6): visits 0,1,2,3,2,1.
+        c.grid = (2, 2);
+        c.flip_mode = 2;
+        c.flip_blend = false;
+        let seq: Vec<u32> = (0..6).map(|k| sample(&c, (k as f32 + 0.5) / 4.0, 0.0).0).collect();
+        assert_eq!(seq, vec![0, 1, 2, 3, 2, 1]);
+
+        // Random (blend=true): produces non-zero blend fraction between hashed frames.
+        c.flip_mode = 3;
+        c.flip_blend = true;
+        let (_, _, b) = sample(&c, 0.123, 0.0);
+        assert!(b > 0.0 && b < 1.0, "expected fractional blend in Random mode, got {b}");
     }
 
     fn emitter_test_cfg() -> EmitterCfg {
@@ -3549,5 +3785,74 @@ mod texture_tests {
             "switching back to Studio must resume ForceField particle emission"
         );
         assert!(!fx.drawn().unwrap().particles.is_empty());
+    }
+
+    #[test]
+    fn overlapping_emitters_sort_by_origin_minus_zoffset_without_flicker() {
+        // Reproduces multi-layered VFX (e.g. accretion disk + opaque core ring on
+        // the same Attachment) where random particle spread/speed previously caused
+        // max(particle_depth) to overtake ZOffset and flicker frame-to-frame.
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        let part = d.dom.insert(ws, InstanceBuilder::new("Part").with_property("CFrame", cf_var(0.0, 0.0, -20.0)));
+        let att = d.dom.insert(part, InstanceBuilder::new("Attachment"));
+        let make = |d: &mut Document, zoff: f32, tex: &str| {
+            d.dom.insert(
+                att,
+                InstanceBuilder::new("ParticleEmitter")
+                    .with_property("Enabled", true)
+                    .with_property("Rate", 40.0f32)
+                    .with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.8))
+                    .with_property("Speed", rbx_dom_weak::types::NumberRange::new(2.0, 8.0))
+                    .with_property("SpreadAngle", rbx_dom_weak::types::Vector2::new(180.0, 180.0))
+                    .with_property("ZOffset", zoff)
+                    .with_property("Texture", ContentId::from(tex)),
+            )
+        };
+        let back = make(&mut d, -1.0, "rbxassetid://1");
+        let mid_a = make(&mut d, 0.0, "rbxassetid://2");
+        let mid_b = make(&mut d, 0.0, "rbxassetid://3");
+        let front = make(&mut d, 5.0, "rbxassetid://4");
+
+        let cam = test_cam_looking_at(Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, -20.0));
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let light = SceneLight::default();
+        let mut fx = Effects::default();
+        let mut tex_fn = |id: &str| match id {
+            "rbxassetid://1" => Some(TextureId::User(1)),
+            "rbxassetid://2" => Some(TextureId::User(2)),
+            "rbxassetid://3" => Some(TextureId::User(3)),
+            "rbxassetid://4" => Some(TextureId::User(4)),
+            _ => Some(TextureId::User(99)),
+        };
+
+        for frame_idx in 0..60 {
+            fx.frame(FrameIn {
+                quality: None,
+                doc: &mut d,
+                cam: &cam,
+                rect,
+                dt: 1.0 / 30.0,
+                texture: &mut tex_fn,
+                light: &light,
+                glass: &[],
+                server: None,
+            });
+            let drawn = fx.drawn().expect("expected FxFrame");
+            // Collect unique emitter source sequence in submission order (far -> near).
+            let mut order = Vec::new();
+            for &src in &drawn.particle_sources {
+                if order.last() != Some(&src) {
+                    order.push(src);
+                }
+            }
+            if frame_idx >= 5 {
+                assert_eq!(
+                    order,
+                    vec![back, mid_a, mid_b, front],
+                    "frame {frame_idx}: emitter draw order flickered: {order:?}"
+                );
+            }
+        }
     }
 }

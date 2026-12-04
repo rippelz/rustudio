@@ -1023,9 +1023,10 @@ fn step_track(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<Option<Ref>> {
     };
     match imm_end {
         ImmediateEnd::Cut | ImmediateEnd::FadedOut => {
+            let generation = tracks(lua).all.get(&r).map(|s| s.play_gen);
             fire(lua, r, "Ended", vec![])?;
             if let Some(st) = tracks(lua).all.get_mut(&r) {
-                if !st.playing {
+                if Some(st.play_gen) == generation && !st.playing {
                     st.active = false;
                 }
             }
@@ -1034,8 +1035,8 @@ fn step_track(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<Option<Ref>> {
         ImmediateEnd::None => {}
     }
 
-    // (frames crossed, loops, stopped_natural, stopped_zero_weight, ended_now)
-    let (crossed, loops, stopped_natural, stopped_zero_weight, ended_now) = {
+    // (frames crossed, loops, stopped_natural, stopped_zero_weight, ended_now, playback generation)
+    let (crossed, loops, stopped_natural, stopped_zero_weight, ended_now, generation) = {
         let mut t = tracks(lua);
         let Some(st) = t.all.get_mut(&r) else { return Ok(None) };
         if !st.active {
@@ -1185,8 +1186,11 @@ fn step_track(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<Option<Ref>> {
                 st.active = false;
             }
         }
-        (crossed, loops, stopped_natural, stopped_zero_weight, ended_now)
+        (crossed, loops, stopped_natural, stopped_zero_weight, ended_now, st.play_gen)
     };
+    // Immediate marker/keyframe handlers can restart the same track. An end
+    // belonging to the old playback must not stop or release the new one.
+    let same_generation = || tracks(lua).all.get(&r).is_some_and(|s| s.play_gen == generation);
     if !crossed.is_empty() || loops > 0 || stopped_natural || stopped_zero_weight {
         let seq = tracks(lua).all.get(&r).and_then(|s| s.seq.clone());
         if let Some(seq) = seq {
@@ -1195,33 +1199,46 @@ fn step_track(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<Option<Ref>> {
             // then Stopped, then DidLoop.
             for &i in &crossed {
                 for (name, value) in &seq.frames[i].markers {
-                    fire(lua, r, &format!("MarkerReached:{name}"), vec![Value::String(lua.create_string(value)?)])?;
+                    if same_generation() {
+                        fire(lua, r, &format!("MarkerReached:{name}"), vec![Value::String(lua.create_string(value)?)])?;
+                    }
                 }
             }
             for &i in &crossed {
                 let f = &seq.frames[i];
-                if f.name != "Keyframe" {
+                if f.name != "Keyframe" && same_generation() {
                     fire(lua, r, "KeyframeReached", vec![Value::String(lua.create_string(&f.name)?)])?;
                 }
             }
             if stopped_natural {
-                if let Some(st) = tracks(lua).all.get_mut(&r) {
-                    st.playing = false;
-                    fade_track(st, 0.0, END_FADE);
+                let stopped = {
+                    let mut state = tracks(lua);
+                    if let Some(st) = state.all.get_mut(&r).filter(|s| s.play_gen == generation && s.playing) {
+                        st.playing = false;
+                        fade_track(st, 0.0, END_FADE);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if stopped {
+                    fire(lua, r, "Stopped", vec![])?;
                 }
-                fire(lua, r, "Stopped", vec![])?;
-            } else if stopped_zero_weight {
+            } else if stopped_zero_weight && same_generation() {
                 fire(lua, r, "Stopped", vec![])?;
             }
             for _ in 0..loops {
+                if !same_generation() {
+                    break;
+                }
                 fire(lua, r, "DidLoop", vec![])?;
             }
         }
     }
-    if ended_now {
+    if ended_now && same_generation() {
         fire(lua, r, "Ended", vec![])?;
         if let Some(st) = tracks(lua).all.get_mut(&r) {
-            if !st.playing {
+            if st.play_gen == generation && !st.playing {
                 st.active = false;
             }
         }
@@ -1381,7 +1398,14 @@ fn joints_of(lua: &Lua, rig: Ref) -> mlua::Result<RigBindings> {
         };
         let name = (ustr(&parent.name), ustr(&child.name));
         if let Some(binding) = out.iter_mut().find(|binding| binding.name == name) {
-            binding.instance = i.referent();
+            // Prefer a live joint to a disabled duplicate of the same channel.
+            // Keep the existing last-match rule when both have equal status,
+            // and still animate a unique disabled joint's Transform.
+            if rustudio_core::body::joint_enabled(d, i.referent())
+                || !rustudio_core::body::joint_enabled(d, binding.instance)
+            {
+                binding.instance = i.referent();
+            }
         } else {
             out.push(BoundJoint { name, instance: i.referent(), unqualified: false });
         }
@@ -1422,12 +1446,12 @@ fn dirty_bindings(lua: &Lua) -> mlua::Result<FxHashSet<Ref>> {
     }
     let mut tree_marks: Vec<Ref> = Vec::new();
     let mut prop_marks: Vec<Ref> = Vec::new();
-    thread_local!(static JOINT_KEYS: [Ustr; 4] =
-        ["Part0", "Part1", "Attachment0", "Attachment1"].map(ustr));
-    let [k_p0, k_p1, k_a0, k_a1] = JOINT_KEYS.with(|k| *k);
+    thread_local!(static JOINT_KEYS: [Ustr; 5] =
+        ["Part0", "Part1", "Attachment0", "Attachment1", "Enabled"].map(ustr));
+    let [k_p0, k_p1, k_a0, k_a1, k_enabled] = JOINT_KEYS.with(|k| *k);
     if !w.dm().visit_marks_for(Reader::AnimatorBindings, |mark| match *mark {
         Mark::Tree(r) => tree_marks.push(r),
-        Mark::Prop(r, key) if key == k_p0 || key == k_p1 || key == k_a0 || key == k_a1 => {
+        Mark::Prop(r, key) if key == k_p0 || key == k_p1 || key == k_a0 || key == k_a1 || key == k_enabled => {
             prop_marks.push(r);
         }
         _ => {}

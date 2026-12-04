@@ -72,8 +72,8 @@ pub(crate) fn lanes<'a>(w: &ProfilerWindow, cap: &'a Capture) -> Vec<&'a Track> 
 
 fn bar_color(w: &ProfilerWindow, cat: Cat) -> (Color32, Color32) {
     match cat {
-        Cat::Frame | Cat::Wait => (NEUTRAL_BAR, TEXT),
-        c => (w.prefs.style.cat_color(c), BAR_TEXT),
+        Cat::Frame | Cat::Wait => (crate::theme::neutral_bar(), crate::theme::text()),
+        c => (w.prefs.style.cat_color(c), crate::theme::bar_text()),
     }
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
     let side_w = if shown { (r.width() * 0.4).min(w.prefs.side_width).max(220.0).min(r.width() - 160.0) } else { 0.0 };
     let side = Rect::from_min_max(Pos2::new(r.right() - side_w, r.top()), r.right_bottom());
     let area = Rect::from_min_max(r.left_top(), Pos2::new(side.left(), r.bottom()));
-    fill(ui, area, BG);
+    fill(ui, area, crate::theme::bg());
 
     // the view follows the selection until the user zooms or pans
     let (s0, s1) = w.sel_range(cap);
@@ -127,24 +127,24 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
 
     // ruler
     let ruler = Rect::from_min_max(Pos2::new(plot.left(), area.top()), Pos2::new(area.right(), plot.top()));
-    fill(ui, ruler, PANEL);
-    hline(ui, ruler.left(), ruler.right(), ruler.bottom() - 1.0, LINE2);
+    fill(ui, ruler, crate::theme::panel());
+    hline(ui, ruler.left(), ruler.right(), ruler.bottom() - 1.0, crate::theme::line2());
     let step = tick_step(v1 - v0, (plot.width() / 80.0).max(2.0) as f64);
     let mut t = ((v0 - origin) / step).floor() * step + origin;
     let rp = ui.painter_at(ruler);
     while t <= v1 {
         let x = x_of(t);
         if x >= plot.left() - 1.0 {
-            rp.vline(x + 0.5, (ruler.bottom() - 8.0)..=ruler.bottom(), Stroke::new(1.0, LINE));
-            rp.text(Pos2::new(x + 4.0, ruler.top() + 5.0), Align2::LEFT_TOP, fmt_tick(t - origin, step), FontIdExt::mono_small(), MUTED);
+            rp.vline(x + 0.5, (ruler.bottom() - 8.0)..=ruler.bottom(), Stroke::new(1.0, crate::theme::line()));
+            rp.text(Pos2::new(x + 4.0, ruler.top() + 5.0), Align2::LEFT_TOP, fmt_tick(t - origin, step), FontIdExt::mono_small(), crate::theme::muted());
         }
         t += step;
     }
     // the search box sits in the corner above the lane labels
     let corner = Rect::from_min_max(area.left_top(), Pos2::new(plot.left(), plot.top()));
-    fill(ui, corner, PANEL);
-    hline(ui, corner.left(), corner.right(), corner.bottom() - 1.0, LINE2);
-    vline(ui, corner.right() - 1.0, corner.top(), corner.bottom(), LINE);
+    fill(ui, corner, crate::theme::panel());
+    hline(ui, corner.left(), corner.right(), corner.bottom() - 1.0, crate::theme::line2());
+    vline(ui, corner.right() - 1.0, corner.top(), corner.bottom(), crate::theme::line());
     {
         let mut c = crate::region(ui, corner.shrink2(Vec2::new(4.0, 1.0)), "tl-search");
         let mut s = std::mem::take(&mut w.tl.search);
@@ -181,13 +181,13 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
         }
         // label column
         let lr = Rect::from_min_max(Pos2::new(area.left(), top), Pos2::new(plot.left(), top + h));
-        lp.rect_filled(lr, 0.0, PANEL);
-        lp.vline(lr.right() - 0.5, lr.y_range(), Stroke::new(1.0, LINE));
-        lp.hline(area.left()..=area.right(), top + h - 0.5, Stroke::new(1.0, LINE2));
+        lp.rect_filled(lr, 0.0, crate::theme::panel());
+        lp.vline(lr.right() - 0.5, lr.y_range(), Stroke::new(1.0, crate::theme::line()));
+        lp.hline(area.left()..=area.right(), top + h - 0.5, Stroke::new(1.0, crate::theme::line2()));
         let (title, sub, _) = analysis::lane_info(&t.name);
-        lp.text(Pos2::new(lr.left() + 10.0, top + 8.0), Align2::LEFT_TOP, title, small(), TEXT);
+        lp.text(Pos2::new(lr.left() + 10.0, top + 8.0), Align2::LEFT_TOP, title, small(), crate::theme::text());
         let sub = if t.dropped > 0 { format!("{sub} · {} dropped", t.dropped) } else { sub.to_string() };
-        lp.text(Pos2::new(lr.left() + 10.0, top + 24.0), Align2::LEFT_TOP, sub, tiny(), FAINT);
+        lp.text(Pos2::new(lr.left() + 10.0, top + 24.0), Align2::LEFT_TOP, sub, tiny(), crate::theme::faint());
 
         // bars, deepest last so parents never cover children
         let mut last_px = [f32::MIN; 32];
@@ -221,7 +221,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
             }
             p.rect_filled(br, CornerRadius::same(2), bg);
             if !needle.is_empty() && matches {
-                p.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, HILITE), StrokeKind::Inside);
+                p.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, crate::theme::hilite()), StrokeKind::Inside);
             }
             let wide = br.width() > 34.0;
             if labels != crate::prefs::Labels::Never && (wide || labels == crate::prefs::Labels::Always) && br.width() > 8.0 {
@@ -232,7 +232,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
                 hovered = Some((li, *s, br));
             }
             if w.tl.pinned == Some(SpanKey::of(t, s)) {
-                p.rect_stroke(br, CornerRadius::same(2), Stroke::new(2.0, HILITE), StrokeKind::Inside);
+                p.rect_stroke(br, CornerRadius::same(2), Stroke::new(2.0, crate::theme::hilite()), StrokeKind::Inside);
             }
         }
         for m in t.marks.iter().filter(|m| (m.t as f64) >= v0 && (m.t as f64) <= v1) {
@@ -248,19 +248,19 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
         for f in &visible {
             let x = x_of(f.start as f64);
             if x > plot.left() {
-                p.vline(x + 0.5, plot.y_range(), Stroke::new(1.0, LINE));
+                p.vline(x + 0.5, plot.y_range(), Stroke::new(1.0, crate::theme::line()));
             }
         }
     }
     if visible.len() <= 2 {
         let bx = x_of(origin + w.cfg.budget_ms as f64 * 1e6);
         if bx > plot.left() && bx < plot.right() {
-            dashed_v(&p, bx, plot.top(), plot.bottom(), MUTED.gamma_multiply(0.5));
-            p.text(Pos2::new(bx + 4.0, plot.bottom() - 8.0), Align2::LEFT_BOTTOM, format!("{:.1} ms budget", w.cfg.budget_ms), FontIdExt::mono_small(), FAINT);
+            dashed_v(&p, bx, plot.top(), plot.bottom(), crate::theme::muted().gamma_multiply(0.5));
+            p.text(Pos2::new(bx + 4.0, plot.bottom() - 8.0), Align2::LEFT_BOTTOM, format!("{:.1} ms budget", w.cfg.budget_ms), FontIdExt::mono_small(), crate::theme::faint());
         }
     }
     if lanes.is_empty() {
-        p.text(plot.center(), Align2::CENTER_CENTER, if live { "Recording… nothing in this range yet" } else { "Nothing recorded in this range" }, body(), FAINT);
+        p.text(plot.center(), Align2::CENTER_CENTER, if live { "Recording… nothing in this range yet" } else { "Nothing recorded in this range" }, body(), crate::theme::faint());
     }
 
     // input: wheel zoom / shift-wheel scroll, drag pan, click pin
@@ -312,7 +312,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
         }
     }
     if let Some((li, s, br)) = hovered {
-        p.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, WHITE), StrokeKind::Inside);
+        p.rect_stroke(br, CornerRadius::same(2), Stroke::new(1.0, crate::theme::white()), StrokeKind::Inside);
         if !resp.dragged() && w.prefs.tooltip != crate::prefs::TooltipDetail::Off {
             tooltip(w, ui, cap, lanes[li], &s, pointer.unwrap_or(br.center()));
         }
@@ -363,28 +363,28 @@ fn tooltip(w: &ProfilerWindow, ui: &Ui, cap: &Capture, t: &Track, s: &SpanRec, a
         .fixed_pos(pos)
         .interactable(false)
         .show(ui.ctx(), |ui| {
-            egui::Frame::new().fill(POP_BG).stroke(Stroke::new(1.0, POP_LINE)).corner_radius(5).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(crate::theme::pop_bg()).stroke(Stroke::new(1.0, crate::theme::pop_line())).corner_radius(5).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(width - 24.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(egui::RichText::new(display_name(cap.name(s.name))).font(strong(12.5, ui)).color(WHITE));
+                ui.label(egui::RichText::new(display_name(cap.name(s.name))).font(strong(12.5, ui)).color(crate::theme::white()));
                 let (lane, _, _) = analysis::lane_info(&t.name);
-                ui.label(egui::RichText::new(format!("{lane} · {}", s.cat.name())).font(egui::FontId::proportional(11.0)).color(MUTED));
+                ui.label(egui::RichText::new(format!("{lane} · {}", s.cat.name())).font(egui::FontId::proportional(11.0)).color(crate::theme::muted()));
                 ui.add_space(6.0);
                 if let Some(src) = cap.location(s.loc).filter(|_| full) {
-                    ui.label(egui::RichText::new(src).font(egui::FontId::monospace(10.5)).color(FAINT));
+                    ui.label(egui::RichText::new(src).font(egui::FontId::monospace(10.5)).color(crate::theme::faint()));
                     ui.add_space(4.0);
                 }
-                kv(ui, "Duration", &ms(s.dur()), TEXT);
-                kv(ui, "Self", &ms(own), TEXT);
+                kv(ui, "Duration", &ms(s.dur()), crate::theme::text());
+                kv(ui, "Self", &ms(own), crate::theme::text());
                 if full {
                     if let Some((pn, pd)) = parent {
-                        kv(ui, &format!("Of {}", display_name(pn)), &format!("{:.1} %", s.dur() as f64 * 100.0 / pd.max(1) as f64), TEXT);
+                        kv(ui, &format!("Of {}", display_name(pn)), &format!("{:.1} %", s.dur() as f64 * 100.0 / pd.max(1) as f64), crate::theme::text());
                     }
                     if s.instr > 0 {
-                        kv(ui, "Instructions", &analysis::fmt_instr(s.instr), TEXT);
+                        kv(ui, "Instructions", &analysis::fmt_instr(s.instr), crate::theme::text());
                     }
                     if s.alloc > 0 {
-                        kv(ui, "Allocated", &rustudio_core::profiler::Unit::Bytes.format(s.alloc as f64), TEXT);
+                        kv(ui, "Allocated", &rustudio_core::profiler::Unit::Bytes.format(s.alloc as f64), crate::theme::text());
                     }
                 }
             });
@@ -393,8 +393,8 @@ fn tooltip(w: &ProfilerWindow, ui: &Ui, cap: &Capture, t: &Track, s: &SpanRec, a
 
 fn sidebar(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, lanes: &[&Track]) {
     let r = ui.max_rect();
-    fill(ui, r, PANEL);
-    vline(ui, r.left(), r.top(), r.bottom(), LINE);
+    fill(ui, r, crate::theme::panel());
+    vline(ui, r.left(), r.top(), r.bottom(), crate::theme::line());
     let inner = r.shrink2(Vec2::new(14.0, 12.0));
     let mut c = crate::region(ui, inner, "side-inner");
     c.spacing_mut().item_spacing.y = 0.0;
@@ -411,7 +411,7 @@ fn sidebar(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, lanes: &[&Track])
 
 fn header(ui: &mut Ui, title: &str, badge_cat: Option<(Cat, Color32)>, sub: &str) {
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(title).font(strong(14.0, ui)).color(WHITE)).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(title).font(strong(14.0, ui)).color(crate::theme::white())).truncate());
         if let Some((cat, c)) = badge_cat {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 badge(ui, cat.name(), tint(c, 0.32), lift(c));
@@ -419,7 +419,7 @@ fn header(ui: &mut Ui, title: &str, badge_cat: Option<(Cat, Color32)>, sub: &str
         }
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(sub).font(egui::FontId::proportional(11.5)).color(MUTED));
+    ui.label(egui::RichText::new(sub).font(egui::FontId::proportional(11.5)).color(crate::theme::muted()));
     ui.add_space(8.0);
 }
 
@@ -432,23 +432,23 @@ fn span_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, t: &Track, s: &
     let fno = cap.frames_trimmed + fi as u64;
     header(ui, &name, Some((s.cat, w.prefs.style.cat_color(s.cat))), &format!("{lane} · depth {} · frame #{}", s.depth, crate::spaced(fno)));
     if let Some(src) = cap.location(s.loc) {
-        ui.add(egui::Label::new(egui::RichText::new(src).font(egui::FontId::monospace(11.0)).color(FAINT)).truncate())
+        ui.add(egui::Label::new(egui::RichText::new(src).font(egui::FontId::monospace(11.0)).color(crate::theme::faint())).truncate())
             .on_hover_text("Where in rustudio's source this scope is opened");
         ui.add_space(6.0);
     }
     let (own, _) = self_and_parent(cap, t, s);
-    kv(ui, "This call", &ms(s.dur()), TEXT);
-    kv(ui, "Self time", &ms(own), TEXT);
+    kv(ui, "This call", &ms(s.dur()), crate::theme::text());
+    kv(ui, "Self time", &ms(own), crate::theme::text());
     if let Some(f) = frame {
-        kv(ui, "% of frame", &format!("{:.1} %", s.dur() as f64 * 100.0 / f.dur().max(1) as f64), TEXT);
+        kv(ui, "% of frame", &format!("{:.1} %", s.dur() as f64 * 100.0 / f.dur().max(1) as f64), crate::theme::text());
         let calls = t.spans_in(f.start, f.end).filter(|x| x.name == s.name && x.start >= f.start).count();
-        kv(ui, "Calls this frame", &calls.to_string(), TEXT);
+        kv(ui, "Calls this frame", &calls.to_string(), crate::theme::text());
     }
     if s.instr > 0 {
-        kv(ui, "Instructions", &analysis::fmt_instr(s.instr), TEXT);
+        kv(ui, "Instructions", &analysis::fmt_instr(s.instr), crate::theme::text());
     }
     if cap.meta.alloc_tracked {
-        kv(ui, "Allocated", &rustudio_core::profiler::Unit::Bytes.format(s.alloc as f64), TEXT);
+        kv(ui, "Allocated", &rustudio_core::profiler::Unit::Bytes.format(s.alloc as f64), crate::theme::text());
     }
 
     // across frames (refreshed 4 times a second)
@@ -476,10 +476,10 @@ fn span_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, t: &Track, s: &
     v.sort_unstable();
     let avg = if v.is_empty() { 0 } else { v.iter().sum::<u64>() / v.len() as u64 };
     let max = v.last().copied().unwrap_or(0);
-    kv(ui, "Average", &ms(avg), TEXT);
-    kv(ui, "p95", &ms(analysis::quantile_sorted(&v, 0.95)), TEXT);
-    kv(ui, "Max", &ms(max), if max as f64 > w.cfg.budget_ms as f64 * 1e6 { BAD } else { TEXT });
-    kv(ui, "Frames present", &format!("{} / {}", v.len(), frames.len()), TEXT);
+    kv(ui, "Average", &ms(avg), crate::theme::text());
+    kv(ui, "p95", &ms(analysis::quantile_sorted(&v, 0.95)), crate::theme::text());
+    kv(ui, "Max", &ms(max), if max as f64 > w.cfg.budget_ms as f64 * 1e6 { crate::theme::bad() } else { crate::theme::text() });
+    kv(ui, "Frames present", &format!("{} / {}", v.len(), frames.len()), crate::theme::text());
     // the last 30 frames' totals, this one in yellow
     ui.add_space(6.0);
     let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
@@ -491,7 +491,7 @@ fn span_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, t: &Track, s: &
         let val = a.per_frame.binary_search_by_key(&i, |e| e.0).map(|j| a.per_frame[j].1).unwrap_or(0);
         let h = (val as f32 / hmax as f32 * 44.0).max(if val > 0 { 2.0 } else { 0.0 });
         let x = hr.left() + (i - first) as f32 * 9.0;
-        let c = if i == fi { HILITE } else { cat_c.gamma_multiply(0.9) };
+        let c = if i == fi { crate::theme::hilite() } else { cat_c.gamma_multiply(0.9) };
         ui.painter().rect_filled(Rect::from_min_max(Pos2::new(x, hr.bottom() - h), Pos2::new(x + 7.0, hr.bottom())), 0.0, c);
     }
 
@@ -554,15 +554,15 @@ fn frame_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, lanes: &[&Trac
     if let Some(m) = main {
         let by = analysis::category_breakdown(m, t0, t1);
         let busy: u64 = by.iter().sum::<u64>() - by[Cat::Wait as usize];
-        kv(ui, "Main thread busy", &format!("{} ({:.0} %)", ms(busy / frames as u64), busy as f64 * 100.0 / (t1 - t0).max(1) as f64), TEXT);
+        kv(ui, "Main thread busy", &format!("{} ({:.0} %)", ms(busy / frames as u64), busy as f64 * 100.0 / (t1 - t0).max(1) as f64), crate::theme::text());
     }
     if let Some((cpu, gpu)) = analysis::cpu_gpu_balance(cap, t0, t1) {
         if gpu > 0.0 {
-            kv(ui, "GPU per frame", &format!("{gpu:.2} ms"), TEXT);
+            kv(ui, "GPU per frame", &format!("{gpu:.2} ms"), crate::theme::text());
         }
         let _ = cpu;
     }
-    kv(ui, "Lanes", &lanes.len().to_string(), TEXT);
+    kv(ui, "Lanes", &lanes.len().to_string(), crate::theme::text());
     if let Some(m) = main {
         section(ui, "Where the main thread's time went", true);
         let by = analysis::category_breakdown(m, t0, t1);
@@ -573,7 +573,7 @@ fn frame_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, lanes: &[&Trac
             let (rr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 23.0), Sense::hover());
             let col = bar_color(w, c).0;
             swatch(ui, Pos2::new(rr.left(), rr.center().y - 5.0), col);
-            let vr = ui.painter().text(Pos2::new(rr.right(), rr.center().y), Align2::RIGHT_CENTER, ms(ns / frames as u64), mono(), TEXT);
+            let vr = ui.painter().text(Pos2::new(rr.right(), rr.center().y), Align2::RIGHT_CENTER, ms(ns / frames as u64), mono(), crate::theme::text());
             // (the share bar only where name, bar and value all fit)
             let bar_x = rr.right() - 150.0;
             let name_room = text_width(ui, c.name(), &body()) + 15.0 + 10.0;
@@ -584,7 +584,7 @@ fn frame_side(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, lanes: &[&Trac
             }
             let name_end = if with_bar { bar_x - 8.0 } else { vr.left() - 10.0 };
             let name = elide(ui, c.name(), &body(), name_end - rr.left() - 15.0);
-            ui.painter().text(Pos2::new(rr.left() + 15.0, rr.center().y), Align2::LEFT_CENTER, name, body(), MUTED);
+            ui.painter().text(Pos2::new(rr.left() + 15.0, rr.center().y), Align2::LEFT_CENTER, name, body(), crate::theme::muted());
         }
         section(ui, "Slowest scopes (self time)", true);
         let hot = analysis::hot_list(cap, t0, t1, |t| Some(t.id) == cap.render_track || lanes.iter().any(|l| l.id == t.id));

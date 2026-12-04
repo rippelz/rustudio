@@ -76,6 +76,19 @@ pub struct Graph {
     /// Part → the joint its place in its assembly's member order came from
     /// when last keyed (`MemberKeys`).
     best: HashMap<Ref, Ref>,
+    /// Part → its own mass (`part_mass`), kept until the part changes (its
+    /// CFrame and velocities aside) or moves in the tree. A car's drive code
+    /// reads its chassis' AssemblyMass and AssemblyCenterOfMass every step,
+    /// and each read worked every member's mass out again (~1 µs a part).
+    masses: std::cell::RefCell<HashMap<Ref, rustudio_physics::physics::PMass>>,
+}
+
+/// Property changes that leave a part's own mass as it was.
+fn massless_change(name: &str) -> bool {
+    matches!(
+        name,
+        "CFrame" | "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "Velocity" | "RotVelocity"
+    )
 }
 
 fn rigid_joint(class: &str) -> bool {
@@ -428,6 +441,9 @@ impl Graph {
             match *m {
                 doc::Mark::Prop(r, name) => {
                     let n = name.as_str();
+                    if !massless_change(n) {
+                        self.masses.get_mut().remove(&r);
+                    }
                     if structural_prop(n) {
                         self.touch(d, r, &mut dj, &mut dp);
                     } else if n == "Size" && self.in_multi(r) {
@@ -436,6 +452,13 @@ impl Graph {
                     }
                 }
                 doc::Mark::Tree(r) => {
+                    let masses = self.masses.get_mut();
+                    if !masses.is_empty() {
+                        masses.remove(&r);
+                        for x in d.subtree(r) {
+                            masses.remove(&x);
+                        }
+                    }
                     self.touch(d, r, &mut dj, &mut dp);
                     for x in d.subtree(r) {
                         self.touch(d, x, &mut dj, &mut dp);
@@ -961,9 +984,9 @@ impl Graph {
     }
 }
 
-/// Offset-bearing rigid joints whose pose changes synchronously in Play.
+/// Offset-bearing rigid joints whose pose changes synchronously on property edits.
 pub(crate) fn poses_immediately(class: &str) -> bool {
-    rigid_joint(class) && doc::is_a(class, "JointInstance")
+    rigid_joint(class) && (doc::is_a(class, "JointInstance") || class == "RigidConstraint")
 }
 
 #[derive(Clone, Copy)]
@@ -1231,10 +1254,10 @@ pub(crate) fn joint_property_moves_opts(
     // welded map geometry), skip `with_graph` whenever the joint cannot pose
     // anything (disabled, incomplete, outside Workspace, or both parts Anchored).
     if name != "Anchored" {
-        if !boolp(d, r, "Enabled", true) {
+        if !rustudio_core::body::joint_enabled(d, r) {
             return Vec::new();
         }
-        let (Some(a), Some(b)) = (refp(d, r, "Part0"), refp(d, r, "Part1")) else {
+        let Some((a, b)) = rustudio_core::body::joint_parts(d, r) else {
             return Vec::new();
         };
         if a == b
@@ -1265,6 +1288,32 @@ pub(crate) fn joint_property_moves_opts(
         };
         let arrived: Option<HashSet<Ref>> = arrived_part.map(|p| HashSet::from([p]));
         joint_pose_moves(d, g, &edits, arrived.as_ref())
+    })
+}
+
+/// Poses assemblies connected by any active `RigidConstraint` referencing `att`
+/// after `att.CFrame` changes.
+pub(crate) fn attachment_rigid_moves(d: &Document, att: Ref) -> Vec<(Ref, Xform)> {
+    if !in_workspace(d, att) {
+        return Vec::new();
+    }
+    with_graph(d, |g| {
+        let Some(constraints) = g.att.get(&att) else {
+            return Vec::new();
+        };
+        let edits: HashMap<Ref, JointPoseEdit> = constraints
+            .iter()
+            .copied()
+            .filter(|j| {
+                d.class_of(*j).is_some_and(|c| c == "RigidConstraint")
+                    && rustudio_core::body::joint_enabled(d, *j)
+            })
+            .map(|j| (j, JointPoseEdit::Activate))
+            .collect();
+        if edits.is_empty() {
+            return Vec::new();
+        }
+        joint_pose_moves(d, g, &edits, None)
     })
 }
 
@@ -1363,9 +1412,34 @@ pub fn assembly_mass(d: &Document, r: Ref) -> (f32, Vec3, Mat3) {
         let mut m = 0.0;
         let mut c = Vec3::ZERO;
         let mut info = Vec::new();
+        let mut masses = g.masses.borrow_mut();
+        if masses.len() > 200_000 {
+            masses.clear();
+        }
         for p in &parts {
-            let pm = rustudio_physics::physics::part_mass(d, *p);
-            let em = eff_mass(d, g, *p);
+            let pm = match masses.get(p) {
+                Some(pm) => *pm,
+                None => {
+                    let pm = rustudio_physics::physics::part_mass(d, *p);
+                    // Worked out every time: a character's mesh Head (it
+                    // weighs its mesh, which may still be loading) and an
+                    // accessory's Handle (weightless while a Humanoid is
+                    // beside the accessory).
+                    let keep = d.dom.get_by_ref(*p).is_some_and(|i| {
+                        i.name != "Head" && !d.class_of(i.parent()).is_some_and(|c| doc::is_a(c.as_str(), "Accoutrement"))
+                    });
+                    if keep {
+                        masses.insert(*p, pm);
+                    }
+                    pm
+                }
+            };
+            // (eff_mass with the part's own mass known)
+            let em = if boolp(d, *p, "Massless", false) && g.root(d, *p) != *p && !anchored(d, *p) {
+                0.0
+            } else {
+                pm.mass
+            };
             let x = xf(d, *p, "CFrame").unwrap_or(Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY });
             let wc = x.apply(pm.com);
             m += em;
@@ -1865,15 +1939,33 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
                     None => enum_item(lua, "ReplicationMode", "Automatic")?,
                 }
             }
-            "SignalBehavior" => return Err(not_member(lua, r, class, key)?),
+            "SignalBehavior" => return child_or_not_member(lua, r, class, key),
             _ => return Ok(None),
         }));
     }
-    // NotScriptable in Studio: reading them fails the same way.
+    // NotScriptable in Studio: a child of that name answers (e.g. Moon
+    // Animator's `RotationalAxises.Origin`), else reading fails as not a member.
     if doc::is_a(class, "PVInstance") && matches!(key, "Origin" | "Pivot Offset") {
-        return Err(not_member(lua, r, class, key)?);
+        return child_or_not_member(lua, r, class, key);
     }
     Ok(None)
+}
+
+fn child_or_not_member(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Option<Value>> {
+    let child = {
+        let w = world(lua)?;
+        let d = w.d();
+        d.dom.get_by_ref(r).and_then(|i| {
+            i.children()
+                .iter()
+                .copied()
+                .find(|c| d.dom.get_by_ref(*c).is_some_and(|ci| ci.name == key))
+        })
+    };
+    match child {
+        Some(c) => Ok(Some(inst_value(lua, c)?)),
+        None => Err(not_member(lua, r, class, key)?),
+    }
 }
 
 fn not_member(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<mlua::Error> {
@@ -2628,6 +2720,71 @@ mod tests {
         }
     }
 
+    /// AssemblyMass keeps each part's own mass between reads; every change
+    /// that weighs (size, shape, material, custom density, Massless, welds,
+    /// parts leaving, a character's accessory Handle and its Humanoid) is
+    /// seen by the next read, which matches the masses worked out afresh.
+    #[test]
+    fn cached_assembly_mass_follows_every_change() {
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(Document::new_place(), RunMode::Run));
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            local m = Instance.new('Model') m.Parent = workspace
+            local function part(parent)
+                local p = Instance.new('Part') p.Size = Vector3.new(2, 2, 2) p.Parent = parent
+                return p
+            end
+            local function weld(a, b)
+                local w = Instance.new('WeldConstraint') w.Part0 = a w.Part1 = b w.Parent = a
+                return w
+            end
+            local a, b, c = part(m), part(m), part(m)
+            weld(a, b)
+            local bc = weld(b, c)
+            local hum
+            local acc = Instance.new('Accessory')
+            local handle = part(acc)
+            weld(handle, a)
+            _G.root = a
+            _G.edits = {
+                function() a.Size = Vector3.new(4, 2, 2) end,
+                function() b.Material = Enum.Material.Metal end,
+                function() c.Shape = Enum.PartType.Ball end,
+                function() c.CustomPhysicalProperties = PhysicalProperties.new(3, 0.3, 0.5) end,
+                function() b.Massless = true end,
+                function() b.Massless = false end,
+                function() bc.Enabled = false end,
+                function() bc.Enabled = true end,
+                function() part(m).Parent = nil end,
+                function() acc.Parent = m end,
+                function() hum = Instance.new('Humanoid') hum.Parent = m end,
+                function() hum:Destroy() end,
+                function() handle.Size = Vector3.new(1, 1, 1) end,
+                function() c.Parent = game.ReplicatedStorage end,
+                function() a.CFrame = CFrame.new(5, 0, 0) end,
+            }
+        "#).exec().unwrap();
+        let edits: mlua::Table = rt.lua.globals().get("edits").unwrap();
+        let root: mlua::Value = rt.lua.globals().get("root").unwrap();
+        let root = crate::runtime::opt_inst(&root).unwrap();
+        let fresh = |d: &Document| {
+            with_graph(d, |g| g.assembly(root).iter().map(|p| eff_mass(d, g, *p)).sum::<f32>())
+        };
+        for (i, edit) in edits.sequence_values::<mlua::Function>().enumerate() {
+            {
+                let w = rt.world_mut().unwrap();
+                let d = w.d();
+                assert!((assembly_mass(d, root).0 - fresh(d)).abs() < 1e-4, "before edit {i}");
+            }
+            edit.unwrap().call::<()>(()).unwrap();
+            let w = rt.world_mut().unwrap();
+            let d = w.d();
+            let (cached, want) = (assembly_mass(d, root).0, fresh(d));
+            assert!((cached - want).abs() < 1e-4, "edit {i}: cached {cached}, afresh {want}");
+        }
+    }
+
     #[test]
     fn step_physics_simulates_subset_and_enforces_plugin_security() {
         let rt = Runtime::new().unwrap();
@@ -2813,6 +2970,81 @@ mod tests {
             local _, yaw, _ = rel:ToEulerAnglesYXZ()
             assert((rel.Position - Vector3.new(0, -0.5, 0)).Magnitude < 1e-4, "pos=" .. tostring(rel.Position))
             assert(math.abs(math.deg(yaw) - 15) < 1e-3, "yaw=" .. tostring(math.deg(yaw)))
+        "#).exec().unwrap();
+    }
+
+    #[test]
+    fn edit_mode_motor6d_c1_and_rigid_constraint_attachment_pose_parts() {
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(Document::new_place(), RunMode::Edit));
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            -- Motor6D.C1 edit in Edit mode (Moon Animator rig posing)
+            local root = Instance.new("Part")
+            root.Anchored = true
+            root.CFrame = CFrame.new(0, 5, 0)
+            root.Parent = workspace
+
+            local arm = Instance.new("Part")
+            arm.CFrame = CFrame.new(1.5, 5, 0)
+            arm.Parent = workspace
+
+            local m = Instance.new("Motor6D")
+            m.Part0 = root
+            m.Part1 = arm
+            m.C0 = CFrame.new(1, 0.5, 0)
+            m.C1 = CFrame.new(-0.5, 0.5, 0)
+            m.Parent = root
+
+            assert((arm.Position - Vector3.new(1.5, 5, 0)).Magnitude < 1e-3, "initial=" .. tostring(arm.Position))
+            m.C1 = CFrame.new(-0.5, 0.5, 0) * CFrame.Angles(0, 0, math.rad(90))
+            assert((arm.Position - Vector3.new(1.5, 5, 0)).Magnitude > 0.2, "arm did not move: " .. tostring(arm.Position))
+
+            -- RigidConstraint + Attachment.CFrame in Edit mode under CurrentCamera (KojoGizmos)
+            local cam = Instance.new("Camera")
+            cam.Parent = workspace
+            local origin = Instance.new("Part")
+            origin.Anchored = true
+            origin.CFrame = CFrame.new(10, 2, 0)
+            origin.Parent = cam
+            local a0 = Instance.new("Attachment")
+            a0.CFrame = CFrame.new(0, 0, 2)
+            a0.Parent = origin
+
+            local knob = Instance.new("Part")
+            knob.Anchored = false
+            knob.CFrame = CFrame.new(0, 0, 0)
+            knob.Parent = cam
+            local a1 = Instance.new("Attachment")
+            a1.Parent = knob
+
+            local rc = Instance.new("RigidConstraint")
+            rc.Attachment0 = a0
+            rc.Attachment1 = a1
+            rc.Parent = knob
+
+            assert((knob.Position - Vector3.new(10, 2, 2)).Magnitude < 1e-3, "rc initial=" .. tostring(knob.Position))
+            a0.CFrame = CFrame.new(0, 0, 5)
+            assert((knob.Position - Vector3.new(10, 2, 5)).Magnitude < 1e-3, "rc after att move=" .. tostring(knob.Position))
+        "#).exec().unwrap();
+    }
+
+    #[test]
+    fn pvinstance_origin_resolves_named_child() {
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(Document::new_place(), RunMode::Run));
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            local m = Instance.new("Model")
+            m.Name = "RotationalAxises"
+            local ok, err = pcall(function() return m.Origin end)
+            assert(not ok, "Model.Origin without child should fail")
+            assert(tostring(err):find("Origin is not a valid member of Model", 1, true), tostring(err))
+
+            local child = Instance.new("Part")
+            child.Name = "Origin"
+            child.Parent = m
+            assert(m.Origin == child, "Model.Origin should resolve child named Origin")
         "#).exec().unwrap();
     }
 }

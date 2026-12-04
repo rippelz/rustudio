@@ -28,10 +28,18 @@ pub struct HighlightDraw {
     pub outline: [f32; 4],
     /// DepthMode AlwaysOnTop.
     pub on_top: bool,
+    /// Outline width in display pixels; 0.0 uses Roblox Highlight's 2 px 4-neighbor edge.
+    pub outline_px: f32,
+    /// Also include completely transparent (`Transparency >= 1`) parts (editor outlines).
+    pub include_invisible: bool,
 }
 
 /// Studio draws at most this many Highlights at once.
 pub const MAX: usize = 31;
+/// Extra uniform slots reserved so editor selection/hover outlines can be drawn
+/// in a follow-up `draw_highlights` call in the same frame without overwriting
+/// Highlight instance uniforms already queued for submission.
+const MAX_SLOTS: usize = MAX + 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -48,7 +56,7 @@ struct Params {
     view_proj: [[f32; 4]; 4],
     fill: [f32; 4],
     outline: [f32; 4],
-    /// x: 1 AlwaysOnTop, 0 Occluded.
+    /// x: 1 AlwaysOnTop, 0 Occluded; y: outline width in display pixels (0 = Highlight default).
     mode: [f32; 4],
     _pad: [f32; 36],
 }
@@ -57,6 +65,7 @@ const SHADER: &str = r#"
 struct Params { view_proj: mat4x4<f32>, fill: vec4<f32>, outline: vec4<f32>, mode: vec4<f32> };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var mask: texture_2d<f32>;
+@group(0) @binding(2) var mask_h: texture_2d<f32>;
 
 struct In {
     @location(0) pos: vec3<f32>,
@@ -90,21 +99,85 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
-fn inside(q: vec2<i32>) -> bool {
-    let d = vec2<i32>(textureDimensions(mask));
-    if (q.x < 0 || q.y < 0 || q.x >= d.x || q.y >= d.y) { return false; }
+fn mask_cov(q: vec2<i32>, dims: vec2<i32>, clamp_edge: bool) -> f32 {
+    if (clamp_edge) {
+        let cq = clamp(q, vec2<i32>(0), dims - vec2<i32>(1));
+        let m = textureLoad(mask, cq, 0);
+        return select(m.g, m.r, p.mode.x > 0.5);
+    }
+    if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) { return 0.0; }
     let m = textureLoad(mask, q, 0);
-    return select(m.g, m.r, p.mode.x > 0.5) > 0.5;
+    return select(m.g, m.r, p.mode.x > 0.5);
 }
 
+fn inside(q: vec2<i32>, dims: vec2<i32>) -> bool {
+    return mask_cov(q, dims, false) > 0.5;
+}
+
+// Separable Pass 1 (horizontal): for each pixel, store exact horizontal distance
+// (0..lim, 255 = none) to the nearest outside pixel (R) and nearest inside pixel (G).
+@fragment
+fn fs_dist_h(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(mask));
+    let q = vec2<i32>(pos.xy);
+    let r = clamp(p.mode.y * 0.5, 0.5, 32.0);
+    let lim = i32(ceil(r + 1.0));
+    var d_out = 255;
+    var d_in = 255;
+    let c0 = mask_cov(q, dims, true) > 0.5;
+    if (c0) { d_in = 0; } else { d_out = 0; }
+    for (var dx = 1; dx <= lim; dx++) {
+        let l = mask_cov(q - vec2<i32>(dx, 0), dims, true) > 0.5;
+        let ri = mask_cov(q + vec2<i32>(dx, 0), dims, true) > 0.5;
+        if (d_out == 255 && (!l || !ri)) { d_out = dx; }
+        if (d_in == 255 && (l || ri)) { d_in = dx; }
+        if (d_out != 255 && d_in != 255) { break; }
+    }
+    return vec4<f32>(f32(d_out) * (1.0 / 255.0), f32(d_in) * (1.0 / 255.0), 0.0, 1.0);
+}
+
+// Separable Pass 2 (vertical) + composite: combines vertical offset dy with the
+// precomputed horizontal distance dx from mask_h for exact Euclidean distance in O(R).
 @fragment
 fn fs_comp(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(mask));
     let q = vec2<i32>(pos.xy);
-    let me = inside(q);
-    let edge = inside(q + vec2<i32>(1, 0)) != me || inside(q - vec2<i32>(1, 0)) != me
-        || inside(q + vec2<i32>(0, 1)) != me || inside(q - vec2<i32>(0, 1)) != me;
+    let me = inside(q, dims);
     let af = select(0.0, p.fill.a, me);
-    let ao = select(0.0, p.outline.a, edge);
+    var ao = 0.0;
+    if (p.mode.y <= 0.0) {
+        // Roblox Highlight default: exact 2 px 4-neighbor silhouette edge.
+        let edge = inside(q + vec2<i32>(1, 0), dims) != me || inside(q - vec2<i32>(1, 0), dims) != me
+            || inside(q + vec2<i32>(0, 1), dims) != me || inside(q - vec2<i32>(0, 1), dims) != me;
+        ao = select(0.0, p.outline.a, edge);
+    } else if (p.outline.a > 0.0) {
+        let r = clamp(p.mode.y * 0.5, 0.5, 32.0);
+        let lim = i32(ceil(r + 1.0));
+        var min_d2 = 1e9;
+        let h0 = textureLoad(mask_h, q, 0);
+        let dx0 = round(select(h0.g, h0.r, me) * 255.0);
+        if (dx0 < 254.5) { min_d2 = dx0 * dx0; }
+        let full_d2 = r * r;
+        if (min_d2 > full_d2) {
+            for (var dy = 1; dy <= lim; dy++) {
+                let dyf = f32(dy);
+                let dy2 = dyf * dyf;
+                if (dy2 >= min_d2) { break; }
+                let y_lo = clamp(q.y - dy, 0, dims.y - 1);
+                let y_hi = clamp(q.y + dy, 0, dims.y - 1);
+                let h_lo = textureLoad(mask_h, vec2<i32>(q.x, y_lo), 0);
+                let h_hi = textureLoad(mask_h, vec2<i32>(q.x, y_hi), 0);
+                let dx_lo = round(select(h_lo.g, h_lo.r, me) * 255.0);
+                let dx_hi = round(select(h_hi.g, h_hi.r, me) * 255.0);
+                let dx = min(dx_lo, dx_hi);
+                if (dx < 254.5) {
+                    min_d2 = min(min_d2, dx * dx + dy2);
+                    if (min_d2 <= full_d2) { break; }
+                }
+            }
+        }
+        ao = clamp(r + 1.0 - sqrt(min_d2), 0.0, 1.0) * p.outline.a;
+    }
     if (af <= 0.0 && ao <= 0.0) { discard; }
     // fill over the image, then the outline over that (premultiplied)
     let rgb = p.fill.rgb * af * (1.0 - ao) + p.outline.rgb * ao;
@@ -113,17 +186,31 @@ fn fs_comp(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+struct HighlightTarget {
+    size: [u32; 2],
+    ms: wgpu::TextureView,
+    one: wgpu::TextureView,
+    mask_h: wgpu::TextureView,
+    dist_h_bg: wgpu::BindGroup,
+    comp_bg: wgpu::BindGroup,
+}
+
 pub struct HighlightPass {
     all: wgpu::RenderPipeline,
+    all_1x: wgpu::RenderPipeline,
     visible: wgpu::RenderPipeline,
+    dist_h: wgpu::RenderPipeline,
     comp: wgpu::RenderPipeline,
+    dist_h_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
+    params_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     params_bg: wgpu::BindGroup,
+    param_cursor: usize,
     insts: wgpu::Buffer,
     inst_cap: usize,
-    /// (size, MSAA mask, resolved mask, bind group)
-    target: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    inst_cursor: usize,
+    target: Option<HighlightTarget>,
 }
 
 pub(crate) const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
@@ -141,43 +228,42 @@ impl HighlightPass {
             label: Some("highlight"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
+        let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let params_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(PARAMS_STRIDE),
+            },
+            count: None,
+        };
+        let dist_h_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("highlight dist h"),
+            entries: &[params_entry, tex_entry(1)],
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("highlight"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(PARAMS_STRIDE),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &[params_entry, tex_entry(1), tex_entry(2)],
         });
         let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("highlight params"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(PARAMS_STRIDE),
-                },
-                count: None,
-            }],
+            entries: &[params_entry],
+        });
+        let dist_h_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("highlight dist h"),
+            bind_group_layouts: &[Some(&dist_h_layout)],
+            immediate_size: 0,
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("highlight"),
@@ -201,7 +287,7 @@ impl HighlightPass {
                 attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
             }),
         ];
-        let mask_pipe = |label: &str, writes: wgpu::ColorWrites, depth_test: bool| {
+        let mask_pipe = |label: &str, writes: wgpu::ColorWrites, depth_test: bool, count: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&mask_pl),
@@ -221,7 +307,7 @@ impl HighlightPass {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+                multisample: wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: false },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some("fs_mask"),
@@ -232,8 +318,33 @@ impl HighlightPass {
                 cache: crate::pipeline_cache::current(),
             })
         };
-        let all = mask_pipe("highlight mask", wgpu::ColorWrites::RED, false);
-        let visible = mask_pipe("highlight visible mask", wgpu::ColorWrites::GREEN, true);
+        let all = mask_pipe("highlight mask", wgpu::ColorWrites::RED, false, samples);
+        let all_1x = if samples == 1 {
+            all.clone()
+        } else {
+            mask_pipe("highlight mask 1x", wgpu::ColorWrites::RED, false, 1)
+        };
+        let visible = mask_pipe("highlight visible mask", wgpu::ColorWrites::GREEN, true, samples);
+        let dist_h = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("highlight dist h"),
+            layout: Some(&dist_h_pl),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_dist_h"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: MASK_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: crate::pipeline_cache::current(),
+        });
         let premul = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -259,22 +370,50 @@ impl HighlightPass {
             multiview_mask: None,
             cache: crate::pipeline_cache::current(),
         });
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
+        let params = Self::params_buf(device);
+        let insts = Self::inst_buf(device, 64);
+        let params_bg = Self::make_params_bg(device, &params_layout, &params);
+        HighlightPass {
+            all,
+            all_1x,
+            visible,
+            dist_h,
+            comp,
+            dist_h_layout,
+            layout,
+            params_layout,
+            params,
+            params_bg,
+            param_cursor: 0,
+            insts,
+            inst_cap: 64,
+            inst_cursor: 0,
+            target: None,
+        }
+    }
+
+    fn params_buf(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("highlight params"),
-            size: PARAMS_STRIDE * MAX as u64,
+            size: PARAMS_STRIDE * MAX_SLOTS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let insts = Self::inst_buf(device, 64);
-        let params_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        })
+    }
+
+    fn make_params_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, params: &wgpu::Buffer) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("highlight params"),
-            layout: &params_layout,
+            layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &params, offset: 0, size: wgpu::BufferSize::new(PARAMS_STRIDE) }),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: params,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(PARAMS_STRIDE),
+                }),
             }],
-        });
-        HighlightPass { all, visible, comp, layout, params, params_bg, insts, inst_cap: 64, target: None }
+        })
     }
 
     fn inst_buf(device: &wgpu::Device, n: usize) -> wgpu::Buffer {
@@ -286,10 +425,16 @@ impl HighlightPass {
         })
     }
 
-    /// Draws the highlights over `display`: per highlight, the meshes
-    /// (mesh, instance) of its parts.
+    /// Resets per-frame uniform/instance cursors at the start of a new frame.
+    pub(crate) fn begin_frame(&mut self) {
+        self.param_cursor = 0;
+        self.inst_cursor = 0;
+    }
+
+    /// Draws the highlights over `display`: per highlight, instanced `(mesh, range)`
+    /// runs over its `Vec<Inst>` slice.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(
+    pub(crate) fn draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -298,12 +443,22 @@ impl HighlightPass {
         depth: &wgpu::TextureView,
         display: &wgpu::TextureView,
         view_proj: Mat4,
-        list: &[(&HighlightDraw, Vec<(&crate::render::Mesh, Inst)>)],
+        list: &[(&HighlightDraw, Vec<(&crate::render::Mesh, std::ops::Range<u32>)>, Vec<Inst>)],
     ) {
         if list.is_empty() {
             return;
         }
-        if self.target.as_ref().is_none_or(|t| t.0 != size) {
+        let n_draws = list.len().min(MAX);
+        // If multiple draw_highlights calls happen in one frame (e.g. game Highlights
+        // followed by editor outlines), keep writing to non-overlapping uniform/instance
+        // slices so queued encoders never race on queue.write_buffer.
+        if self.param_cursor + n_draws > MAX_SLOTS {
+            self.params = Self::params_buf(device);
+            self.params_bg = Self::make_params_bg(device, &self.params_layout, &self.params);
+            self.param_cursor = 0;
+            self.target = None;
+        }
+        if self.target.as_ref().is_none_or(|t| t.size != size) {
             self.target = None;
             let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let val = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -323,19 +478,30 @@ impl HighlightPass {
             };
             let one = tex("highlight mask", 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
             let ms = if samples == 1 { one.clone() } else { tex("highlight mask msaa", samples, wgpu::TextureUsages::RENDER_ATTACHMENT) };
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let mask_h = tex("highlight dist h", 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+            let params_binding = wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.params,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(PARAMS_STRIDE),
+                }),
+            };
+            let dist_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("highlight dist h"),
+                layout: &self.dist_h_layout,
+                entries: &[
+                    params_binding.clone(),
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&one) },
+                ],
+            });
+            let comp_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("highlight"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.params,
-                            offset: 0,
-                            size: wgpu::BufferSize::new(PARAMS_STRIDE),
-                        }),
-                    },
+                    params_binding,
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&one) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&mask_h) },
                 ],
             });
             let val_err = crate::gpu_caps::pop_error_scope(val);
@@ -348,87 +514,137 @@ impl HighlightPass {
                 log::warn!(target: "rustudio::gpu", "highlight mask creation failed: {err}");
                 return;
             }
-            self.target = Some((size, ms, one, bg));
+            self.target = Some(HighlightTarget { size, ms, one, mask_h, dist_h_bg, comp_bg });
         }
-        let n_inst: usize = list.iter().map(|(_, m)| m.len()).sum();
-        if n_inst > self.inst_cap {
-            self.inst_cap = n_inst.next_power_of_two();
+        let n_inst: usize = list.iter().take(n_draws).map(|(_, _, insts)| insts.len()).sum();
+        if self.inst_cursor + n_inst > self.inst_cap {
+            self.inst_cap = (self.inst_cursor + n_inst).max(64).next_power_of_two();
             self.insts = Self::inst_buf(device, self.inst_cap);
+            self.inst_cursor = 0;
         }
-        let insts: Vec<Inst> = list.iter().flat_map(|(_, m)| m.iter().map(|x| x.1)).collect();
-        if !insts.is_empty() {
-            queue.write_buffer(&self.insts, 0, bytemuck::cast_slice(&insts));
+        let inst_base = self.inst_cursor;
+        if n_inst > 0 {
+            let mut flat = Vec::with_capacity(n_inst);
+            for (_, _, insts) in list.iter().take(n_draws) {
+                flat.extend_from_slice(insts);
+            }
+            let byte_off = (inst_base * std::mem::size_of::<Inst>()) as u64;
+            queue.write_buffer(&self.insts, byte_off, bytemuck::cast_slice(&flat));
+            self.inst_cursor += n_inst;
         }
-        for (i, (h, _)) in list.iter().enumerate().take(MAX) {
+        let param_base = self.param_cursor;
+        for (i, (h, _, _)) in list.iter().take(n_draws).enumerate() {
             let p = Params {
                 view_proj: view_proj.to_cols_array_2d(),
                 fill: h.fill,
                 outline: h.outline,
-                mode: [if h.on_top { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                mode: [if h.on_top { 1.0 } else { 0.0 }, h.outline_px.max(0.0), 0.0, 0.0],
                 _pad: [0.0; 36],
             };
-            queue.write_buffer(&self.params, i as u64 * PARAMS_STRIDE, bytemuck::bytes_of(&p));
+            queue.write_buffer(&self.params, (param_base + i) as u64 * PARAMS_STRIDE, bytemuck::bytes_of(&p));
         }
-        let Some((_, ms, one, bg)) = self.target.as_ref() else { return };
-        // The composite's pixels: the highlighted meshes' screen box and a
-        // margin (outside it the mask and its four neighbours are empty, so
-        // fs_comp discards); the whole view when a box reaches behind the
-        // camera or a mesh is skinned (its vertices leave its box).
-        let rect_of = |meshes: &Vec<(&crate::render::Mesh, Inst)>| -> [u32; 4] {
+        self.param_cursor += n_draws;
+        let Some(tgt) = self.target.as_ref() else { return };
+        // Compute a tight screen-space scissor rect from the combined world AABB
+        // of all highlighted parts (works for any part count in O(N) vector ops);
+        // fall back to full screen only if a box crosses behind the camera or a
+        // mesh is skinned (its deformed vertices can leave its rest box).
+        let rect_of = |runs: &[(&crate::render::Mesh, std::ops::Range<u32>)], insts: &[Inst], outline_px: f32| -> [u32; 4] {
             let full = [0, 0, size[0], size[1]];
-            let (mut lo, mut hi) = (glam::Vec2::splat(f32::INFINITY), glam::Vec2::splat(f32::NEG_INFINITY));
-            for (mesh, inst) in meshes {
+            let (mut wlo, mut whi) = (glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+            for (mesh, range) in runs {
                 let Some((blo, bhi)) = mesh.screen_bounds() else { return full };
-                let axis = |r: [f32; 4]| glam::Vec3::new(r[0], r[1], r[2]);
-                let origin = glam::Vec3::new(inst.r0[3], inst.r1[3], inst.r2[3]);
-                let s = glam::Vec3::new(inst.size[0], inst.size[1], inst.size[2]);
-                for c in 0..8 {
-                    let l = glam::Vec3::new(
-                        if c & 1 == 0 { blo.x } else { bhi.x },
-                        if c & 2 == 0 { blo.y } else { bhi.y },
-                        if c & 4 == 0 { blo.z } else { bhi.z },
-                    ) * s;
-                    let world = axis(inst.r0) * l.x + axis(inst.r1) * l.y + axis(inst.r2) * l.z + origin;
-                    let clip = view_proj * world.extend(1.0);
-                    if clip.w <= 1e-3 {
-                        return full;
-                    }
-                    let ndc = glam::Vec2::new(clip.x, clip.y) / clip.w;
-                    let px = glam::Vec2::new((ndc.x + 1.0) * 0.5 * size[0] as f32, (1.0 - ndc.y) * 0.5 * size[1] as f32);
-                    lo = lo.min(px);
-                    hi = hi.max(px);
+                let mid = (blo + bhi) * 0.5;
+                let half = (bhi - blo) * 0.5;
+                for inst in &insts[range.start as usize..range.end as usize] {
+                    let rx = glam::Vec3::new(inst.r0[0], inst.r0[1], inst.r0[2]);
+                    let ry = glam::Vec3::new(inst.r1[0], inst.r1[1], inst.r1[2]);
+                    let rz = glam::Vec3::new(inst.r2[0], inst.r2[1], inst.r2[2]);
+                    let origin = glam::Vec3::new(inst.r0[3], inst.r1[3], inst.r2[3]);
+                    let s = glam::Vec3::new(inst.size[0], inst.size[1], inst.size[2]);
+                    let m = mid * s;
+                    let h = (half * s).abs();
+                    let center = origin + rx * m.x + ry * m.y + rz * m.z;
+                    let ext = rx.abs() * h.x + ry.abs() * h.y + rz.abs() * h.z;
+                    wlo = wlo.min(center - ext);
+                    whi = whi.max(center + ext);
                 }
             }
-            if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            if !(wlo.is_finite() && whi.is_finite()) {
                 return full;
             }
-            // (four pixels of margin: rasterization's own rounding plus the
-            // outline's one-pixel reach)
-            let x0 = (lo.x.floor() - 4.0).clamp(0.0, size[0] as f32) as u32;
-            let y0 = (lo.y.floor() - 4.0).clamp(0.0, size[1] as f32) as u32;
-            let x1 = (hi.x.ceil() + 4.0).clamp(0.0, size[0] as f32) as u32;
-            let y1 = (hi.y.ceil() + 4.0).clamp(0.0, size[1] as f32) as u32;
+            let (mut lo, mut hi) = (glam::Vec2::splat(f32::INFINITY), glam::Vec2::splat(f32::NEG_INFINITY));
+            for c in 0..8 {
+                let world = glam::Vec3::new(
+                    if c & 1 == 0 { wlo.x } else { whi.x },
+                    if c & 2 == 0 { wlo.y } else { whi.y },
+                    if c & 4 == 0 { wlo.z } else { whi.z },
+                );
+                let clip = view_proj * world.extend(1.0);
+                if clip.w <= 1e-3 {
+                    return full;
+                }
+                let ndc = glam::Vec2::new(clip.x, clip.y) / clip.w;
+                let px = glam::Vec2::new((ndc.x + 1.0) * 0.5 * size[0] as f32, (1.0 - ndc.y) * 0.5 * size[1] as f32);
+                lo = lo.min(px);
+                hi = hi.max(px);
+            }
+            let margin = if outline_px > 0.0 {
+                (outline_px * 0.5).ceil() + 4.0
+            } else {
+                4.0
+            };
+            let x0 = (lo.x.floor() - margin).clamp(0.0, size[0] as f32) as u32;
+            let y0 = (lo.y.floor() - margin).clamp(0.0, size[1] as f32) as u32;
+            let x1 = (hi.x.ceil() + margin).clamp(0.0, size[0] as f32) as u32;
+            let y1 = (hi.y.ceil() + margin).clamp(0.0, size[1] as f32) as u32;
             [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
         };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("highlights") });
-        let mut first = 0u32;
-        for (i, (h, meshes)) in list.iter().enumerate().take(MAX) {
-            let off = [(i as u64 * PARAMS_STRIDE) as u32];
-            let range = first..first + meshes.len() as u32;
-            first = range.end;
+        let inst_stride = std::mem::size_of::<Inst>() as u64;
+        let mut first = inst_base as u32;
+        for (i, (h, runs, insts)) in list.iter().take(n_draws).enumerate() {
+            let off = [((param_base + i) as u64 * PARAMS_STRIDE) as u32];
+            let base = first;
+            first += insts.len() as u32;
+            let [x, y, w, h_rect] = rect_of(runs, insts, h.outline_px);
+            if w == 0 || h_rect == 0 {
+                continue;
+            }
             let draw_meshes = |pass: &mut wgpu::RenderPass| {
                 pass.set_bind_group(0, &self.params_bg, &off);
-                pass.set_vertex_buffer(1, self.insts.slice(..));
-                for (k, (mesh, _)) in meshes.iter().enumerate() {
-                    let n = range.start + k as u32;
-                    mesh.draw(pass, n..n + 1);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    pass.set_vertex_buffer(1, self.insts.slice(..));
+                    for (mesh, range) in runs {
+                        let start = base + range.start;
+                        let end = base + range.end;
+                        if end > start {
+                            mesh.draw(pass, start..end);
+                        }
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    for (mesh, range) in runs {
+                        let count = range.end - range.start;
+                        if count == 0 {
+                            continue;
+                        }
+                        let start_bytes = (base + range.start) as u64 * inst_stride;
+                        pass.set_vertex_buffer(1, self.insts.slice(start_bytes..));
+                        mesh.draw(pass, 0..count);
+                    }
                 }
             };
-            {
+            let _ = inst_stride;
+            if h.on_top {
+                // AlwaysOnTop only needs a 1x single-sample mask directly into `one`:
+                // skips MSAA clear, 4x fill, MSAA resolve, and the depth-tested pass.
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("highlight mask"),
+                    label: Some("highlight mask 1x"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: ms,
+                        view: &tgt.one,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
@@ -438,29 +654,71 @@ impl HighlightPass {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.all);
+                pass.set_pipeline(&self.all_1x);
                 draw_meshes(&mut pass);
+            } else {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("highlight mask"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &tgt.ms,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&self.all);
+                    draw_meshes(&mut pass);
+                }
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("highlight visible mask"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &tgt.ms,
+                            depth_slice: None,
+                            resolve_target: (samples > 1).then_some(&tgt.one),
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: depth,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&self.visible);
+                    draw_meshes(&mut pass);
+                }
             }
-            {
+            if h.outline_px > 0.0 && h.outline[3] > 0.0 {
+                // Horizontal pass of the separable Euclidean distance transform,
+                // expanded vertically by `lim` so Pass 2's vertical reads stay in bounds.
+                let lim = ((h.outline_px * 0.5).clamp(0.5, 32.0) + 1.0).ceil() as u32;
+                let yh0 = y.saturating_sub(lim);
+                let yh1 = (y + h_rect + lim).min(size[1]);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("highlight visible mask"),
+                    label: Some("highlight dist h"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: ms,
+                        view: &tgt.mask_h,
                         depth_slice: None,
-                        resolve_target: (samples > 1).then_some(one),
+                        resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                     })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
-                    }),
+                    depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.visible);
-                draw_meshes(&mut pass);
+                pass.set_scissor_rect(x, yh0, w, yh1.saturating_sub(yh0));
+                pass.set_pipeline(&self.dist_h);
+                pass.set_bind_group(0, &tgt.dist_h_bg, &off);
+                pass.draw(0..3, 0..1);
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -476,13 +734,9 @@ impl HighlightPass {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                let [x, y, w, h] = rect_of(meshes);
-                if w == 0 || h == 0 {
-                    continue;
-                }
-                pass.set_scissor_rect(x, y, w, h);
+                pass.set_scissor_rect(x, y, w, h_rect);
                 pass.set_pipeline(&self.comp);
-                pass.set_bind_group(0, bg, &off);
+                pass.set_bind_group(0, &tgt.comp_bg, &off);
                 pass.draw(0..3, 0..1);
             }
         }

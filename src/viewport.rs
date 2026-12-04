@@ -268,16 +268,41 @@ struct HoverKey {
     point: Pos2,
     view_proj: Mat4,
     raw: bool,
+    lock_tool: bool,
     show_welds: bool,
     show_constraint_details: bool,
     draw_constraints_on_top: bool,
 }
 
 impl Editor {
+    /// All ScreenGui GuiObjects drawn under `p` in the edit view, topmost first.
+    pub(crate) fn screen_guis_at(&self, p: Pos2) -> Vec<Ref> {
+        if !self.ui.show_gui {
+            return Vec::new();
+        }
+        let doc = &self.game.doc;
+        self.game
+            .gui
+            .objects_at(p)
+            .into_iter()
+            .filter(|&r| {
+                let mut cur = doc.dom.get_by_ref(r).map(|i| i.parent());
+                while let Some(a) = cur.filter(|a| a.is_some()) {
+                    let Some(inst) = doc.dom.get_by_ref(a) else { return false };
+                    if inst.class == "ScreenGui" {
+                        return true;
+                    }
+                    cur = Some(inst.parent());
+                }
+                false
+            })
+            .collect()
+    }
+
     /// The ScreenGui object drawn under `p` in the edit view, if the GUI is
     /// shown. ScreenGuis draw over world GUIs, so the topmost hit is a
     /// ScreenGui's whenever one is there.
-    fn screen_gui_at(&self, p: Pos2) -> Option<Ref> {
+    pub(crate) fn screen_gui_at(&self, p: Pos2) -> Option<Ref> {
         if !self.ui.show_gui {
             return None;
         }
@@ -382,7 +407,84 @@ impl Editor {
         Some(if raw { r } else { self.selection_target(r) })
     }
 
+    /// Raycast for the Lock Tool: hits both locked and unlocked `BasePart`s so
+    /// locked parts (such as the Baseplate) can be hovered and unlocked.
+    /// Holding Alt (`raw = true`) targets an individual part inside a Model.
+    pub fn pick_lock_target(&self, rect: Rect, p: Pos2, raw: bool) -> Option<Ref> {
+        let _p = rustudio_core::bench::scope("viewport_pick_lock");
+        let ray = self.game.cam.ray(rect, p);
+        let mut best: Option<(f32, Ref)> = None;
+        let mut invisible_host: Option<(f32, Ref)> = None;
+        self.game.scene.raycast_candidates(ray.origin, ray.dir, f32::INFINITY, |_idx, sp, max_t| {
+            if let Some(t) = ray.hit_obb(&sp.xf, sp.size) {
+                if sp.draw.alpha < 0.02 {
+                    if rustudio_render::effects::is_emitter_host(&self.game.doc, sp.r)
+                        && invisible_host.is_none_or(|(bt, _)| t < bt)
+                    {
+                        invisible_host = Some((t, sp.r));
+                    }
+                    return max_t;
+                }
+                if t < max_t && best.is_none_or(|(bt, _)| t < bt) {
+                    best = Some((t, sp.r));
+                    return t;
+                }
+            }
+            max_t
+        });
+        let r = best.or(invisible_host)?.1;
+        Some(if raw { r } else { self.selection_target(r) })
+    }
+
+    /// All `BasePart` referents affected when locking/unlocking `target`
+    /// (the part itself, or every `BasePart` descendant of a Model).
+    pub(crate) fn lock_target_parts(&self, target: Ref) -> Vec<Ref> {
+        if self.game.doc.dom.get_by_ref(target).is_none() {
+            return Vec::new();
+        }
+        let mut parts = Vec::new();
+        if self.game.doc.class_of(target).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            parts.push(target);
+        }
+        for inst in self.game.doc.dom.descendants_of(target) {
+            if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+                parts.push(inst.referent());
+            }
+        }
+        parts
+    }
+
+    /// True when `target` contains at least one `BasePart` and every one is locked.
+    pub(crate) fn is_lock_target_locked(&self, target: Ref) -> bool {
+        let parts = self.lock_target_parts(target);
+        !parts.is_empty()
+            && parts
+                .iter()
+                .all(|&r| matches!(self.game.doc.prop(r, "Locked"), Some(Variant::Bool(true))))
+    }
+
+    /// Toggles `Locked` on all `BasePart`s belonging to `target` as one undo step.
+    pub(crate) fn toggle_lock_on_target(&mut self, target: Ref) -> Option<bool> {
+        let parts = self.lock_target_parts(target);
+        if parts.is_empty() {
+            return None;
+        }
+        let all_locked = parts
+            .iter()
+            .all(|&r| matches!(self.game.doc.prop(r, "Locked"), Some(Variant::Bool(true))));
+        let next_locked = !all_locked;
+        let edits: Vec<_> = parts
+            .into_iter()
+            .map(|r| (r, ustr("Locked"), Variant::Bool(next_locked)))
+            .collect();
+        self.game
+            .doc
+            .set_props(if next_locked { "Lock" } else { "Unlock" }, edits, None);
+        Some(next_locked)
+    }
+
     fn hover_pick(&mut self, rect: Rect, point: Pos2, raw: bool) -> Option<Ref> {
+        let lock_tool = self.tool == Tool::Lock;
         let key = HoverKey {
             doc: self.game.doc.id,
             journal: self.game.doc.journal_end(),
@@ -390,12 +492,18 @@ impl Editor {
             point,
             view_proj: self.game.cam.view_proj(rect),
             raw,
+            lock_tool,
             show_welds: self.show_welds,
             show_constraint_details: self.show_constraint_details,
             draw_constraints_on_top: self.draw_constraints_on_top,
         };
         if self.game.is_playing() || self.hover_pick.key.as_ref() != Some(&key) {
-            self.hover_pick = HoverPick { key: Some(key), hit: self.pick(rect, point, raw) };
+            let hit = if lock_tool {
+                self.pick_lock_target(rect, point, raw)
+            } else {
+                self.pick(rect, point, raw)
+            };
+            self.hover_pick = HoverPick { key: Some(key), hit };
         }
         self.hover_pick.hit
     }
@@ -498,7 +606,7 @@ impl Editor {
 
     fn handles_for_tool(&self, rect: Rect, tool: Tool) -> Vec<(Handle, Vec<Pos2>)> {
         let mut out = Vec::new();
-        if matches!(tool, Tool::Select | Tool::None) {
+        if matches!(tool, Tool::Select | Tool::None | Tool::Lock) {
             return out;
         }
         // Attachments have no size: only Move and Rotate have handles for
@@ -563,7 +671,7 @@ impl Editor {
                         ));
                     }
                 }
-                Tool::Select | Tool::None | Tool::Transform => {}
+                Tool::Select | Tool::None | Tool::Transform | Tool::Lock => {}
             }
         }
         out
@@ -835,7 +943,7 @@ impl Editor {
                 }
                 snap(deg, rotate_inc)
             }
-            Tool::Select | Tool::None | Tool::Transform => return,
+            Tool::Select | Tool::None | Tool::Transform | Tool::Lock => return,
         };
         let prev_amount = drag.amount;
         let amount_base = drag.amount_base;
@@ -955,7 +1063,7 @@ impl Editor {
             Tool::Move => "Move",
             Tool::Scale => "Resize",
             Tool::Rotate => "Rotate",
-            Tool::Select | Tool::None | Tool::Transform => "Edit",
+            Tool::Select | Tool::None | Tool::Transform | Tool::Lock => "Edit",
         };
         changes.extend(crate::part_drag::pivot_changes(&self.game.doc, drag.undo_pivots.as_ref().unwrap_or(&drag.pivots)));
         self.game.doc.record_props(label, changes);
@@ -1019,9 +1127,12 @@ impl Editor {
             None => panel,
         };
         self.game.viewport_rect = rect;
+        self.game.native_safe_insets = crate::android_bridge::play_safe_insets_dp(ui.ctx().pixels_per_point());
         rustudio_render::grass_temporal::tick(&mut self.game.cam, ui.ctx());
         let selector = self.view_selector_rect(ui.ctx(), rect);
-        let native_view_selector = !immersive && self.native_tool_loaded(crate::plugin_host::builtin_suite::VIEW_SELECTOR_ID)
+        let native_view_selector = !immersive
+            && !self.mobile_chrome_hidden()
+            && self.native_tool_loaded(crate::plugin_host::builtin_suite::VIEW_SELECTOR_ID)
             && self.ui.show_view_selector;
         let driving_play = self.game.play_game_input();
         let ctx = ui.ctx().clone();
@@ -1040,7 +1151,12 @@ impl Editor {
             || self.cloud.settings_open
             || self.plugin_store.ui.open
             || (self.mobile_ui.open_drawer == Some(crate::mobile_ui::MobileDrawer::Scripts)
-                && self.mobile_ui.scripts_fullscreen));
+                && self.mobile_ui.scripts_fullscreen)
+            || (self
+                .mobile_ui
+                .open_drawer
+                .is_some_and(crate::mobile_ui::MobileDrawer::is_wide_bottom_in_landscape)
+                && self.mobile_ui.wide_drawer_fullscreen));
         let is_viewport_layer = |p: Pos2| -> bool {
             if modal_open && !immersive {
                 return false;
@@ -1079,7 +1195,7 @@ impl Editor {
                 Sense::click_and_drag()
             },
         );
-        let context_menu_open = resp.context_menu_opened();
+        let context_menu_open = self.ui.viewport_menu_pos.is_some();
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
 
         if !driving_play && self.game.cam.advance_view(dt) { ctx.request_repaint(); }
@@ -1127,6 +1243,7 @@ impl Editor {
                 && self.drag.is_none()
                 && self.part_drag.is_none()
                 && self.marquee.is_none()
+                && self.gui_gizmo.drag.is_none()
                 && !self.terrain_ed.stroke_active()
                 && !self.plugin_ui.press_taken
             {
@@ -1190,6 +1307,7 @@ impl Editor {
             if mag > 1e-4 {
                 moving = true;
                 ramp_mag = mag;
+                self.game.cam.mode = rustudio_render::camera::CameraMode::Fly;
                 self.game.cam.fly(
                     move_vec,
                     dt,
@@ -1294,28 +1412,13 @@ impl Editor {
             && !plugin_owns_viewport
         {
             pointer
-                .filter(|p| self.screen_gui_at(*p).is_none())
+                .filter(|p| self.tool == Tool::Lock || self.screen_gui_at(*p).is_none())
                 .and_then(|p| self.hover_pick(rect, p, alt))
         } else {
             None
         };
 
         self.game.sync_view_draws(&ctx);
-        // Hover: the hovered part (or model's parts) drawn again, highlighted.
-        const HOVER_OUTLINE_MAX_PARTS: usize = 256;
-        let mut overlay = Vec::new();
-        if let Some(h) = self.hover {
-            self.sync_hover_refs(h);
-            if self.hover_outline_refs.1.len() <= HOVER_OUTLINE_MAX_PARTS {
-                if let Some(rend) = self.game.renderer.as_ref() {
-                    for &r in &self.hover_outline_refs.1 {
-                        if let Some(d) = rend.item_draws(r).and_then(|d| d.first()) {
-                            overlay.push(*d);
-                        }
-                    }
-                }
-            }
-        }
         let mut lines: Vec<LineVertex> = Vec::new();
         // (RUSTUDIO_NO_GRID hides it for lighting comparisons with Studio;
         // Studio's Play view has none, tools/fidelity demo shots.)
@@ -1330,16 +1433,20 @@ impl Editor {
         }
         if !immersive {
             self.native_plugins_viewport_lines(&mut lines);
+            if !self.clean_view && !driving {
+                self.append_light_guide_lines(&mut lines);
+                self.append_debug_gizmo_lines(&mut lines);
+            }
         }
         let painter = ui.painter_at(rect);
         if immersive {
             // Render at the real viewport's physical size (respecting user
             // Performance resolution, bypassing any device/test size override).
             let previous = self.game.view_render_size.take();
-            self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
+            self.game.draw_world(&ctx, &painter, rect, lines, self.harness.run.started);
             self.game.view_render_size = previous;
         } else {
-            self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
+            self.game.draw_world(&ctx, &painter, rect, lines, self.harness.run.started);
         }
         self.hud.viewport_drawn |= self.game.viewport_drawn;
 
@@ -1450,23 +1557,49 @@ impl Editor {
             self.props.ref_pick = None;
         }
         let picking_ref = self.props.ref_pick.is_some();
+        if !picking_ref
+            && !in_game
+            && self.tool == Tool::Lock
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.exit_lock_tool();
+        }
         if picking_ref && resp.hovered() && !in_game {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         }
 
+        let touch_look_mode =
+            cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
+        let plugin_on_pad = touch_look_mode
+            && (self.mobile_ui.joystick_active
+                || self.mobile_ui.altitude_touch.is_some()
+                || ptr_press_origin.or(pointer).is_some_and(|p| {
+                    self.mobile_ui.joystick_zone_rect.contains(p)
+                        || self.mobile_ui.altitude_zone_rect.contains(p)
+                }));
+        let mut plugin_resp = resp.clone();
+        if plugin_on_pad || over_ui_layer {
+            plugin_resp.sense = Sense::hover();
+        }
+
         // Modular native plugins that own viewport picking/draggers (such as
         // the Animation Editor) get the left button before normal Studio tools.
-        let native_plugin_dragging = !in_game && !alt && !picking_ref && self.native_plugins_viewport_ui(&ctx, &painter, rect, &resp);
+        let native_plugin_dragging = !in_game
+            && !alt
+            && !picking_ref
+            && self.native_plugins_viewport_ui(&ctx, &painter, rect, &plugin_resp);
         let native_plugin_blocked = native_plugin_dragging || (!in_game && !alt && plugin_owns_viewport);
 
         // The Terrain Editor's brush has the left button while one is picked
         // (and an already-started stroke stays owned even if Alt is pressed mid-stroke).
-        let brushing = native_plugin_blocked
-            || (!in_game
-                && (!alt || self.terrain_ed.stroke_active())
-                && !picking_ref
-                && self.native_tool_loaded(crate::plugin_host::builtin_suite::TERRAIN_EDITOR_ID)
-                && self.terrain_brush_ui(&ctx, rect, &resp, pointer, &painter));
+        let terrain_brushing = !native_plugin_blocked
+            && !in_game
+            && (!alt || self.terrain_ed.stroke_active())
+            && !picking_ref
+            && self.native_tool_loaded(crate::plugin_host::builtin_suite::TERRAIN_EDITOR_ID)
+            && self.terrain_brush_ui(&ctx, rect, &resp, pointer, &painter);
+        let brushing = native_plugin_blocked || terrain_brushing;
 
         if self.part_drag.is_some() {
             for (key, tilt) in [(egui::Key::R, false), (egui::Key::T, true)] {
@@ -1479,17 +1612,30 @@ impl Editor {
             }
         }
         // -------------------------------------------------- select & gizmo
-        let touch_look_mode =
-            cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
         let customizing = self.mobile_ui.customize_mode;
+        let gui_gizmo_took = self.gui_gizmo_input(
+            &ctx,
+            rect,
+            &resp,
+            pointer,
+            customizing || in_game || press_taken || brushing || picking_ref || self.tool == Tool::Lock,
+        );
         let box_select_active = touch_look_mode && self.mobile_ui.box_select_mode;
         let primary_drag = resp.dragged_by(PointerButton::Primary)
             && !customizing
+            && !gui_gizmo_took
             && (!alt || self.drag.is_some() || self.part_drag.is_some() || self.marquee.is_some())
             && (!in_game || self.drag.is_some())
             && !brushing
             && !picking_ref;
-        if resp.drag_started_by(PointerButton::Primary) && !customizing && self.tool != Tool::None && !press_taken && !brushing && !picking_ref {
+        if resp.drag_started_by(PointerButton::Primary)
+            && !customizing
+            && !gui_gizmo_took
+            && !matches!(self.tool, Tool::None | Tool::Lock)
+            && !press_taken
+            && !brushing
+            && !picking_ref
+        {
             let start = ctx.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(p) = start {
                 let on_pad = self.mobile_ui.joystick_zone_rect.contains(p)
@@ -1550,11 +1696,27 @@ impl Editor {
         let mut suppress_click_after_long_press = false;
         // Touch / Mobile UI Edit camera look-around, pinch-zoom, 2-finger pan,
         // and stationary long-press Quick Context Popover.
-        if ui_popup_open {
+        if ui_popup_open
+            || native_plugin_dragging
+            || gui_gizmo_took
+            || self.gui_gizmo.is_dragging()
+            || self.gui_gizmo.is_editing_text()
+        {
             self.mobile_ui.look_touch = None;
             self.mobile_ui.long_press = None;
         }
-        if touch_look_mode && !customizing && !driving && !over_selector && !ui_popup_open && !context_menu_open && !brushing {
+        if touch_look_mode
+            && !customizing
+            && !driving
+            && !over_selector
+            && !ui_popup_open
+            && !context_menu_open
+            && !terrain_brushing
+            && !native_plugin_dragging
+            && !gui_gizmo_took
+            && !self.gui_gizmo.is_dragging()
+            && !self.gui_gizmo.is_editing_text()
+        {
             let stick_zone = self.mobile_ui.joystick_zone_rect;
             let alt_zone = self.mobile_ui.altitude_zone_rect;
             let in_pad_zone = |p: Pos2| stick_zone.contains(p) || alt_zone.contains(p);
@@ -1568,7 +1730,11 @@ impl Editor {
             // the fly joystick, it stays Cancelled until lifted so pausing mid-camera-move
             // never opens the menu.
             use crate::mobile_ui::LongPressPhase;
-            if self.mobile_ui.layout.long_press_menu && !box_select_active {
+            if self.mobile_ui.layout.long_press_menu
+                && !box_select_active
+                && !self.mobile_ui.hud_hidden
+                && !plugin_owns_viewport
+            {
                 let (primary_down, primary_pressed, cur_pos, multi_touch) = ctx.input(|i| (
                     i.pointer.primary_down(),
                     i.pointer.primary_pressed(),
@@ -1621,6 +1787,7 @@ impl Editor {
                             if rect.contains(pos)
                                 && is_viewport_layer(pos)
                                 && !in_pad_zone(pos)
+                                && !self.gui_gizmo_wants_pointer(rect, pos)
                                 && self.handle_at(rect, &handles, pos).is_none()
                             {
                                 self.mobile_ui.long_press = Some((
@@ -1667,6 +1834,7 @@ impl Editor {
                             && rect.contains(pos)
                             && is_viewport_layer(pos)
                             && !in_pad_zone(pos)
+                            && !self.gui_gizmo_wants_pointer(rect, pos)
                             && self.drag.is_none()
                             && self.handle_at(rect, &handles, pos).is_none()
                         {
@@ -1698,6 +1866,7 @@ impl Editor {
             let two_finger_viewport_gesture = !self.mobile_ui.joystick_active
                 && self.mobile_ui.altitude_touch.is_none()
                 && multi_touch.is_some_and(|mt| is_viewport_layer(mt.center_pos));
+            let split_cam = self.mobile_anim_split_active();
             if two_finger_viewport_gesture {
                 // Two non-pad fingers on the viewport: pan & pinch-zoom.
                 if let Some(mt) = multi_touch {
@@ -1709,9 +1878,16 @@ impl Editor {
                         );
                     }
                     if (mt.zoom_delta - 1.0).abs() > 1e-3 {
-                        let notches = (mt.zoom_delta - 1.0) * 14.0;
-                        let ray = self.game.cam.ray(rect, rect.center());
-                        self.game.cam.zoom_toward(ray.dir, notches, false, &crate::studio_settings::camera_prefs());
+                        if split_cam
+                            || self.game.cam.mode == rustudio_render::camera::CameraMode::Orbit
+                        {
+                            // Zoom directly toward/away from the orbit pivot (`cam.focus`).
+                            self.game.cam.orbit_zoom(mt.zoom_delta);
+                        } else {
+                            let notches = (mt.zoom_delta - 1.0) * 14.0;
+                            let ray = self.game.cam.ray(rect, rect.center());
+                            self.game.cam.zoom_toward(ray.dir, notches, false, &crate::studio_settings::camera_prefs());
+                        }
                     }
                 }
             } else if self.mobile_ui.look_touch.is_some() {
@@ -1729,7 +1905,15 @@ impl Editor {
                 {
                     self.mobile_ui.context_popover = None;
                     let prefs = crate::studio_settings::camera_prefs();
-                    self.game.cam.rotate(secondary_look_delta.x, secondary_look_delta.y, &prefs);
+                    if split_cam {
+                        if self.mobile_ui.split_cam_pan_default {
+                            self.game.cam.pan(secondary_look_delta.x, secondary_look_delta.y, &prefs);
+                        } else {
+                            self.game.cam.orbit(secondary_look_delta.x, secondary_look_delta.y, &prefs);
+                        }
+                    } else {
+                        self.game.cam.rotate(secondary_look_delta.x, secondary_look_delta.y, &prefs);
+                    }
                 }
             } else if !self.mobile_ui.joystick_active
                 && !over_ui_layer
@@ -1744,10 +1928,19 @@ impl Editor {
             {
                 let press_on_pad = ptr_press_origin.is_some_and(in_pad_zone);
                 let press_on_ui = ptr_press_origin.is_some_and(|p| !is_viewport_layer(p));
-                if !press_on_pad && !press_on_ui {
+                let press_on_gui = ptr_press_origin.is_some_and(|p| self.gui_gizmo_wants_pointer(rect, p));
+                if !press_on_pad && !press_on_ui && !press_on_gui {
                     self.mobile_ui.context_popover = None;
                     let prefs = crate::studio_settings::camera_prefs();
-                    self.game.cam.rotate(delta.x, delta.y, &prefs);
+                    if split_cam {
+                        if self.mobile_ui.split_cam_pan_default {
+                            self.game.cam.pan(delta.x, delta.y, &prefs);
+                        } else {
+                            self.game.cam.orbit(delta.x, delta.y, &prefs);
+                        }
+                    } else {
+                        self.game.cam.rotate(delta.x, delta.y, &prefs);
+                    }
                 }
             }
         }
@@ -1792,6 +1985,24 @@ impl Editor {
         } else if resp.clicked_by(PointerButton::Primary)
             && !suppress_click_after_long_press
             && !customizing
+            && self.tool == Tool::Lock
+            && !in_game
+            && !press_taken
+            && !brushing
+        {
+            if let Some(p) = pointer {
+                self.mobile_ui.context_popover = None;
+                self.mobile_ui.open_dropdown = None;
+                if let Some(target) = self.pick_lock_target(rect, p, alt) {
+                    if self.toggle_lock_on_target(target).is_some() {
+                        crate::android_bridge::haptic(crate::android_bridge::HapticKind::Tick);
+                    }
+                }
+            }
+        } else if resp.clicked_by(PointerButton::Primary)
+            && !suppress_click_after_long_press
+            && !customizing
+            && !gui_gizmo_took
             && self.tool != Tool::None
             && !in_game
             && !press_taken
@@ -1801,12 +2012,27 @@ impl Editor {
                 self.mobile_ui.context_popover = None;
                 self.mobile_ui.open_dropdown = None;
                 // A GUI object under the cursor is picked first, as in Studio.
-                let hit = self
-                    .ui
-                    .show_gui
-                    .then(|| self.game.gui.object_at(p))
-                    .flatten()
-                    .or_else(|| self.pick(rect, p, ctx.input(|i| i.modifiers.alt)));
+                // Alt+Click over overlapping ScreenGui objects cycles through the stack.
+                let gui_hit = if self.ui.show_gui {
+                    if alt {
+                        let stack = self.screen_guis_at(p);
+                        if stack.len() > 1 {
+                            let cur = self.game.doc.selection.last().copied();
+                            let next = cur
+                                .and_then(|c| stack.iter().position(|&r| r == c))
+                                .map(|i| stack[(i + 1) % stack.len()])
+                                .unwrap_or(stack[0]);
+                            Some(next)
+                        } else {
+                            self.game.gui.object_at(p)
+                        }
+                    } else {
+                        self.game.gui.object_at(p)
+                    }
+                } else {
+                    None
+                };
+                let hit = gui_hit.or_else(|| self.pick(rect, p, alt));
                 let add_mode = ctrl || shift || (touch_look_mode && self.mobile_ui.multi_select_add);
                 let is_double_tap = touch_look_mode
                     && self.mobile_ui.layout.double_tap_focus
@@ -1853,13 +2079,39 @@ impl Editor {
         // ------------------------------------------------------- overlays
         self.game.scene.sync(&mut self.game.doc);
         let _overlays = rustudio_core::bench::scope("viewport_overlays");
+        let gpu_px_per_pt = self
+            .game
+            .renderer
+            .as_ref()
+            .and_then(|r| r.display_size())
+            .filter(|_| self.game.render_state.is_some())
+            .map(|size| size[0] as f32 / rect.width().max(1.0));
+        let mut gpu_outlines: Vec<rustudio_render::highlight::HighlightDraw> = Vec::new();
+        let color_rgba = |c: Color32| [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, c.a() as f32 / 255.0];
         // Comparison captures show the scene alone (clean_view).
         // When a hosted native plugin draws its own per-part/joint selection
         // adornments (e.g. Animation Editor), suppress Studio's whole-model outline.
         let suppress_studio_selection = self.native_plugins_suppress_selection();
         if !self.clean_view && !suppress_studio_selection {
             let _s = rustudio_core::bench::scope("vp_selection_outline");
-            self.draw_selection(&painter, rect);
+            if let Some(px_per_pt) = gpu_px_per_pt {
+                let refs = self.selected_parts_shared();
+                let stroke_px = crate::studio_settings::selection_outline_px();
+                if stroke_px > 0.0 && !refs.is_empty() {
+                    let col = crate::studio_settings::color("Studio", "Select Color", theme::select());
+                    gpu_outlines.push(rustudio_render::highlight::HighlightDraw {
+                        items: (*refs).clone(),
+                        fill: [0.0; 4],
+                        outline: color_rgba(col),
+                        on_top: true,
+                        outline_px: (stroke_px * px_per_pt).max(0.5),
+                        include_invisible: true,
+                    });
+                }
+                self.draw_primary_part_boxes(&painter, rect);
+            } else {
+                self.draw_selection(&painter, rect);
+            }
         }
         if let Some(pick) = self.props.ref_pick.as_ref() {
             let msg = if cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui() {
@@ -1884,34 +2136,75 @@ impl Editor {
         // dragging (only the Ready state renders hover).
         // Studio Settings > Selection: Show Hover Over, Hover Over Color,
         // Hover Line Thickness.
-        let show_hover = crate::studio_settings::flag("Studio", "Show Hover Over", true);
-        if let Some(h) = self.hover.filter(|_| show_hover && !self.clean_view && !plugin_owns_viewport && self.part_drag.is_none() && self.drag.is_none()) {
+        let show_hover = self.tool == Tool::Lock || crate::studio_settings::flag("Studio", "Show Hover Over", true);
+        if let Some(h) = self.hover.filter(|&h| {
+            show_hover
+                && !self.clean_view
+                && !plugin_owns_viewport
+                && self.part_drag.is_none()
+                && self.drag.is_none()
+                // As in Roblox Studio, don't paint a second hover outline on top of an
+                // already-selected target (except in Lock tool, which color-codes lock state).
+                && (self.tool == Tool::Lock
+                    || suppress_studio_selection
+                    || !self.game.doc.selection.contains(&h))
+        }) {
             let _s = rustudio_core::bench::scope("vp_hover_outline");
             self.sync_hover_refs(h);
-            let stroke = Stroke::new(
-                crate::studio_settings::hover_outline_px(),
-                crate::studio_settings::color("Studio", "Hover Over Color", theme::HOVER_3D),
-            );
-            if self.hover_outline_refs.1.len() > HOVER_OUTLINE_MAX_PARTS {
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                let mut found = false;
-                for &r in &self.hover_outline_refs.1 {
-                    if let Some(p) = self.game.scene.get(r) {
-                        let (mn, mx) = part_aabb(p);
-                        lo = lo.min(mn);
-                        hi = hi.max(mx);
-                        found = true;
-                    }
-                }
-                if found {
-                    let xf = Xform { pos: (lo + hi) * 0.5, rot: Mat3::IDENTITY };
-                    self.draw_box(&painter, rect, &xf, hi - lo, stroke);
+            let stroke_color = if self.tool == Tool::Lock {
+                if self.is_lock_target_locked(h) {
+                    Color32::from_rgb(245, 130, 56)
+                } else {
+                    Color32::from_rgb(66, 170, 255)
                 }
             } else {
-                let refs = std::mem::take(&mut self.hover_outline_refs.1);
-                self.draw_outline_union(&painter, rect, &refs, stroke, false);
-                self.hover_outline_refs.1 = refs;
+                crate::studio_settings::color("Studio", "Hover Over Color", theme::hover_3d())
+            };
+            let stroke_px = if self.tool == Tool::Lock {
+                crate::studio_settings::hover_outline_px().max(2.0)
+            } else {
+                crate::studio_settings::hover_outline_px()
+            };
+            if let Some(px_per_pt) = gpu_px_per_pt {
+                if stroke_px > 0.0 && !self.hover_outline_refs.1.is_empty() {
+                    gpu_outlines.push(rustudio_render::highlight::HighlightDraw {
+                        items: self.hover_outline_refs.1.clone(),
+                        fill: [0.0; 4],
+                        outline: color_rgba(stroke_color),
+                        on_top: true,
+                        outline_px: (stroke_px * px_per_pt).max(0.5),
+                        include_invisible: true,
+                    });
+                }
+            } else {
+                const HOVER_OUTLINE_MAX_PARTS: usize = 256;
+                let stroke = Stroke::new(stroke_px, stroke_color);
+                if self.hover_outline_refs.1.len() > HOVER_OUTLINE_MAX_PARTS {
+                    let mut lo = Vec3::splat(f32::INFINITY);
+                    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                    let mut found = false;
+                    for &r in &self.hover_outline_refs.1 {
+                        if let Some(p) = self.game.scene.get(r) {
+                            let (mn, mx) = part_aabb(p);
+                            lo = lo.min(mn);
+                            hi = hi.max(mx);
+                            found = true;
+                        }
+                    }
+                    if found {
+                        let xf = Xform { pos: (lo + hi) * 0.5, rot: Mat3::IDENTITY };
+                        self.draw_box(&painter, rect, &xf, hi - lo, stroke);
+                    }
+                } else {
+                    let refs = std::mem::take(&mut self.hover_outline_refs.1);
+                    self.draw_outline_union(&painter, rect, &refs, stroke, false);
+                    self.hover_outline_refs.1 = refs;
+                }
+            }
+        }
+        if !gpu_outlines.is_empty() {
+            if let (Some(r), Some(rs)) = (self.game.renderer.as_mut(), self.game.render_state.as_ref()) {
+                r.draw_highlights(rs, &gpu_outlines);
             }
         }
         // A free drag hides the handles (Studio draws only the pivot then).
@@ -1968,9 +2261,12 @@ impl Editor {
         } else {
             None
         };
+        let active_dragger_color = crate::studio_settings::color("Studio", "DraggerActiveColor", HOVER_COLOR);
+        let passive_dragger_color = crate::studio_settings::color("Studio", "DraggerPassiveColor", Color32::WHITE);
+        let show_measurement = crate::studio_settings::flag("Studio", "DraggerShowMeasurement", true);
         if let Some((_, o, axis, _)) = moving {
             if let (Some(a), Some(b)) = (self.game.cam.project(rect, o - axis * 1000.0), self.game.cam.project(rect, o + axis * 1000.0)) {
-                painter.with_clip_rect(rect).line_segment([a, b], Stroke::new(1.0, Color32::WHITE));
+                painter.with_clip_rect(rect).line_segment([a, b], Stroke::new(1.0, passive_dragger_color));
             }
         }
         for (h, pts) in handles.iter().filter(|_| !self.clean_view) {
@@ -1980,7 +2276,7 @@ impl Editor {
             let active =
                 hover_handle == Some(*h) && self.drag.is_none();
             let c = if active {
-                HOVER_COLOR
+                active_dragger_color
             } else {
                 AXIS_COLORS[h.axis]
             };
@@ -2030,52 +2326,112 @@ impl Editor {
                         Stroke::new(if active || rotating.is_some() { 6.5 } else { 5.0 }, c),
                     ));
                 }
-                Tool::Select | Tool::None | Tool::Transform => {}
+                Tool::Select | Tool::None | Tool::Transform | Tool::Lock => {}
             }
         }
-        if let Some((mh, ..)) = moving {
-            if let Some((_, pts)) = handles.iter().find(|(h, _)| *h == mh) {
-                let amount = self.drag.as_ref().map(|d| d.amount).unwrap_or(0.0);
-                let text = format!("{}", (amount * 1000.0).round() / 1000.0);
-                let tip = pts[pts.len() - 1] + Vec2::new(-35.0, 30.0);
-                let galley = painter.layout_no_wrap(text, egui::FontId::proportional(15.0), Color32::WHITE);
-                let r = Rect::from_center_size(tip, galley.size() + Vec2::new(10.0, 8.0));
-                painter.rect_filled(r, 3.0, Color32::from_rgb(30, 30, 30));
-                painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 90)), egui::StrokeKind::Inside);
-                painter.galley(r.min + Vec2::new(5.0, 4.0), galley, Color32::WHITE);
-            }
-        }
-        if let Some((rh, origin, axes, start_angle, amount_deg)) = rotating.filter(|_| !self.clean_view) {
-            let radius = mech::GIZMO_RING_PX * self.game.cam.world_per_px(rect, origin);
-            let u = axes.col((rh.axis + 1) % 3);
-            let v = axes.col((rh.axis + 2) % 3);
-            let cur_angle = start_angle + amount_deg.to_radians();
-            let cur_dir = u * cur_angle.cos() + v * cur_angle.sin();
-            if let (Some(c_px), Some(p_px)) = (
-                self.game.cam.project(rect, origin),
-                self.game.cam.project(rect, origin + cur_dir * (radius * 1.18)),
-            ) {
-                let mut rounded = (amount_deg * 100.0).round() / 100.0;
-                if rounded == 0.0 {
-                    rounded = 0.0;
+        if show_measurement {
+            if let Some((mh, ..)) = moving {
+                if let Some((_, pts)) = handles.iter().find(|(h, _)| *h == mh) {
+                    let amount = self.drag.as_ref().map(|d| d.amount).unwrap_or(0.0);
+                    let text = format!("{}", (amount * 1000.0).round() / 1000.0);
+                    let tip = pts[pts.len() - 1] + Vec2::new(-35.0, 30.0);
+                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(15.0), Color32::WHITE);
+                    let r = Rect::from_center_size(tip, galley.size() + Vec2::new(10.0, 8.0));
+                    painter.rect_filled(r, 3.0, Color32::from_rgb(30, 30, 30));
+                    painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 90)), egui::StrokeKind::Inside);
+                    painter.galley(r.min + Vec2::new(5.0, 4.0), galley, Color32::WHITE);
                 }
-                let text = format!("{rounded}°");
-                let out_dir = (p_px - c_px).normalized();
-                let badge_pos = p_px + out_dir * 18.0;
-                let galley = painter.layout_no_wrap(text, egui::FontId::proportional(15.0), Color32::WHITE);
-                let r = Rect::from_center_size(badge_pos, galley.size() + Vec2::new(10.0, 8.0));
-                painter.rect_filled(r, 3.0, Color32::from_rgb(30, 30, 30));
-                painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 90)), egui::StrokeKind::Inside);
-                painter.galley(r.min + Vec2::new(5.0, 4.0), galley, Color32::WHITE);
+            }
+            if let Some((rh, origin, axes, start_angle, amount_deg)) = rotating.filter(|_| !self.clean_view) {
+                let radius = mech::GIZMO_RING_PX * self.game.cam.world_per_px(rect, origin);
+                let u = axes.col((rh.axis + 1) % 3);
+                let v = axes.col((rh.axis + 2) % 3);
+                let cur_angle = start_angle + amount_deg.to_radians();
+                let cur_dir = u * cur_angle.cos() + v * cur_angle.sin();
+                if let (Some(c_px), Some(p_px)) = (
+                    self.game.cam.project(rect, origin),
+                    self.game.cam.project(rect, origin + cur_dir * (radius * 1.18)),
+                ) {
+                    let mut rounded = (amount_deg * 100.0).round() / 100.0;
+                    if rounded == 0.0 {
+                        rounded = 0.0;
+                    }
+                    let text = format!("{rounded}°");
+                    let out_dir = (p_px - c_px).normalized();
+                    let badge_pos = p_px + out_dir * 18.0;
+                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(15.0), Color32::WHITE);
+                    let r = Rect::from_center_size(badge_pos, galley.size() + Vec2::new(10.0, 8.0));
+                    painter.rect_filled(r, 3.0, Color32::from_rgb(30, 30, 30));
+                    painter.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 90)), egui::StrokeKind::Inside);
+                    painter.galley(r.min + Vec2::new(5.0, 4.0), galley, Color32::WHITE);
+                }
             }
         }
         // The pivot: a white dot ringed in Select Color at the handles'
         // centre (Move / Scale / Rotate / Transform, also mid free drag).
-        if !matches!(self.tool, Tool::Select | Tool::None) {
+        if !matches!(self.tool, Tool::Select | Tool::None | Tool::Lock) {
             if let Some(c) = self.gizmo_frame().and_then(|(o, _, _)| self.game.cam.project(rect, o)) {
-                painter.circle_filled(c, 7.0, theme::SELECT);
+                painter.circle_filled(c, 7.0, theme::select());
                 painter.circle_filled(c, 4.0, Color32::WHITE);
             }
+        }
+        // Roblox Studio-style Lock Tool padlock cursor badge: closed padlock
+        // over locked parts (click to unlock), open padlock over unlocked parts
+        // (click to lock), neutral padlock over empty viewport space.
+        if self.tool == Tool::Lock
+            && !self.clean_view
+            && !in_game
+            && !picking_ref
+            && !customizing
+            && !touch_ui
+            && !plugin_owns_viewport
+            && resp.hovered()
+        {
+            if let Some(p) = pointer {
+                let target_locked = self.hover.map(|h| self.is_lock_target_locked(h));
+                let (icon_name, accent, border) = match target_locked {
+                    Some(true) => (
+                        "lock",
+                        Color32::from_rgb(255, 162, 82),
+                        Color32::from_rgb(245, 130, 56),
+                    ),
+                    Some(false) => (
+                        "lock-open",
+                        Color32::from_rgb(100, 195, 255),
+                        Color32::from_rgb(66, 170, 255),
+                    ),
+                    None => (
+                        "lock",
+                        Color32::from_rgb(215, 220, 232),
+                        Color32::from_rgba_unmultiplied(180, 188, 204, 180),
+                    ),
+                };
+                if target_locked.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let center = egui::pos2(
+                    (p.x + 16.0).clamp(rect.min.x + 13.0, rect.max.x - 13.0),
+                    (p.y + 18.0).clamp(rect.min.y + 13.0, rect.max.y - 13.0),
+                );
+                let badge = Rect::from_center_size(center, Vec2::splat(22.0));
+                painter.rect_filled(badge, 5.0, Color32::from_rgba_unmultiplied(22, 25, 32, 225));
+                painter.rect_stroke(badge, 5.0, Stroke::new(1.25, border), egui::StrokeKind::Inside);
+                rustudio_engine::ti::paint(&painter, Rect::from_center_size(center, Vec2::splat(15.0)), icon_name, accent);
+            }
+        }
+        // Native 2D GUI gizmos (hover/selection outlines, single & multi-select
+        // handles, rotation handle, AnchorPoint, snap/gap guides, rulers, and inline text).
+        if !self.clean_view {
+            self.draw_gui_gizmos(&ctx, &painter, rect, pointer);
+        }
+        if !self.clean_view && self.ui.addon_host.has_viewport_overlays() {
+            self.ui.addon_host.render_viewport_overlays(
+                &painter,
+                rect,
+                &self.game.cam,
+                &self.game.scene,
+            );
+            self.apply_addon_doc_commands();
         }
         if let (Some(start), Some(end), false) = (self.marquee, pointer, self.clean_view) {
             if (end - start).length() > mech::DRAG_SELECT_MIN_PX {
@@ -2427,7 +2783,244 @@ impl Editor {
         // Studio Settings > Selection: Selection Color, Selection Line Thickness.
         let refs = self.selected_parts_shared();
         self.draw_outline_union(painter, rect, &refs,
-            Stroke::new(crate::studio_settings::selection_outline_px(), crate::studio_settings::color("Studio", "Select Color", theme::SELECT)), true);
+            Stroke::new(crate::studio_settings::selection_outline_px(), crate::studio_settings::color("Studio", "Select Color", theme::select())), true);
+        self.draw_primary_part_boxes(painter, rect);
+    }
+
+    fn draw_primary_part_boxes(&self, painter: &egui::Painter, rect: Rect) {
+        // Studio Settings > PrimaryPart: highlight the PrimaryPart of any selected Model.
+        let primary_color = crate::studio_settings::color(
+            "Studio",
+            "Select/Hover Color",
+            Color32::from_rgb(128, 128, 128),
+        );
+        let primary_thick = (crate::studio_settings::studio("Line Thickness", 0.04) as f32 * 40.0).clamp(1.0, 4.0);
+        let primary_stroke = Stroke::new(primary_thick, primary_color);
+        for &r in &self.game.doc.selection {
+            if self.game.doc.class_of(r).as_deref() != Some("Model") {
+                continue;
+            }
+            if let Some(Variant::Ref(pp)) = self.game.doc.prop(r, "PrimaryPart") {
+                if let Some(sp) = self.game.scene.get(pp) {
+                    self.draw_box(painter, rect, &sp.xf, sp.size, primary_stroke);
+                }
+            }
+        }
+    }
+
+    /// Appends non-interactive 3D wireframe light guides (`PointLight`, `SpotLight`,
+    /// `SurfaceLight`) for selected lights when `Studio["Show Light Guides"]` is
+    /// enabled and Roblox's `LightGuides.rbxm` built-in plugin is not running.
+    pub(crate) fn append_light_guide_lines(&self, lines: &mut Vec<LineVertex>) {
+        use rustudio_core::doc::{self, enum_u32, f32_of, vec3_of, xform_of};
+
+        if !crate::studio_settings::flag("Studio", "Show Light Guides", true)
+            || self.roblox_builtin_running("LightGuides")
+        {
+            return;
+        }
+        let doc = &self.game.doc;
+        let push_seg = |lines: &mut Vec<LineVertex>, a: Vec3, b: Vec3, color: [f32; 4]| {
+            lines.push(LineVertex { pos: a.to_array(), color });
+            lines.push(LineVertex { pos: b.to_array(), color });
+        };
+        let push_circle = |lines: &mut Vec<LineVertex>, center: Vec3, u: Vec3, v: Vec3, r: f32, segs: usize, color: [f32; 4]| {
+            if r <= 1e-4 {
+                return;
+            }
+            let mut prev = center + u * r;
+            for i in 1..=segs {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let next = center + (u * a.cos() + v * a.sin()) * r;
+                push_seg(lines, prev, next, color);
+                prev = next;
+            }
+        };
+        let face_basis = |fid: u32| -> (Vec3, Vec3, Vec3, usize, usize, usize) {
+            // (normal, u, v, normal_axis, u_axis, v_axis)
+            match fid {
+                0 => (Vec3::X, Vec3::Y, Vec3::Z, 0, 1, 2),       // Right
+                1 => (Vec3::Y, Vec3::X, Vec3::Z, 1, 0, 2),       // Top
+                2 => (Vec3::Z, Vec3::X, Vec3::Y, 2, 0, 1),       // Back
+                3 => (-Vec3::X, Vec3::Y, Vec3::Z, 0, 1, 2),      // Left
+                4 => (-Vec3::Y, Vec3::X, Vec3::Z, 1, 0, 2),      // Bottom
+                _ => (-Vec3::Z, Vec3::X, Vec3::Y, 2, 0, 1),      // Front (5)
+            }
+        };
+
+        for &r in &doc.selection {
+            let Some(cls_u) = doc.class_of(r) else { continue };
+            let cls = cls_u.as_str();
+            if !matches!(cls, "PointLight" | "SpotLight" | "SurfaceLight") {
+                continue;
+            }
+            let Some(host) = doc.dom.get_by_ref(r).map(|i| i.parent()) else { continue };
+            let Some(hcls) = doc.class_of(host) else { continue };
+            let (pos, rot, size) = if doc::is_a(hcls.as_str(), "BasePart") {
+                let Some(xf) = self.game.scene.get(host).map(|p| p.xf).or_else(|| xform_of(doc, host)) else {
+                    continue;
+                };
+                let sz = self
+                    .game
+                    .scene
+                    .get(host)
+                    .map(|p| p.size)
+                    .or_else(|| vec3_of(doc.prop(host, "Size")))
+                    .unwrap_or(Vec3::ONE);
+                (xf.pos, xf.rot, sz)
+            } else if doc::is_a(hcls.as_str(), "Attachment") {
+                let Some(xf) = rustudio_core::attachment::world(doc, host, true) else { continue };
+                (xf.pos, xf.rot, Vec3::ZERO)
+            } else {
+                continue;
+            };
+
+            let enabled = !matches!(doc.prop(r, "Enabled"), Some(Variant::Bool(false)));
+            let range = f32_of(doc.prop(r, "Range")).unwrap_or(8.0).clamp(0.0, mech::LIGHT_MAX_RANGE);
+            if range <= 1e-3 {
+                continue;
+            }
+            let base_rgb = match doc.prop(r, "Color") {
+                Some(Variant::Color3(c)) => [c.r, c.g, c.b],
+                Some(Variant::Color3uint8(c)) => [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0],
+                _ => [1.0, 1.0, 1.0],
+            };
+            // Keep black lights legible in the viewport, dim disabled lights.
+            let max_c = base_rgb[0].max(base_rgb[1]).max(base_rgb[2]);
+            let rgb = if max_c < 0.2 { [0.65, 0.65, 0.65] } else { base_rgb };
+            let alpha = if enabled { 0.85 } else { 0.35 };
+            let col = [rgb[0], rgb[1], rgb[2], alpha];
+            let dim_col = [rgb[0], rgb[1], rgb[2], alpha * 0.45];
+
+            match cls {
+                "PointLight" => {
+                    push_circle(lines, pos, rot.x_axis, rot.y_axis, range, 48, col);
+                    push_circle(lines, pos, rot.x_axis, rot.z_axis, range, 48, col);
+                    push_circle(lines, pos, rot.y_axis, rot.z_axis, range, 48, col);
+                    let mark = (range * 0.08).clamp(0.15, 0.5);
+                    push_seg(lines, pos - rot.x_axis * mark, pos + rot.x_axis * mark, dim_col);
+                    push_seg(lines, pos - rot.y_axis * mark, pos + rot.y_axis * mark, dim_col);
+                    push_seg(lines, pos - rot.z_axis * mark, pos + rot.z_axis * mark, dim_col);
+                }
+                "SpotLight" => {
+                    let fid = enum_u32(doc.prop(r, "Face")).unwrap_or(5);
+                    let (ln, lu, lv, n_ax, _, _) = face_basis(fid);
+                    let dir = (rot * ln).normalize_or_zero();
+                    let u = (rot * lu).normalize_or_zero();
+                    let v = (rot * lv).normalize_or_zero();
+                    let apex = pos + dir * (size[n_ax] * 0.5);
+                    let angle_deg = f32_of(doc.prop(r, "Angle")).unwrap_or(90.0).clamp(1.0, mech::LIGHT_MAX_ANGLE);
+                    let half_rad = (angle_deg.to_radians() * 0.5).min(std::f32::consts::FRAC_PI_2 - 0.02);
+                    let far_dist = range * half_rad.cos();
+                    let far_r = range * half_rad.sin();
+                    let far_center = apex + dir * far_dist;
+                    push_circle(lines, far_center, u, v, far_r, 48, col);
+                    push_circle(lines, apex + dir * (far_dist * 0.5), u, v, far_r * 0.5, 32, dim_col);
+                    for &(cu, cv) in &[(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                        let rim = far_center + (u * cu + v * cv) * far_r;
+                        push_seg(lines, apex, rim, col);
+                    }
+                    push_seg(lines, apex, apex + dir * range, dim_col);
+                }
+                "SurfaceLight" => {
+                    let fid = enum_u32(doc.prop(r, "Face")).unwrap_or(5);
+                    let (ln, lu, lv, n_ax, u_ax, v_ax) = face_basis(fid);
+                    let dir = (rot * ln).normalize_or_zero();
+                    let u = (rot * lu).normalize_or_zero();
+                    let v = (rot * lv).normalize_or_zero();
+                    let face_center = pos + dir * (size[n_ax] * 0.5);
+                    let hu = (size[u_ax] * 0.5).max(0.25);
+                    let hv = (size[v_ax] * 0.5).max(0.25);
+                    let angle_deg = f32_of(doc.prop(r, "Angle")).unwrap_or(90.0).clamp(0.0, mech::LIGHT_MAX_ANGLE);
+                    let half_rad = (angle_deg.to_radians() * 0.5).min(std::f32::consts::FRAC_PI_2 - 0.05);
+                    let spread = range * half_rad.tan();
+                    let far_center = face_center + dir * range;
+                    let fu = hu + spread;
+                    let fv = hv + spread;
+                    let near = [
+                        face_center - u * hu - v * hv,
+                        face_center + u * hu - v * hv,
+                        face_center + u * hu + v * hv,
+                        face_center - u * hu + v * hv,
+                    ];
+                    let far = [
+                        far_center - u * fu - v * fv,
+                        far_center + u * fu - v * fv,
+                        far_center + u * fu + v * fv,
+                        far_center - u * fu + v * fv,
+                    ];
+                    for i in 0..4 {
+                        let j = (i + 1) % 4;
+                        push_seg(lines, near[i], near[j], col);
+                        push_seg(lines, far[i], far[j], col);
+                        push_seg(lines, near[i], far[i], dim_col);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Appends optional Studio Settings debug/display gizmos:
+    /// `RenderSettings.ShowBoundingBoxes` and `PhysicsSettings.AreAnchorsShown`.
+    pub(crate) fn append_debug_gizmo_lines(&self, lines: &mut Vec<LineVertex>) {
+        let show_bboxes = crate::studio_settings::flag("RenderSettings", "ShowBoundingBoxes", false);
+        let show_anchors = crate::studio_settings::flag("PhysicsSettings", "AreAnchorsShown", false);
+        if !show_bboxes && !show_anchors {
+            return;
+        }
+        let push_seg = |lines: &mut Vec<LineVertex>, a: Vec3, b: Vec3, color: [f32; 4]| {
+            lines.push(LineVertex { pos: a.to_array(), color });
+            lines.push(LineVertex { pos: b.to_array(), color });
+        };
+        if show_bboxes {
+            const BBOX_COL: [f32; 4] = [0.25, 0.85, 1.0, 0.7];
+            const EDGES: [(usize, usize); 12] = [
+                (0, 1), (1, 3), (3, 2), (2, 0),
+                (4, 5), (5, 7), (7, 6), (6, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ];
+            for sp in self.game.scene.parts.iter().take(2048) {
+                let (mn, mx) = part_aabb(sp);
+                let c = [
+                    Vec3::new(mn.x, mn.y, mn.z),
+                    Vec3::new(mx.x, mn.y, mn.z),
+                    Vec3::new(mn.x, mx.y, mn.z),
+                    Vec3::new(mx.x, mx.y, mn.z),
+                    Vec3::new(mn.x, mn.y, mx.z),
+                    Vec3::new(mx.x, mn.y, mx.z),
+                    Vec3::new(mn.x, mx.y, mx.z),
+                    Vec3::new(mx.x, mx.y, mx.z),
+                ];
+                for &(a, b) in &EDGES {
+                    push_seg(lines, c[a], c[b], BBOX_COL);
+                }
+            }
+        }
+        if show_anchors {
+            const ANCHOR_COL: [f32; 4] = [0.68, 0.72, 0.78, 0.9];
+            for sp in self.game.scene.parts.iter().take(2048) {
+                if !matches!(self.game.doc.prop(sp.r, "Anchored"), Some(Variant::Bool(true))) {
+                    continue;
+                }
+                let p = sp.xf.pos;
+                let s = (sp.size.min_element() * 0.25).clamp(0.25, 1.25);
+                // 3D diamond / anchor cross at anchored part center.
+                let px = p + Vec3::X * s;
+                let nx = p - Vec3::X * s;
+                let py = p + Vec3::Y * s;
+                let ny = p - Vec3::Y * s;
+                let pz = p + Vec3::Z * s;
+                let nz = p - Vec3::Z * s;
+                for (a, b) in [
+                    (py, px), (py, nx), (py, pz), (py, nz),
+                    (ny, px), (ny, nx), (ny, pz), (ny, nz),
+                    (px, pz), (pz, nx), (nx, nz), (nz, px),
+                ] {
+                    push_seg(lines, a, b, ANCHOR_COL);
+                }
+            }
+        }
     }
 
     /// Appends 3D adornment draws for Attachments, Bones, Welds (`ShowWelds`),
@@ -2930,7 +3523,13 @@ impl Editor {
                     _ => 84.0,
                 };
                 let sz = (base_sz * pl.scale * if portrait { 0.90 } else { 1.0 }).clamp(52.0, 128.0);
-                let [x, y] = pl.resolve_top_left(bounds, [sz, sz]);
+                let [mut x, y] = pl.resolve_top_left(bounds, [sz, sz]);
+                if !self.mobile_ui.customize_mode {
+                    let hide = self.mobile_ui.hud_hide_eased();
+                    if hide > 0.001 {
+                        x += (screen.max.x + 24.0 - x) * hide;
+                    }
+                }
                 return Rect::from_min_size(egui::pos2(x, y), Vec2::splat(sz));
             }
         }
@@ -2944,7 +3543,7 @@ impl Editor {
             let unit = if drag.handle.tool == Tool::Rotate { "°" } else { " studs" };
             p.text(rect.min + Vec2::splat(10.0), egui::Align2::LEFT_TOP,
                 format!("{}: {:+.2}{unit}", drag.handle.tool.label(), drag.amount),
-                egui::FontId::proportional(13.0), theme::TEXT);
+                egui::FontId::proportional(13.0), theme::text());
         }
         if !self.native_tool_loaded(crate::plugin_host::builtin_suite::VIEW_SELECTOR_ID)
             || !self.ui.show_view_selector
@@ -2952,6 +3551,11 @@ impl Editor {
             return;
         }
         if rustudio_core::rustudio_settings::mobile_ui() {
+            if self.mobile_chrome_hidden()
+                || (!self.mobile_ui.customize_mode && self.mobile_ui.hud_hide_eased() >= 0.995)
+            {
+                return;
+            }
             let portrait = ui.ctx().content_rect().height() > ui.ctx().content_rect().width();
             if let Some(w) = self.mobile_ui.layout.widget("view_cube") {
                 if !w.placement(portrait).visible && !self.mobile_ui.customize_mode {
@@ -3146,7 +3750,7 @@ fn gizmo_attachment_updates(drag: &GizmoDrag, dir: Vec3, d: f32) -> Vec<(Ref, Xf
                 })
                 .collect()
         }
-        Tool::Scale | Tool::Select | Tool::None | Tool::Transform => Vec::new(),
+        Tool::Scale | Tool::Select | Tool::None | Tool::Transform | Tool::Lock => Vec::new(),
     }
 }
 
@@ -3230,7 +3834,7 @@ fn gizmo_updates(drag: &GizmoDrag, dir: Vec3, d: f32, symmetric: bool, uniform: 
                 updates.push((*r, nx, *size));
             }
         }
-        Tool::Select | Tool::None | Tool::Transform => {}
+        Tool::Select | Tool::None | Tool::Transform | Tool::Lock => {}
     }
     updates
 }
@@ -4326,6 +4930,7 @@ mod gizmo_tests {
         let ctx = egui::Context::default();
         let mut harness = crate::app::Harness::test_empty();
         harness.no_plugins = true;
+        harness.no_addons = true;
         let mut app = crate::app::RustudioApp::new_in(&ctx, None, None, None, harness, false);
         let ed = &mut app.ed;
         ed.game.doc = rustudio_core::doc::Document::new_place();
@@ -4522,5 +5127,152 @@ mod gizmo_tests {
         assert_eq!(major_1, 90.0);
         let (minor_2, _) = rotate_tick_step(2.0).unwrap();
         assert!((360.0 / minor_2) <= 72.5);
+    }
+
+    #[test]
+    fn light_guides_emit_lines_for_point_spot_and_surface_lights() {
+        let (mut app, part, _rect) = scale_test_editor(Vec3::new(4.0, 2.0, 4.0), Vec3::new(0.0, 2.0, 0.0));
+        let ed = &mut app.ed;
+        let pl = ed.game.doc.insert(
+            part,
+            rbx_dom_weak::InstanceBuilder::new("PointLight")
+                .with_name("PL")
+                .with_property("Range", Variant::Float32(12.0)),
+        );
+        let sl = ed.game.doc.insert(
+            part,
+            rbx_dom_weak::InstanceBuilder::new("SpotLight")
+                .with_name("SL")
+                .with_property("Range", Variant::Float32(16.0))
+                .with_property("Angle", Variant::Float32(60.0)),
+        );
+        let sfl = ed.game.doc.insert(
+            part,
+            rbx_dom_weak::InstanceBuilder::new("SurfaceLight")
+                .with_name("SFL")
+                .with_property("Range", Variant::Float32(10.0))
+                .with_property("Angle", Variant::Float32(90.0)),
+        );
+        crate::studio_settings::set("Studio", "Show Light Guides", crate::studio_settings::Val::Bool(true));
+
+        for (label, r) in [("PointLight", pl), ("SpotLight", sl), ("SurfaceLight", sfl)] {
+            ed.game.doc.selection = vec![r];
+            let mut lines = Vec::new();
+            ed.append_light_guide_lines(&mut lines);
+            assert!(!lines.is_empty(), "{label} should emit guide lines");
+            assert_eq!(lines.len() % 2, 0, "{label} line vertices should be pairs");
+            for v in &lines {
+                assert!(v.pos.iter().all(|c| c.is_finite()), "{label} emitted non-finite vertex");
+            }
+        }
+
+        // Turning off Show Light Guides suppresses all light guide lines.
+        crate::studio_settings::set("Studio", "Show Light Guides", crate::studio_settings::Val::Bool(false));
+        ed.game.doc.selection = vec![pl, sl, sfl];
+        let mut lines = Vec::new();
+        ed.append_light_guide_lines(&mut lines);
+        assert!(lines.is_empty(), "Show Light Guides = false should emit no lines");
+        crate::studio_settings::set("Studio", "Show Light Guides", crate::studio_settings::Val::Bool(true));
+    }
+
+    #[test]
+    fn collect_attachment_gizmos_populates_adorn_and_picks() {
+        let (mut app, part, _rect) = scale_test_editor(Vec3::new(4.0, 2.0, 4.0), Vec3::new(0.0, 2.0, 0.0));
+        let ed = &mut app.ed;
+        let att = ed.game.doc.insert(
+            part,
+            rbx_dom_weak::InstanceBuilder::new("Attachment")
+                .with_name("Att0")
+                .with_property("Visible", Variant::Bool(true)),
+        );
+        ed.game.doc.selection = vec![att];
+        ed.game.extra_adorn.clear();
+        ed.collect_attachment_gizmos();
+        assert_eq!(ed.game.extra_adorn.len(), 5, "selected attachment emits sphere + 2 arrows");
+        assert_eq!(ed.adorn_picks.len(), 1, "selected attachment emits 1 pickable sphere");
+    }
+
+    #[test]
+    fn lock_tool_picks_toggles_and_restores_previous_tool() {
+        let pos = Vec3::new(0.0, 2.0, 0.0);
+        let (mut app, part, rect) = scale_test_editor(Vec3::new(4.0, 4.0, 4.0), pos);
+        let ed = &mut app.ed;
+        ed.tool = Tool::Move;
+        let pt = ed.game.cam.project(rect, pos).unwrap();
+
+        // Enter Lock Tool from Move tool.
+        ed.toggle_lock_tool();
+        assert_eq!(ed.tool, Tool::Lock);
+        assert_eq!(ed.action_state("lock_tool"), (true, Some(true)));
+        assert!(ed.handles(rect).is_empty(), "Lock tool must not display transform handles");
+
+        // Unlocked part: normal pick and lock pick both hit it.
+        assert_eq!(ed.pick(rect, pt, false), Some(part));
+        assert_eq!(ed.pick_lock_target(rect, pt, false), Some(part));
+        assert!(!ed.is_lock_target_locked(part));
+
+        // Clicking locks the part: normal pick ignores it, lock pick still hits it.
+        assert_eq!(ed.toggle_lock_on_target(part), Some(true));
+        ed.game.scene.sync(&mut ed.game.doc);
+        assert!(ed.is_lock_target_locked(part));
+        assert_eq!(ed.pick(rect, pt, false), None, "locked part must not be picked by Select");
+        assert_eq!(ed.pick_lock_target(rect, pt, false), Some(part), "Lock tool must still pick locked parts");
+
+        // Clicking again unlocks the part.
+        assert_eq!(ed.toggle_lock_on_target(part), Some(false));
+        ed.game.scene.sync(&mut ed.game.doc);
+        assert!(!ed.is_lock_target_locked(part));
+        assert_eq!(ed.pick(rect, pt, false), Some(part));
+
+        // Undo / Redo works on Lock Tool clicks.
+        ed.undo();
+        assert!(ed.is_lock_target_locked(part));
+        ed.redo();
+        assert!(!ed.is_lock_target_locked(part));
+
+        // Toggling Lock Tool off restores previous tool (Move).
+        ed.toggle_lock_tool();
+        assert_eq!(ed.tool, Tool::Move);
+        assert_eq!(ed.action_state("lock_tool"), (true, Some(false)));
+    }
+
+    #[test]
+    fn lock_tool_targets_model_by_default_and_single_part_with_alt() {
+        let pos = Vec3::new(0.0, 2.0, 0.0);
+        let (mut app, _base, rect) = scale_test_editor(Vec3::new(1.0, 1.0, 1.0), Vec3::new(0.0, -20.0, 0.0));
+        let ed = &mut app.ed;
+        let ws = ed.game.doc.workspace().unwrap();
+        let model = ed.game.doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Model").with_name("House"));
+        let p1 = ed.game.doc.insert(
+            model,
+            rustudio_core::doc::new_part("Wall1", 1, pos, Vec3::new(4.0, 4.0, 4.0), [180, 180, 180]),
+        );
+        let p2 = ed.game.doc.insert(
+            model,
+            rustudio_core::doc::new_part("Wall2", 1, Vec3::new(6.0, 2.0, 0.0), Vec3::new(4.0, 4.0, 4.0), [180, 180, 180]),
+        );
+        ed.game.scene.sync(&mut ed.game.doc);
+        let pt = ed.game.cam.project(rect, pos).unwrap();
+
+        // Normal hover/click targets the enclosing Model and locks all parts inside it.
+        assert_eq!(ed.pick_lock_target(rect, pt, false), Some(model));
+        assert_eq!(ed.toggle_lock_on_target(model), Some(true));
+        ed.game.scene.sync(&mut ed.game.doc);
+        assert!(ed.is_lock_target_locked(model));
+        assert!(ed.is_lock_target_locked(p1));
+        assert!(ed.is_lock_target_locked(p2));
+
+        // Alt (raw = true) targets the individual part inside the Model.
+        assert_eq!(ed.pick_lock_target(rect, pt, true), Some(p1));
+        assert_eq!(ed.toggle_lock_on_target(p1), Some(false));
+        assert!(!ed.is_lock_target_locked(p1));
+        assert!(ed.is_lock_target_locked(p2));
+        assert!(!ed.is_lock_target_locked(model));
+
+        // Clicking Model in mixed state locks all parts; clicking again unlocks all.
+        assert_eq!(ed.toggle_lock_on_target(model), Some(true));
+        assert!(ed.is_lock_target_locked(p1) && ed.is_lock_target_locked(p2));
+        assert_eq!(ed.toggle_lock_on_target(model), Some(false));
+        assert!(!ed.is_lock_target_locked(p1) && !ed.is_lock_target_locked(p2));
     }
 }

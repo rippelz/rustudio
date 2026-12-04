@@ -224,28 +224,28 @@ fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(
     let font = egui::FontId::proportional(12.0);
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, l)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), theme::TEXT).size().x) + 20.0)
+        .map(|(_, l)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), font.clone(), theme::text()).size().x) + 20.0)
         .collect();
     let (r, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 4.0, 24.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 5.0, theme::PANEL_DARK);
-    p.rect_stroke(r, 5.0, egui::Stroke::new(1.0, theme::DIVIDER), egui::StrokeKind::Inside);
+    p.rect_filled(r, 5.0, theme::panel_dark());
+    p.rect_stroke(r, 5.0, egui::Stroke::new(1.0, theme::divider()), egui::StrokeKind::Inside);
     let mut x = r.min.x + 2.0;
     for ((v, label), w) in options.iter().zip(widths) {
         let cell = Rect::from_min_size(egui::pos2(x, r.min.y + 2.0), Vec2::new(w, 20.0));
         let resp = ui.interact(cell, ui.id().with(("seg", label)), Sense::click());
         let on = *value == *v;
         if on {
-            ui.painter().rect_filled(cell, 4.0, theme::ACCENT);
+            ui.painter().rect_filled(cell, 4.0, theme::accent());
         } else if resp.hovered() {
-            ui.painter().rect_filled(cell, 4.0, theme::HOVER_BG);
+            ui.painter().rect_filled(cell, 4.0, theme::hover_bg());
         }
         ui.painter().text(
             cell.center(),
             egui::Align2::CENTER_CENTER,
             *label,
             font.clone(),
-            if on { Color32::WHITE } else { theme::TEXT },
+            if on { Color32::WHITE } else { theme::text() },
         );
         if resp.clicked() && !on {
             *value = *v;
@@ -259,17 +259,17 @@ fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(
 /// A tab header button.
 fn tab_button(ui: &mut egui::Ui, icon: &str, label: &str, on: bool) -> bool {
     let font = egui::FontId::proportional(12.5);
-    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), theme::TEXT).size().x);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), theme::text()).size().x);
     let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 34.0, 28.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() && !on {
-        p.rect_filled(r, 4.0, theme::HOVER_BG);
+        p.rect_filled(r, 4.0, theme::hover_bg());
     }
-    let col = if on { Color32::WHITE } else { theme::TEXT_DIM };
+    let col = if on { Color32::WHITE } else { theme::text_dim() };
     rustudio_engine::ti::paint(p, Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), Vec2::splat(15.0)), icon, col);
     p.text(egui::pos2(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, col);
     if on {
-        p.rect_filled(Rect::from_min_max(egui::pos2(r.min.x + 4.0, r.max.y - 2.0), egui::pos2(r.max.x - 4.0, r.max.y)), 1.0, theme::ACCENT);
+        p.rect_filled(Rect::from_min_max(egui::pos2(r.min.x + 4.0, r.max.y - 2.0), egui::pos2(r.max.x - 4.0, r.max.y)), 1.0, theme::accent());
     }
     resp.clicked()
 }
@@ -310,15 +310,15 @@ impl CharBuilder {
         let p = ui.painter();
         let busy = self.building.contains(pick);
         let hovered = resp.hovered();
-        p.rect_filled(r, 6.0, if hovered { theme::ACTIVE_TAB } else { theme::PANEL_DARK });
+        p.rect_filled(r, 6.0, if hovered { theme::active_tab() } else { theme::panel_dark() });
         p.rect_stroke(
             r,
             6.0,
-            egui::Stroke::new(1.0, if hovered { theme::ACCENT } else { theme::DIVIDER }),
+            egui::Stroke::new(1.0, if hovered { theme::accent() } else { theme::divider() }),
             egui::StrokeKind::Inside,
         );
         let img = Rect::from_min_size(r.min + Vec2::new(6.0, 6.0), Vec2::splat(CARD.x - 12.0));
-        p.rect_filled(img, 4.0, theme::PANEL_ALT);
+        p.rect_filled(img, 4.0, theme::panel_alt());
         match pick.thumb(me).and_then(|k| self.texture(k)) {
             Some(t) => {
                 egui::Image::new(t).corner_radius(4.0).paint_at(ui, img);
@@ -330,7 +330,7 @@ impl CharBuilder {
                     Pick::Outfit { .. } => "shirt",
                     Pick::User { .. } => "user",
                 };
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, theme::TEXT_DIM);
+                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, theme::text_dim());
             }
         }
         if busy {
@@ -341,23 +341,23 @@ impl CharBuilder {
         let font = egui::FontId::proportional(12.0);
         let galley = ui.fonts_mut(|f| {
             let mut s = label.clone();
-            while s.chars().count() > 3 && f.layout_no_wrap(s.clone(), font.clone(), theme::TEXT).size().x > CARD.x - 10.0 {
+            while s.chars().count() > 3 && f.layout_no_wrap(s.clone(), font.clone(), theme::text()).size().x > CARD.x - 10.0 {
                 s.pop();
                 s = s.trim_end_matches('…').to_string();
                 s.pop();
                 s.push('…');
             }
-            f.layout_no_wrap(s, font.clone(), theme::TEXT)
+            f.layout_no_wrap(s, font.clone(), theme::text())
         });
         let ty = img.max.y + 4.0;
-        ui.painter().galley(egui::pos2(r.center().x - galley.size().x / 2.0, ty), galley, theme::TEXT);
+        ui.painter().galley(egui::pos2(r.center().x - galley.size().x / 2.0, ty), galley, theme::text());
         if !sub.is_empty() {
             ui.painter().text(
                 egui::pos2(r.center().x, ty + 17.0),
                 egui::Align2::CENTER_TOP,
                 if sub.chars().count() > 17 { format!("{}…", sub.chars().take(16).collect::<String>()) } else { sub.to_string() },
                 egui::FontId::proportional(10.5),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
         let resp = resp.on_hover_text(format!("{label}\nClick to insert · right-click for more"));
@@ -820,6 +820,25 @@ impl Editor {
         if !self.chars.open {
             return;
         }
+        self.character_builder_ui_inner(ctx, None);
+    }
+
+    /// Renders the Rig / Character Builder embedded directly inside a panel or
+    /// mobile drawer (without a floating `egui::Window` wrapper).
+    pub fn character_builder_drawer_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        #[cfg(target_arch = "wasm32")]
+        if self.chars.repaint_ctx.is_none() {
+            self.chars.repaint_ctx = Some(ctx.clone());
+        }
+        self.poll_character_builder(ctx);
+        self.character_builder_ui_inner(ctx, Some(ui));
+    }
+
+    fn character_builder_ui_inner(
+        &mut self,
+        ctx: &egui::Context,
+        embedded_ui: Option<&mut egui::Ui>,
+    ) {
         if self.chars.building.len() + self.chars.pending.len() > 0 || self.chars.search_due.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -979,36 +998,30 @@ impl Editor {
 
         let mut open = true;
         let mut act: Option<CardDo> = None;
-        let anchor = self.ui_rects.get("avatar.character").or(self.ui_rects.get("home.character")).copied();
-        let mut win = egui::Window::new("Characters")
-            .id(egui::Id::new("character_builder"))
-            .open(&mut open)
-            .default_width(372.0)
-            .default_height(560.0)
-            .min_width(372.0)
-            .resizable(true)
-            .collapsible(false);
-        if let Some(a) = anchor {
-            win = win.default_pos(egui::pos2(a.min.x, a.max.y + 6.0));
-        }
-        win.show(ctx, |ui| {
-            ui.set_min_height(560.0);
-            let cb = &mut self.chars;
+        let embedded = embedded_ui.is_some();
+        let draw_body = |ui: &mut egui::Ui,
+                         chars: &mut CharBuilder,
+                         act: &mut Option<CardDo>,
+                         vis: &mut Vec<(Thumb, u64)>| {
+            if !embedded {
+                ui.set_min_height(560.0);
+            }
+            let cb = chars;
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             // Rig and body.
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Rig").color(theme::TEXT_DIM));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Rig").color(theme::text_dim()));
                 segmented(ui, &mut cb.rig, &[(RigType::R15, "R15"), (RigType::R6, "R6")]);
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Body").color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("Body").color(theme::text_dim()));
                 segmented(ui, &mut cb.feminine, &[(false, "Masculine"), (true, "Feminine")]);
             });
             // Search.
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
-                ui.painter().rect_filled(r, 5.0, theme::PANEL_DARK);
-                ui.painter().rect_stroke(r, 5.0, egui::Stroke::new(1.0, theme::DIVIDER), egui::StrokeKind::Inside);
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", theme::TEXT_DIM);
+                ui.painter().rect_filled(r, 5.0, theme::panel_dark());
+                ui.painter().rect_stroke(r, 5.0, egui::Stroke::new(1.0, theme::divider()), egui::StrokeKind::Inside);
+                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", theme::text_dim());
                 let edit = egui::TextEdit::singleline(&mut cb.query)
                     .hint_text("Find a player by name or id")
                     .frame(egui::Frame::NONE)
@@ -1020,7 +1033,7 @@ impl Editor {
                 if !cb.query.is_empty() {
                     let x = Rect::from_center_size(egui::pos2(r.max.x - 14.0, r.center().y), Vec2::splat(18.0));
                     let xr = ui.interact(x, ui.id().with("char-search-clear"), Sense::click());
-                    rustudio_engine::ti::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+                    rustudio_engine::ti::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { theme::text() } else { theme::text_dim() });
                     if xr.clicked() {
                         cb.query.clear();
                         cb.searched.clear();
@@ -1043,17 +1056,17 @@ impl Editor {
                     }
                 });
             } else {
-                ui.label(egui::RichText::new(format!("Players matching \"{}\"", cb.query.trim())).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(format!("Players matching \"{}\"", cb.query.trim())).color(theme::text_dim()));
             }
             ui.separator();
-            let cb = &self.chars;
-            let list_h = (ui.available_height() - 165.0).max(300.0);
+            let min_list_h = if embedded { 96.0 } else { 300.0 };
+            let list_h = (ui.available_height() - 165.0).max(min_list_h);
             egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
                 if !recent.is_empty() && !searching && cb.tab == Tab::Presets {
-                    ui.label(egui::RichText::new("Recent").color(theme::TEXT_DIM).size(11.5));
-                    cb.grid(ui, &recent, me, &mut act, &mut vis);
+                    ui.label(egui::RichText::new("Recent").color(theme::text_dim()).size(11.5));
+                    cb.grid(ui, &recent, me, act, vis);
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Presets").color(theme::TEXT_DIM).size(11.5));
+                    ui.label(egui::RichText::new("Presets").color(theme::text_dim()).size(11.5));
                 }
                 let loading = if searching {
                     cb.results.is_none()
@@ -1065,20 +1078,19 @@ impl Editor {
                     }
                 };
                 if !signed_in && (searching || cb.tab != Tab::Presets) {
-                    ui.label(egui::RichText::new("Sign in (top right) to see outfits, friends and other players.").color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new("Sign in (top right) to see outfits, friends and other players.").color(theme::text_dim()));
                 } else if shown.is_empty() && loading {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0).color(theme::TEXT_DIM));
-                        ui.label(egui::RichText::new("Loading…").color(theme::TEXT_DIM));
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::text_dim()));
+                        ui.label(egui::RichText::new("Loading…").color(theme::text_dim()));
                     });
                 } else if shown.is_empty() {
-                    ui.label(egui::RichText::new(if searching { "No players found" } else { "Nothing here yet" }).color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new(if searching { "No players found" } else { "Nothing here yet" }).color(theme::text_dim()));
                 } else {
-                    cb.grid(ui, &shown, me, &mut act, &mut vis);
+                    cb.grid(ui, &shown, me, act, vis);
                 }
             });
             ui.separator();
-            let cb = &mut self.chars;
             // Options.
             egui::Grid::new("char-opts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 ui.checkbox(&mut cb.anchored, "Anchored").on_hover_text("Anchor the HumanoidRootPart so the rig stays put (Studio's rigs)");
@@ -1089,18 +1101,18 @@ impl Editor {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Insert as").color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("Insert as").color(theme::text_dim()));
                 segmented(ui, &mut cb.target, &[(Target::Workspace, "Rig in Workspace"), (Target::StarterCharacter, "StarterCharacter")]);
             });
             if cb.target == Target::Workspace {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Name").color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new("Name").color(theme::text_dim()));
                     ui.add(egui::TextEdit::singleline(&mut cb.name).hint_text("Automatic").desired_width(ui.available_width()));
                 });
             } else {
                 ui.label(
                     egui::RichText::new("Replaces StarterPlayer.StarterCharacter; Play spawns it instead of the avatar.")
-                        .color(theme::TEXT_DIM)
+                        .color(theme::text_dim())
                         .size(11.5),
                 );
             }
@@ -1108,14 +1120,34 @@ impl Editor {
                 let busy = !cb.building.is_empty();
                 ui.horizontal(|ui| {
                     if busy {
-                        ui.add(egui::Spinner::new().size(12.0).color(theme::TEXT_DIM));
+                        ui.add(egui::Spinner::new().size(12.0).color(theme::text_dim()));
                     }
-                    ui.label(egui::RichText::new(s).color(theme::TEXT_DIM).size(11.5));
+                    ui.label(egui::RichText::new(s).color(theme::text_dim()).size(11.5));
                 });
             }
-        });
-        if !open {
-            self.chars.open = false;
+        };
+
+        if let Some(ui) = embedded_ui {
+            draw_body(ui, &mut self.chars, &mut act, &mut vis);
+        } else {
+            let anchor = self.ui_rects.get("avatar.character").or(self.ui_rects.get("home.character")).copied();
+            let mut win = egui::Window::new("Characters")
+                .id(egui::Id::new("character_builder"))
+                .open(&mut open)
+                .default_width(372.0)
+                .default_height(560.0)
+                .min_width(372.0)
+                .resizable(true)
+                .collapsible(false);
+            if let Some(a) = anchor {
+                win = win.default_pos(egui::pos2(a.min.x, a.max.y + 6.0));
+            }
+            win.show(ctx, |ui| {
+                draw_body(ui, &mut self.chars, &mut act, &mut vis);
+            });
+            if !open {
+                self.chars.open = false;
+            }
         }
         self.chars.want_thumbs(vis);
         match act {

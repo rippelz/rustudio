@@ -106,6 +106,22 @@ pub struct ThemeColors {
     pub primary_text: Color32,
     pub secondary_text: Color32,
     pub selected_text: Color32,
+    pub kind_keyword: Color32,
+    pub kind_local: Color32,
+    pub kind_function: Color32,
+    pub kind_method: Color32,
+    pub kind_property: Color32,
+    pub kind_event: Color32,
+    pub kind_service: Color32,
+    pub kind_class: Color32,
+    pub kind_enum: Color32,
+    pub kind_enum_item: Color32,
+    pub kind_instance: Color32,
+    pub kind_global: Color32,
+    pub kind_field: Color32,
+    pub kind_type: Color32,
+    pub kind_plugin: Color32,
+    pub kind_snippet: Color32,
 }
 
 impl Default for ThemeColors {
@@ -116,12 +132,31 @@ impl Default for ThemeColors {
             primary_text: Color32::WHITE,
             secondary_text: Color32::from_rgb(106, 111, 129),
             selected_text: Color32::WHITE,
+            kind_keyword: ItemKind::Keyword.color(),
+            kind_local: ItemKind::Local.color(),
+            kind_function: ItemKind::Function.color(),
+            kind_method: ItemKind::Method.color(),
+            kind_property: ItemKind::Property.color(),
+            kind_event: ItemKind::Event.color(),
+            kind_service: ItemKind::Service.color(),
+            kind_class: ItemKind::Class.color(),
+            kind_enum: ItemKind::Enum.color(),
+            kind_enum_item: ItemKind::EnumItem.color(),
+            kind_instance: ItemKind::Instance.color(),
+            kind_global: ItemKind::Global.color(),
+            kind_field: ItemKind::Field.color(),
+            kind_type: ItemKind::Type.color(),
+            kind_plugin: ItemKind::Plugin.color(),
+            kind_snippet: ItemKind::Snippet.color(),
         }
     }
 }
 
 impl ThemeColors {
     pub fn from_settings() -> Self {
+        if let Some(st) = crate::addons::active_script_theme() {
+            return Self::from_addon(&st.autocomplete);
+        }
         use crate::studio_settings::color;
         let d = Self::default();
         Self {
@@ -130,6 +165,55 @@ impl ThemeColors {
             primary_text: color("Studio", "Primary Text Color", d.primary_text),
             secondary_text: color("Studio", "Secondary Text Color", d.secondary_text),
             selected_text: color("Studio", "Selected Text Color", d.selected_text),
+            ..d
+        }
+    }
+
+    pub fn from_addon(ac: &rustudio_addons::ScriptAutocompleteColors) -> Self {
+        let c = crate::addons::rgba_to_color32;
+        Self {
+            menu_bg: c(ac.menu_bg),
+            selected_bg: c(ac.selected_bg),
+            primary_text: c(ac.primary_text),
+            secondary_text: c(ac.secondary_text),
+            selected_text: c(ac.selected_text),
+            kind_keyword: c(ac.kind_keyword),
+            kind_local: c(ac.kind_local),
+            kind_function: c(ac.kind_function),
+            kind_method: c(ac.kind_method),
+            kind_property: c(ac.kind_property),
+            kind_event: c(ac.kind_event),
+            kind_service: c(ac.kind_service),
+            kind_class: c(ac.kind_class),
+            kind_enum: c(ac.kind_enum),
+            kind_enum_item: c(ac.kind_enum_item),
+            kind_instance: c(ac.kind_instance),
+            kind_global: c(ac.kind_global),
+            kind_field: c(ac.kind_field),
+            kind_type: c(ac.kind_type),
+            kind_plugin: c(ac.kind_plugin),
+            kind_snippet: c(ac.kind_snippet),
+        }
+    }
+
+    pub fn kind_color(&self, kind: ItemKind) -> Color32 {
+        match kind {
+            ItemKind::Keyword => self.kind_keyword,
+            ItemKind::Local => self.kind_local,
+            ItemKind::Function => self.kind_function,
+            ItemKind::Method => self.kind_method,
+            ItemKind::Property => self.kind_property,
+            ItemKind::Event => self.kind_event,
+            ItemKind::Service => self.kind_service,
+            ItemKind::Class => self.kind_class,
+            ItemKind::Enum => self.kind_enum,
+            ItemKind::EnumItem => self.kind_enum_item,
+            ItemKind::Instance => self.kind_instance,
+            ItemKind::Global => self.kind_global,
+            ItemKind::Field => self.kind_field,
+            ItemKind::Type => self.kind_type,
+            ItemKind::Plugin => self.kind_plugin,
+            ItemKind::Snippet => self.kind_snippet,
         }
     }
 }
@@ -153,9 +237,31 @@ pub enum ItemKind {
     Field,
     Type,
     Plugin,
+    Snippet,
 }
 
 impl ItemKind {
+    pub fn from_addon_kind(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "keyword" => ItemKind::Keyword,
+            "local" | "variable" | "var" => ItemKind::Local,
+            "function" | "fn" => ItemKind::Function,
+            "method" => ItemKind::Method,
+            "property" | "prop" => ItemKind::Property,
+            "event" => ItemKind::Event,
+            "service" => ItemKind::Service,
+            "class" => ItemKind::Class,
+            "enum" => ItemKind::Enum,
+            "enum_item" | "enumitem" => ItemKind::EnumItem,
+            "instance" => ItemKind::Instance,
+            "global" => ItemKind::Global,
+            "field" => ItemKind::Field,
+            "type" => ItemKind::Type,
+            "snippet" => ItemKind::Snippet,
+            _ => ItemKind::Plugin,
+        }
+    }
+
     pub fn badge(self) -> &'static str {
         match self {
             ItemKind::Keyword => "kw",
@@ -173,6 +279,7 @@ impl ItemKind {
             ItemKind::Field => "f",
             ItemKind::Type => "T",
             ItemKind::Plugin => "Pl",
+            ItemKind::Snippet => "sn",
         }
     }
 
@@ -193,6 +300,7 @@ impl ItemKind {
             ItemKind::Field => Color32::from_rgb(142, 196, 240),
             ItemKind::Type => Color32::from_rgb(82, 139, 255),
             ItemKind::Plugin => Color32::from_rgb(232, 134, 214),
+            ItemKind::Snippet => Color32::from_rgb(130, 210, 175),
         }
     }
 
@@ -208,6 +316,7 @@ impl ItemKind {
             ItemKind::Service => 70,
             ItemKind::Plugin => 68,
             ItemKind::EnumItem => 65,
+            ItemKind::Snippet => 62,
             ItemKind::Global => 55,
             ItemKind::Class => 52,
             ItemKind::Enum => 50,
@@ -308,6 +417,74 @@ impl State {
         self.last_cursor = Some(cursor);
         self.open = true;
         self.scroll_to_selected = true;
+    }
+
+    /// Merges addon-contributed completion items (from `rustudio.editor.on_complete`)
+    /// into the current autocomplete popup.
+    pub fn merge_addon_items(
+        &mut self,
+        addon_items: &[crate::addons::host::AddonCompletionItem],
+        src: &str,
+        cursor: usize,
+    ) {
+        if addon_items.is_empty() {
+            return;
+        }
+        let span = self.span.clone().unwrap_or_else(|| {
+            let bytes = src.as_bytes();
+            let cur = cursor.min(bytes.len());
+            let mut start = cur;
+            while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+            {
+                start -= 1;
+            }
+            let mut word_end = cur;
+            while word_end < bytes.len()
+                && (bytes[word_end].is_ascii_alphanumeric() || bytes[word_end] == b'_')
+            {
+                word_end += 1;
+            }
+            CompletionSpan {
+                replace_start: start,
+                cursor: cur,
+                word_end,
+                prefix: src[start..cur].to_string(),
+            }
+        });
+        let prefix_lower = span.prefix.to_ascii_lowercase();
+        let mut added = false;
+        for ai in addon_items {
+            if !prefix_lower.is_empty()
+                && !ai.label.to_ascii_lowercase().starts_with(&prefix_lower)
+                && !ai.label.to_ascii_lowercase().contains(&prefix_lower)
+            {
+                continue;
+            }
+            if self.items.iter().any(|existing| existing.label == ai.label) {
+                continue;
+            }
+            self.items.push(Item {
+                label: ai.label.clone(),
+                insert_text: ai.insert_text.clone(),
+                kind: ItemKind::from_addon_kind(&ai.kind),
+                detail: ai.detail.clone(),
+                deprecated: false,
+                sort_boost: ai.sort_boost + 10,
+            });
+            added = true;
+        }
+        if added {
+            self.items.sort_by(|a, b| {
+                b.sort_boost
+                    .cmp(&a.sort_boost)
+                    .then_with(|| b.kind.base_priority().cmp(&a.kind.base_priority()))
+                    .then_with(|| a.label.cmp(&b.label))
+            });
+            self.span = Some(span);
+            self.last_cursor = Some(cursor);
+            self.open = true;
+            self.scroll_to_selected = true;
+        }
     }
 }
 
@@ -1637,6 +1814,13 @@ fn gather_identifier_candidates(
 
     // 4. Plugin-provided completions.
     add_plugin_items(plugin_items, out);
+
+    // 5. Active addon Snippet Pack items.
+    for snip in crate::addons::active_snippets() {
+        let mut item = Item::new(snip.prefix, ItemKind::Snippet, snip.description);
+        item.insert_text = snip.body;
+        out.push(item);
+    }
 }
 
 fn member_allowed(security: &str, cfg: &Cfg) -> bool {
@@ -2048,14 +2232,15 @@ fn is_zero_arg_callable(name: &str, detail: &str) -> bool {
     )
 }
 
-/// Applies `item` at `span` in `text`, returning the new caret byte offset.
-pub fn apply_completion(
+/// Applies `item` at `span` in `text`, returning `((sel_start, sel_end), optional_snippet_session)`.
+pub fn apply_completion_with_snippet(
     text: &mut String,
     span: &CompletionSpan,
     item: &Item,
     key: AcceptKey,
     behavior: AcceptBehavior,
-) -> usize {
+    indent_unit: &str,
+) -> ((usize, usize), Option<super::snippets::SnippetSession>) {
     let replace_start = span.replace_start.min(text.len());
     let replace_end = if behavior.should_replace_word(key) {
         span.word_end.min(text.len())
@@ -2063,11 +2248,30 @@ pub fn apply_completion(
         span.cursor.min(text.len())
     }
     .max(replace_start);
+
+    if item.kind == ItemKind::Snippet {
+        let line_start = text[..replace_start]
+            .rfind('\n')
+            .map_or(0, |p| p + 1);
+        let base_indent: String = text[line_start..replace_start]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let (expanded, sel, session) = super::snippets::expand_snippet(
+            &item.insert_text,
+            &base_indent,
+            indent_unit,
+            replace_start,
+        );
+        text.replace_range(replace_start..replace_end, &expanded);
+        return (sel, session);
+    }
+
     let after_next = text[replace_end..].chars().next();
     let auto_parens = matches!(item.kind, ItemKind::Function | ItemKind::Method)
         && !item.insert_text.contains('(')
         && !matches!(after_next, Some('(' | '"' | '\'' | '{'));
-    if auto_parens {
+    let pos = if auto_parens {
         let mut ins = String::with_capacity(item.insert_text.len() + 2);
         ins.push_str(&item.insert_text);
         ins.push_str("()");
@@ -2080,7 +2284,20 @@ pub fn apply_completion(
     } else {
         text.replace_range(replace_start..replace_end, &item.insert_text);
         replace_start + item.insert_text.len()
-    }
+    };
+    ((pos, pos), None)
+}
+
+/// Applies `item` at `span` in `text`, returning the new caret byte offset.
+#[allow(dead_code)]
+pub fn apply_completion(
+    text: &mut String,
+    span: &CompletionSpan,
+    item: &Item,
+    key: AcceptKey,
+    behavior: AcceptBehavior,
+) -> usize {
+    apply_completion_with_snippet(text, span, item, key, behavior, "\t").0 .1
 }
 
 // ------------------------------------------------------------------ egui integration
@@ -2108,7 +2325,7 @@ fn push_undo_snapshot(state: &mut egui::text_edit::TextEditState, text: &str) {
 }
 
 /// Applies the item at `idx` in `ac` to `text`, updating `egui::TextEditState`
-/// (cursor + undoer) and dismissing the popup.
+/// (cursor + undoer), starting any snippet tabstop session, and dismissing the popup.
 pub fn accept_index(
     ctx: &egui::Context,
     editor_id: egui::Id,
@@ -2117,6 +2334,8 @@ pub fn accept_index(
     idx: usize,
     key: AcceptKey,
     cfg: &Cfg,
+    indent_unit: &str,
+    active_snippet: &mut Option<super::snippets::SnippetSession>,
 ) -> bool {
     let Some(item) = ac.items.get(idx).cloned() else {
         return false;
@@ -2126,12 +2345,22 @@ pub fn accept_index(
     };
     if let Some(mut te_state) = egui::TextEdit::load_state(ctx, editor_id) {
         push_undo_snapshot(&mut te_state, text);
-        let new_byte = apply_completion(text, &span, &item, key, cfg.acceptance);
-        let c = CCursor::new(char_of(text, new_byte));
-        te_state.cursor.set_char_range(Some(CCursorRange::one(c)));
+        let ((sel_a, sel_b), sess) =
+            apply_completion_with_snippet(text, &span, &item, key, cfg.acceptance, indent_unit);
+        let ca = CCursor::new(char_of(text, sel_a));
+        let cb = CCursor::new(char_of(text, sel_b));
+        let cr = if sel_a == sel_b {
+            CCursorRange::one(ca)
+        } else {
+            CCursorRange::two(ca, cb)
+        };
+        te_state.cursor.set_char_range(Some(cr));
         te_state.store(ctx, editor_id);
+        *active_snippet = sess;
     } else {
-        let _ = apply_completion(text, &span, &item, key, cfg.acceptance);
+        let (_, sess) =
+            apply_completion_with_snippet(text, &span, &item, key, cfg.acceptance, indent_unit);
+        *active_snippet = sess;
     }
     ac.dismiss();
     true
@@ -2147,6 +2376,8 @@ pub fn handle_keys(
     text: &mut String,
     ac: &mut State,
     cfg: &Cfg,
+    indent_unit: &str,
+    active_snippet: &mut Option<super::snippets::SnippetSession>,
 ) -> KeyAction {
     if !cfg.enabled {
         if ac.open {
@@ -2285,7 +2516,7 @@ pub fn handle_keys(
 
     if let Some(key) = accept_key {
         let idx = ac.selected;
-        if accept_index(ctx, editor_id, text, ac, idx, key, cfg) {
+        if accept_index(ctx, editor_id, text, ac, idx, key, cfg, indent_unit, active_snippet) {
             return KeyAction::Accepted;
         }
     }
@@ -2309,6 +2540,9 @@ pub fn paint_inline_ghost(
     let (Some(item), Some(span)) = (ac.selected_item(), &ac.span) else {
         return;
     };
+    if item.kind == ItemKind::Snippet {
+        return;
+    }
     if span.prefix.is_empty() || span.cursor > text.len() {
         return;
     }
@@ -2392,7 +2626,7 @@ pub fn show_popup(
         .show(ctx, |ui| {
             let frame = egui::Frame::NONE
                 .fill(colors.menu_bg)
-                .stroke(Stroke::new(1.0, theme::DIVIDER))
+                .stroke(Stroke::new(1.0, theme::divider()))
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(3, 3))
                 .shadow(egui::Shadow {
@@ -2434,7 +2668,7 @@ pub fn show_popup(
                                 Pos2::new(row_rect.left() + 4.0, row_rect.center().y - 8.0),
                                 Vec2::new(22.0, 16.0),
                             );
-                            let badge_color = item.kind.color();
+                            let badge_color = colors.kind_color(item.kind);
                             p.rect_filled(
                                 badge_rect,
                                 3.0,
@@ -3629,7 +3863,7 @@ mod tests {
         };
         let mut act = KeyAction::None;
         let mut out = ctx.run_ui(input, |ui| {
-            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG);
+            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG, "\t", &mut None);
             ui.add(egui::TextEdit::multiline(&mut text).id(id).code_editor().lock_focus(true));
         });
         out.textures_delta.clear();
@@ -3647,7 +3881,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG);
+            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG, "\t", &mut None);
         });
         out.textures_delta.clear();
         assert_eq!(act, KeyAction::Navigated);
@@ -3660,7 +3894,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG);
+            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG, "\t", &mut None);
         });
         out.textures_delta.clear();
         assert_eq!(ac.selected, 0);
@@ -3671,7 +3905,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG);
+            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG, "\t", &mut None);
             ui.add(egui::TextEdit::multiline(&mut text).id(id).code_editor().lock_focus(true));
         });
         out.textures_delta.clear();
@@ -3687,7 +3921,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG);
+            act = handle_keys(ui.ctx(), id, &mut text, &mut ac, &CFG, "\t", &mut None);
         });
         out.textures_delta.clear();
         assert_eq!(act, KeyAction::Dismissed);
@@ -3766,7 +4000,7 @@ mod tests {
         let step = |events: Vec<Event>, ac: &mut State, text: &mut String| {
             let input = egui::RawInput { events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
-                let _ = handle_keys(ui.ctx(), id, text, ac, &CFG);
+                let _ = handle_keys(ui.ctx(), id, text, ac, &CFG, "\t", &mut None);
                 let te = egui::TextEdit::multiline(text).id(id).code_editor().lock_focus(true).show(ui);
                 let caret = te
                     .cursor_range
@@ -3842,5 +4076,36 @@ mod tests {
         let caret3 = apply_completion(&mut src3, &span2, &print_item, AcceptKey::Click, AcceptBehavior::Insert);
         assert_eq!(src3, "print(\"hi\")");
         assert_eq!(caret3, "print".len());
+    }
+
+    #[test]
+    fn snippet_item_expands_with_indentation_and_tabstop_session() {
+        let mut item = Item::new("lfn", ItemKind::Snippet, "Declare a local function");
+        item.insert_text = "local function ${1:name}(${2:args})\n\t$0\nend".into();
+        assert_eq!(item.kind.badge(), "sn");
+
+        let mut text = "  lfn".to_string();
+        let span = CompletionSpan {
+            replace_start: 2,
+            cursor: 5,
+            word_end: 5,
+            prefix: "lfn".into(),
+        };
+        let (sel, sess) = apply_completion_with_snippet(
+            &mut text,
+            &span,
+            &item,
+            AcceptKey::Tab,
+            AcceptBehavior::Replace,
+            "  ",
+        );
+        assert_eq!(text, "  local function name(args)\n    \n  end");
+        assert_eq!(&text[sel.0..sel.1], "name");
+        let mut sess = sess.expect("snippet session must be active");
+        let (sel2, finished) = sess.advance().unwrap();
+        assert!(!finished);
+        assert_eq!(&text[sel2.0..sel2.1], "args");
+        let (_, finished2) = sess.advance().unwrap();
+        assert!(finished2);
     }
 }

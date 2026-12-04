@@ -35,23 +35,81 @@ const DEFAULT_HEIGHT: f32 = 36.0;
 const MIN_HEIGHT: f32 = 36.0;
 const MAX_HEIGHT: f32 = 220.0;
 
-// Exact dark-theme colors measured from checks/ui/studio/window-output.png (y=822..858).
-const BAR_BG: Color32 = Color32::from_rgb(25, 26, 31);
-const BAR_TOP_BORDER: Color32 = Color32::from_rgb(53, 55, 65);
-const GRIP_DOT: Color32 = Color32::from_rgb(100, 102, 110);
-const INPUT_BG: Color32 = Color32::from_rgb(32, 34, 39);
-const PLACEHOLDER_FG: Color32 = Color32::from_rgb(112, 115, 124);
-const CLUSTER_BG: Color32 = Color32::from_rgb(19, 19, 22);
-const ICON_BTN_BG: Color32 = Color32::from_rgb(41, 43, 49);
-const ICON_BTN_HOVER: Color32 = Color32::from_rgb(54, 57, 66);
-const ICON_DIM: Color32 = Color32::from_rgb(104, 107, 116);
-const ICON_BRIGHT: Color32 = Color32::from_rgb(232, 234, 238);
-const RUN_DISABLED_BG: Color32 = Color32::from_rgb(30, 31, 36);
-const RUN_DISABLED_FG: Color32 = Color32::from_rgb(132, 136, 145);
-const RUN_ENABLED_BG: Color32 = Color32::from_rgb(48, 52, 62);
-const RUN_ENABLED_HOVER: Color32 = Color32::from_rgb(60, 66, 78);
-const POPUP_BG: Color32 = Color32::from_rgb(30, 32, 38);
-const POPUP_BORDER: Color32 = Color32::from_rgb(58, 61, 72);
+// Dynamic theme-aware colors for the Command Bar (preserves Studio Dark values
+// while adapting seamlessly to custom dark themes like Catppuccin Mocha and
+// light themes like Studio Light / Retro 2013).
+#[inline]
+fn bar_bg() -> Color32 {
+    theme::panel()
+}
+#[inline]
+fn bar_top_border() -> Color32 {
+    theme::divider()
+}
+#[inline]
+fn grip_dot() -> Color32 {
+    theme::text_dim()
+}
+#[inline]
+fn input_bg() -> Color32 {
+    theme::panel_dark()
+}
+#[inline]
+fn placeholder_fg() -> Color32 {
+    theme::text_dim()
+}
+#[inline]
+fn cluster_bg() -> Color32 {
+    if theme::is_dark() && theme::panel() == theme::defaults::PANEL {
+        Color32::from_rgb(19, 19, 22)
+    } else {
+        theme::panel_dark()
+    }
+}
+#[inline]
+fn icon_btn_bg() -> Color32 {
+    theme::panel_alt()
+}
+#[inline]
+fn icon_btn_hover() -> Color32 {
+    if theme::is_dark() && theme::hover_bg() == theme::panel_alt() {
+        theme::active_tab()
+    } else {
+        theme::hover_bg()
+    }
+}
+#[inline]
+fn icon_dim() -> Color32 {
+    theme::text_dim()
+}
+#[inline]
+fn icon_bright() -> Color32 {
+    theme::text()
+}
+#[inline]
+fn run_disabled_bg() -> Color32 {
+    theme::faint_bg()
+}
+#[inline]
+fn run_disabled_fg() -> Color32 {
+    theme::text_dim()
+}
+#[inline]
+fn run_enabled_bg() -> Color32 {
+    theme::active_tab()
+}
+#[inline]
+fn run_enabled_hover() -> Color32 {
+    theme::hover_bg()
+}
+#[inline]
+fn popup_bg() -> Color32 {
+    theme::panel()
+}
+#[inline]
+fn popup_border() -> Color32 {
+    theme::divider()
+}
 
 /// Static manifest for Rustudio's modular Command Bar plugin.
 pub const META: NativePluginMeta = NativePluginMeta {
@@ -268,7 +326,7 @@ impl CommandBarPlugin {
         let cy = rect.center().y;
         for dy in [-4.0, 0.0, 4.0] {
             let dot = Rect::from_center_size(egui::pos2(cx, cy + dy), Vec2::splat(2.0));
-            painter.rect_filled(dot, 0.0, GRIP_DOT);
+            painter.rect_filled(dot, 0.0, grip_dot());
         }
     }
 
@@ -291,14 +349,14 @@ impl CommandBarPlugin {
             .fixed_pos(egui::pos2(x, y))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(POPUP_BG)
-                    .stroke(Stroke::new(1.0, POPUP_BORDER))
+                    .fill(popup_bg())
+                    .stroke(Stroke::new(1.0, popup_border()))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Command History").strong().size(12.5).color(theme::TEXT));
+                            ui.label(RichText::new("Command History").strong().size(12.5).color(theme::text()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if !self.history.is_empty() && ui.small_button("Clear").clicked() {
                                     self.history.clear();
@@ -322,7 +380,7 @@ impl CommandBarPlugin {
                             ui.label(
                                 RichText::new("No commands run yet.")
                                     .small()
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             ui.add_space(4.0);
                             return;
@@ -341,14 +399,14 @@ impl CommandBarPlugin {
                                         let row_w = (ui.available_width() - 28.0).max(120.0);
                                         let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
                                         if resp.hovered() {
-                                            ui.painter().rect_filled(r, 3.0, ICON_BTN_HOVER);
+                                            ui.painter().rect_filled(r, 3.0, icon_btn_hover());
                                         }
                                         ui.painter().text(
                                             egui::pos2(r.left() + 6.0, r.center().y),
                                             egui::Align2::LEFT_CENTER,
                                             preview,
                                             FontId::monospace(12.0),
-                                            theme::TEXT,
+                                            theme::text(),
                                         );
                                         if resp.clicked() {
                                             pick = Some((cmd.clone(), false));
@@ -358,13 +416,13 @@ impl CommandBarPlugin {
                                         }
                                         let (pr, presp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                                         if presp.hovered() {
-                                            ui.painter().rect_filled(pr, 3.0, ICON_BTN_HOVER);
+                                            ui.painter().rect_filled(pr, 3.0, icon_btn_hover());
                                         }
                                         rustudio_engine::ti::paint(
                                             ui.painter(),
                                             pr.shrink(5.0),
                                             "player-play-filled",
-                                            if presp.hovered() { ICON_BRIGHT } else { ICON_DIM },
+                                            if presp.hovered() { icon_bright() } else { icon_dim() },
                                         );
                                         if presp.on_hover_text("Run command").clicked() {
                                             pick = Some((cmd.clone(), true));
@@ -416,14 +474,14 @@ impl CommandBarPlugin {
             .fixed_pos(egui::pos2(x, y))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(POPUP_BG)
-                    .stroke(Stroke::new(1.0, POPUP_BORDER))
+                    .fill(popup_bg())
+                    .stroke(Stroke::new(1.0, popup_border()))
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Saved Commands").strong().size(12.5).color(theme::TEXT));
+                            ui.label(RichText::new("Saved Commands").strong().size(12.5).color(theme::text()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let label = if current_saved { "Remove Current" } else { "+ Save Current" };
                                 if ui.add_enabled(current_non_empty, egui::Button::new(label).small()).clicked() {
@@ -439,7 +497,7 @@ impl CommandBarPlugin {
                             ui.label(
                                 RichText::new("No saved commands yet. Type a command and click + Save Current.")
                                     .small()
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             ui.add_space(4.0);
                             return;
@@ -454,14 +512,14 @@ impl CommandBarPlugin {
                                         let row_w = (ui.available_width() - 54.0).max(120.0);
                                         let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
                                         if resp.hovered() {
-                                            ui.painter().rect_filled(r, 3.0, ICON_BTN_HOVER);
+                                            ui.painter().rect_filled(r, 3.0, icon_btn_hover());
                                         }
                                         ui.painter().text(
                                             egui::pos2(r.left() + 6.0, r.center().y),
                                             egui::Align2::LEFT_CENTER,
                                             preview,
                                             FontId::monospace(12.0),
-                                            theme::TEXT,
+                                            theme::text(),
                                         );
                                         if resp.clicked() {
                                             pick = Some((cmd.clone(), false));
@@ -471,26 +529,26 @@ impl CommandBarPlugin {
                                         }
                                         let (pr, presp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                                         if presp.hovered() {
-                                            ui.painter().rect_filled(pr, 3.0, ICON_BTN_HOVER);
+                                            ui.painter().rect_filled(pr, 3.0, icon_btn_hover());
                                         }
                                         rustudio_engine::ti::paint(
                                             ui.painter(),
                                             pr.shrink(5.0),
                                             "player-play-filled",
-                                            if presp.hovered() { ICON_BRIGHT } else { ICON_DIM },
+                                            if presp.hovered() { icon_bright() } else { icon_dim() },
                                         );
                                         if presp.on_hover_text("Run command").clicked() {
                                             pick = Some((cmd.clone(), true));
                                         }
                                         let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                                         if dresp.hovered() {
-                                            ui.painter().rect_filled(dr, 3.0, ICON_BTN_HOVER);
+                                            ui.painter().rect_filled(dr, 3.0, icon_btn_hover());
                                         }
                                         rustudio_engine::ti::paint(
                                             ui.painter(),
                                             dr.shrink(5.0),
                                             "trash",
-                                            if dresp.hovered() { theme::ERROR } else { ICON_DIM },
+                                            if dresp.hovered() { theme::error() } else { icon_dim() },
                                         );
                                         if dresp.on_hover_text("Delete saved command").clicked() {
                                             delete_idx = Some(idx);
@@ -613,7 +671,7 @@ impl NativePlugin for CommandBarPlugin {
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(BAR_BG)
+                    .fill(bar_bg())
                     .inner_margin(Margin {
                         left: 0,
                         right: 4,
@@ -623,10 +681,10 @@ impl NativePlugin for CommandBarPlugin {
             )
             .show(ui, |ui| {
                 let full = ui.max_rect();
-                // Exact 1 px top border matching Studio 0.748 (y=822 rgb(53,55,65)).
+                // 1 px top border separating the Command Bar from the dock area above.
                 ui.painter().line_segment(
                     [egui::pos2(full.left(), full.top()), egui::pos2(full.right(), full.top())],
-                    Stroke::new(1.0, BAR_TOP_BORDER),
+                    Stroke::new(1.0, bar_top_border()),
                 );
                 // Top-edge drag handle for expanding into multi-line mode (double-click resets).
                 let resize_rect = Rect::from_min_size(full.min, Vec2::new(full.width(), 4.0));
@@ -690,16 +748,18 @@ impl NativePlugin for CommandBarPlugin {
                     self.history_next();
                 }
 
-                // Draw Studio's input well (`rgb(32, 34, 39)`).
+                // Draw input well with subtle divider border on light themes.
                 let stroke = if is_focused {
-                    Stroke::new(1.0, theme::ACCENT)
+                    Stroke::new(1.0, theme::accent())
+                } else if !theme::is_dark() {
+                    Stroke::new(1.0, theme::divider())
                 } else {
                     Stroke::NONE
                 };
                 ui.painter().rect(
                     input_rect,
                     CornerRadius::same(3),
-                    INPUT_BG,
+                    input_bg(),
                     stroke,
                     egui::StrokeKind::Inside,
                 );
@@ -729,7 +789,7 @@ impl NativePlugin for CommandBarPlugin {
                                         "Execute a command with Ctrl+Enter or use Ctrl+Up/Down for history",
                                     )
                                     .font(FontId::monospace(12.5))
-                                    .color(PLACEHOLDER_FG),
+                                    .color(placeholder_fg()),
                                 )
                                 .layouter(&mut layouter),
                         )
@@ -746,13 +806,21 @@ impl NativePlugin for CommandBarPlugin {
                     edit_resp.surrender_focus();
                 }
 
-                // Right action pill cluster (`rgb(19, 19, 22)`), vertically centered in the 36px strip.
+                // Right action pill cluster, vertically centered in the 36px strip.
                 let cluster_h = 30.0;
                 let cluster_rect = Rect::from_min_size(
                     egui::pos2(input_rect.right() + gap, full.top() + (full.height() - cluster_h) * 0.5 + 0.5),
                     Vec2::new(cluster_w, cluster_h),
                 );
-                ui.painter().rect_filled(cluster_rect, CornerRadius::same(4), CLUSTER_BG);
+                ui.painter().rect_filled(cluster_rect, CornerRadius::same(4), cluster_bg());
+                if !theme::is_dark() {
+                    ui.painter().rect_stroke(
+                        cluster_rect,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, theme::divider()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
 
                 let mut x = cluster_rect.left() + 4.0;
                 let btn_y = cluster_rect.top() + 2.0;
@@ -761,13 +829,13 @@ impl NativePlugin for CommandBarPlugin {
                 // Optional Play-mode DataModel badge (`Server` / `Client`).
                 if let Some(side) = host_ctx.play_side {
                     let badge = Rect::from_min_size(egui::pos2(x, btn_y + 2.0), Vec2::new(48.0, btn_h - 4.0));
-                    ui.painter().rect_filled(badge, CornerRadius::same(3), theme::ACCENT.gamma_multiply(0.25));
+                    ui.painter().rect_filled(badge, CornerRadius::same(3), theme::accent().gamma_multiply(0.25));
                     ui.painter().text(
                         badge.center(),
                         egui::Align2::CENTER_CENTER,
                         side,
                         FontId::proportional(11.0),
-                        theme::ACCENT,
+                        theme::accent(),
                     );
                     x += 52.0;
                 }
@@ -779,9 +847,9 @@ impl NativePlugin for CommandBarPlugin {
                     .on_hover_text("Saved Commands");
                 let bm_active = self.popup == ActivePopup::Bookmarks || self.is_bookmarked(&self.input);
                 if bm_active {
-                    ui.painter().rect_filled(bm_rect, CornerRadius::same(4), ICON_BTN_BG);
+                    ui.painter().rect_filled(bm_rect, CornerRadius::same(4), icon_btn_bg());
                 } else if bm_resp.hovered() {
-                    ui.painter().rect_filled(bm_rect, CornerRadius::same(4), ICON_BTN_HOVER);
+                    ui.painter().rect_filled(bm_rect, CornerRadius::same(4), icon_btn_hover());
                 }
                 let bm_icon = if self.is_bookmarked(&self.input) {
                     "bookmark-filled"
@@ -789,9 +857,9 @@ impl NativePlugin for CommandBarPlugin {
                     "bookmark"
                 };
                 let bm_color = if bm_active || bm_resp.hovered() || !self.bookmarks.is_empty() {
-                    ICON_BRIGHT
+                    icon_bright()
                 } else {
-                    ICON_DIM
+                    icon_dim()
                 };
                 rustudio_engine::ti::paint(ui.painter(), bm_rect.shrink(5.0), bm_icon, bm_color);
                 if bm_resp.clicked() {
@@ -804,18 +872,18 @@ impl NativePlugin for CommandBarPlugin {
                 bookmark_anchor = Some(bm_rect);
                 x += btn_h + 6.0;
 
-                // 2. Command History button (Studio shows filled `rgb(41, 43, 49)` square).
+                // 2. Command History button.
                 let hist_rect = Rect::from_min_size(egui::pos2(x, btn_y), Vec2::splat(btn_h));
                 let hist_resp = ui
                     .interact(hist_rect, egui::Id::new("command_bar_history"), Sense::click())
                     .on_hover_text("Command History (Ctrl+Up/Down)");
                 let hist_bg = if hist_resp.hovered() || self.popup == ActivePopup::History {
-                    ICON_BTN_HOVER
+                    icon_btn_hover()
                 } else {
-                    ICON_BTN_BG
+                    icon_btn_bg()
                 };
                 ui.painter().rect_filled(hist_rect, CornerRadius::same(4), hist_bg);
-                rustudio_engine::ti::paint(ui.painter(), hist_rect.shrink(5.0), "history", ICON_BRIGHT);
+                rustudio_engine::ti::paint(ui.painter(), hist_rect.shrink(5.0), "history", icon_bright());
                 if hist_resp.clicked() {
                     self.popup = if self.popup == ActivePopup::History {
                         ActivePopup::None
@@ -835,11 +903,11 @@ impl NativePlugin for CommandBarPlugin {
                     .interact(run_rect, egui::Id::new("command_bar_run"), run_sense)
                     .on_hover_text("Run command (Ctrl+Enter)");
                 let (run_bg, run_fg) = if !can_run {
-                    (RUN_DISABLED_BG, RUN_DISABLED_FG)
+                    (run_disabled_bg(), run_disabled_fg())
                 } else if run_resp.hovered() {
-                    (RUN_ENABLED_HOVER, ICON_BRIGHT)
+                    (run_enabled_hover(), icon_bright())
                 } else {
-                    (RUN_ENABLED_BG, ICON_BRIGHT)
+                    (run_enabled_bg(), icon_bright())
                 };
                 ui.painter().rect_filled(run_rect, CornerRadius::same(4), run_bg);
                 let tri_rect = Rect::from_center_size(

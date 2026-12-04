@@ -787,7 +787,7 @@ fn swatch_border_color(
     active: bool,
 ) -> Color32 {
     if active {
-        return theme::ACCENT;
+        return theme::accent();
     }
     let lum = 0.299 * fill.r() as f32 + 0.587 * fill.g() as f32 + 0.114 * fill.b() as f32;
     if hovered {
@@ -809,7 +809,7 @@ fn swatch_border_color(
     } else if lum > 205.0 {
         Color32::from_rgba_unmultiplied(36, 40, 48, 150)
     } else {
-        theme::DIVIDER
+        theme::divider()
     }
 }
 
@@ -952,8 +952,8 @@ pub fn draw_color_picker_popup(
         .show(ctx, |ui| {
             ctx.move_to_top(ui.layer_id());
             egui::Frame::NONE
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::DIVIDER))
+                .fill(theme::panel())
+                .stroke(Stroke::new(1.0, theme::divider()))
                 .corner_radius(6.0)
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 4],
@@ -984,7 +984,7 @@ pub fn draw_color_picker_popup(
                         ui.painter().rect_stroke(
                             split_rect,
                             2.0,
-                            Stroke::new(1.0, theme::DIVIDER),
+                            Stroke::new(1.0, theme::divider()),
                             StrokeKind::Inside,
                         );
                         if split_resp.hovered() {
@@ -1010,7 +1010,7 @@ pub fn draw_color_picker_popup(
                             egui::RichText::new(picker.kind.ctor_label())
                                 .monospace()
                                 .size(11.5)
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1027,7 +1027,7 @@ pub fn draw_color_picker_popup(
                     ui.painter().rect_stroke(
                         sv_rect,
                         3.0,
-                        Stroke::new(1.0, theme::DIVIDER),
+                        Stroke::new(1.0, theme::divider()),
                         StrokeKind::Inside,
                     );
                     if let Some(p) = sv_resp
@@ -1056,7 +1056,7 @@ pub fn draw_color_picker_popup(
                     ui.painter().rect_stroke(
                         hue_rect,
                         3.0,
-                        Stroke::new(1.0, theme::DIVIDER),
+                        Stroke::new(1.0, theme::divider()),
                         StrokeKind::Inside,
                     );
                     if let Some(p) = hue_resp
@@ -1092,7 +1092,7 @@ pub fn draw_color_picker_popup(
                             ui.label(
                                 egui::RichText::new(lbl)
                                     .size(10.5)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             if ui
                                 .add(
@@ -1113,8 +1113,8 @@ pub fn draw_color_picker_popup(
 
                         let hex_id = editor_id.with("color3_hex_input");
                         let hex_resp = egui::Frame::NONE
-                            .fill(theme::PANEL_DARK)
-                            .stroke(Stroke::new(1.0, theme::DIVIDER))
+                            .fill(theme::panel_dark())
+                            .stroke(Stroke::new(1.0, theme::divider()))
                             .corner_radius(3.0)
                             .inner_margin(egui::Margin::symmetric(4, 2))
                             .show(ui, |ui| {
@@ -1175,9 +1175,9 @@ pub fn draw_color_picker_popup(
                         );
                         ui.painter().rect_filled(cell, 2.0, col);
                         let stroke_col = if resp.hovered() {
-                            theme::ACCENT
+                            theme::accent()
                         } else {
-                            swatch_border_color(col, theme::PANEL, false, false)
+                            swatch_border_color(col, theme::panel(), false, false)
                         };
                         ui.painter().rect_stroke(
                             cell,
@@ -1203,7 +1203,7 @@ pub fn draw_color_picker_popup(
                         Align2::LEFT_CENTER,
                         preview,
                         FontId::monospace(10.5),
-                        theme::TEXT_DIM,
+                        theme::text_dim(),
                     );
                 });
         });

@@ -441,7 +441,7 @@ impl Editor {
         }
         if !allowed {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("   Stop the game to edit terrain.").color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("   Stop the game to edit terrain.").color(theme::text_dim()));
         }
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.add_enabled_ui(allowed, |ui| {

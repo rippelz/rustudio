@@ -54,9 +54,12 @@ const LABEL_MAX: f32 = 76.0;
 const GROUP_LEFT: f32 = 7.0;
 const GROUP_RIGHT: f32 = 4.0;
 const STRIP_H: f32 = 50.0;
-const FAILED_BOX: Color32 = Color32::from_rgb(47, 48, 57);
-const ACTIVE_BOX: Color32 = Color32::from_rgb(64, 66, 74);
-const TIP_BG: Color32 = Color32::from_rgb(52, 54, 62);
+#[inline]
+fn failed_box() -> Color32 { theme::panel_alt() }
+#[inline]
+fn active_box() -> Color32 { if theme::is_dark() { theme::active_tab() } else { theme::select_bg() } }
+#[inline]
+fn tip_bg() -> Color32 { theme::panel_dark() }
 
 /// Which VM's toolbars the editor shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,16 +125,21 @@ pub struct IconCache {
     rx: Receiver<(String, Result<egui::ColorImage, String>)>,
     /// Ids whose failure Output already got, and with which message.
     kind: HashMap<String, bool>,
+    repaint_ctx: Option<egui::Context>,
 }
 
 impl Default for IconCache {
     fn default() -> Self {
         let (tx, rx) = channel();
-        IconCache { map: HashMap::new(), tx, rx, kind: HashMap::new() }
+        IconCache { map: HashMap::new(), tx, rx, kind: HashMap::new(), repaint_ctx: None }
     }
 }
 
 impl IconCache {
+    pub fn set_repaint_context(&mut self, ctx: egui::Context) {
+        self.repaint_ctx = Some(ctx);
+    }
+
     /// Starts loading `id` (once). `button`: the Output message on failure
     /// is a toolbar button's (else a PluginAction's / PluginMenu's).
     pub fn request(&mut self, id: &str, button: bool) {
@@ -143,9 +151,24 @@ impl IconCache {
         self.map.insert(id.to_string(), Icon::Loading);
         let tx = self.tx.clone();
         let owned = id.to_string();
+        let repaint = self.repaint_ctx.clone();
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let r = load_icon_web(&owned).await;
+                let _ = tx.send((owned, r));
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let r = load_icon(&owned);
             let _ = tx.send((owned, r));
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -161,10 +184,17 @@ impl IconCache {
                 Err(_) => {
                     let local = id.starts_with("rbxasset://") || id.starts_with("rbxlocaltheme://");
                     self.map.insert(id.clone(), Icon::Failed { local });
-                    if self.kind.get(&id).copied().unwrap_or(true) {
-                        out.push(format!("Unable to load plugin icon: {id}"));
-                    } else {
-                        out.push(format!("Unable to load icon {id}. Image may have an invalid or unknown format."));
+                    #[cfg(target_arch = "wasm32")]
+                    let skipped_mobile_svg = rustudio_core::rustudio_settings::mobile_ui()
+                        && id.starts_with("rbxasset://studio_svg_textures/");
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let skipped_mobile_svg = false;
+                    if !skipped_mobile_svg {
+                        if self.kind.get(&id).copied().unwrap_or(true) {
+                            out.push(format!("Unable to load plugin icon: {id}"));
+                        } else {
+                            out.push(format!("Unable to load icon {id}. Image may have an invalid or unknown format."));
+                        }
                     }
                 }
             }
@@ -194,10 +224,160 @@ impl IconCache {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn fetch_rbx_asset_web(aid: rustudio_core::assets::AssetRef) -> Result<Vec<u8>, String> {
+    if aid.version.is_none() {
+        if let Some(b) = rustudio_core::studio_vfs::read_rbx_asset(aid.id) {
+            return Ok(b.as_ref().clone());
+        }
+        if rustudio_core::studio_vfs::has_local_rbx_asset(aid.id).await {
+            let url = format!("./rbx-assets/{}.bin", aid.id);
+            if let Ok(bytes) = rustudio_core::studio_vfs::fetch_url_bytes(&url).await {
+                rustudio_core::studio_vfs::insert_rbx_asset(aid.id, std::sync::Arc::new(bytes.clone()));
+                return Ok(bytes);
+            }
+        }
+    }
+    // Wait briefly if session restore is in flight so authenticated downloads work on boot.
+    if !rustudio_core::assets::signed_in() && rustudio_core::assets::session_is_checking() {
+        for _ in 0..80 {
+            if !rustudio_core::assets::session_is_checking() || rustudio_core::assets::signed_in() {
+                break;
+            }
+            rustudio_account::web::web_http::sleep_ms(100).await;
+        }
+    }
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let downloader = rustudio_core::assets::session_client()
+            .and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|c| c.session.downloader())));
+        let fetched = if let Some(d) = downloader {
+            match d.download_asset_async(aid.id, aid.version).await {
+                Ok(b) => Ok(b),
+                Err(_) if aid.version.is_none() => rustudio_account::public_asset_async(aid.id).await,
+                Err(e) => Err(e),
+            }
+        } else if aid.version.is_none() {
+            rustudio_account::public_asset_async(aid.id).await
+        } else {
+            Err(rustudio_account::Error::new("sign in to download versioned asset"))
+        };
+        match fetched {
+            Ok(bytes) => {
+                if aid.version.is_none() {
+                    rustudio_core::studio_vfs::insert_rbx_asset(aid.id, std::sync::Arc::new(bytes.clone()));
+                }
+                return Ok(bytes);
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt == 0 {
+                    rustudio_account::web::web_http::sleep_ms(350).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_studio_uri_web(id: &str) -> Option<Vec<u8>> {
+    let try_read = || {
+        rustudio_core::studio_vfs::read_uri(id)
+            .or_else(|| id.strip_prefix("rbxasset://").and_then(rustudio_core::assets::read_studio_file))
+    };
+    if let Some(b) = try_read() {
+        return Some(b.as_ref().clone());
+    }
+    // Wait for boot / background studio pack unpacking before giving up.
+    for _ in 0..200 {
+        if !rustudio_core::studio_vfs::is_loaded() || rustudio_core::studio_vfs::is_bg_loading() {
+            rustudio_account::web::web_http::sleep_ms(100).await;
+            if let Some(b) = try_read() {
+                return Some(b.as_ref().clone());
+            }
+        } else {
+            break;
+        }
+    }
+    // Lazily fetch content-studio_svg_textures.zip from Roblox's CDN when not in the local pack.
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("rbxlocaltheme://") || lower.starts_with("rbxasset://studio_svg_textures/") {
+        if rustudio_core::studio_vfs::ensure_svg_textures_loading() {
+            for _ in 0..200 {
+                if let Some(b) = try_read() {
+                    return Some(b.as_ref().clone());
+                }
+                if !rustudio_core::studio_vfs::is_bg_loading() {
+                    break;
+                }
+                rustudio_account::web::web_http::sleep_ms(100).await;
+            }
+        }
+        if let Some(b) = try_read() {
+            return Some(b.as_ref().clone());
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_icon_web(id: &str) -> Result<egui::ColorImage, String> {
+    let bytes: Vec<u8> = if let Some(g) = rustudio_core::assets::generated(id) {
+        g.as_ref().clone()
+    } else if id.starts_with("rbxasset://") || id.starts_with("rbxlocaltheme://") {
+        if let Some(b) = load_studio_uri_web(id).await {
+            b
+        } else if let Some(aid) = rustudio_core::assets::asset_ref(id) {
+            fetch_rbx_asset_web(aid).await?
+        } else {
+            return Err(format!("missing studio asset {id}"));
+        }
+    } else if let Some(q) = id.strip_prefix("rbxthumb://") {
+        let field = |k: &str| {
+            q.split('&')
+                .find_map(|kv| kv.split_once('=').filter(|(a, _)| a.eq_ignore_ascii_case(k)).map(|(_, v)| v.to_string()))
+        };
+        let tid: u64 = field("id").and_then(|v| v.parse().ok()).ok_or("rbxthumb without an id")?;
+        let is_user = matches!(field("type").unwrap_or_default().as_str(), "AvatarHeadShot" | "Avatar" | "AvatarBust");
+        let list = if is_user {
+            rustudio_account::headshots_async(&[tid]).await.map_err(|e| e.to_string())?
+        } else {
+            rustudio_account::web::cloud::CloudApi::asset_thumbnails_async(&[tid])
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        list.into_iter().next().map(|(_, b)| b).ok_or("thumbnail not ready")?
+    } else if let Some(aid) = rustudio_core::assets::asset_ref(id) {
+        fetch_rbx_asset_web(aid).await?
+    } else if id.starts_with("http://") || id.starts_with("https://") {
+        let resp = rustudio_account::web::web_http::rbx_fetch("GET", id, None, None, None, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !(200..300).contains(&resp.status) {
+            return Err(format!("HTTP {}", resp.status));
+        }
+        resp.bytes
+    } else {
+        return Err(format!("unsupported icon id {id}"));
+    };
+    match decode(&bytes) {
+        Ok(img) => Ok(img),
+        Err(e) => match extract_decal_image_ref(&bytes) {
+            Some(inner) => {
+                let b = fetch_rbx_asset_web(inner).await?;
+                decode(&b)
+            }
+            None => Err(e),
+        },
+    }
+}
+
 /// An icon's image: rbxassetid / roblox.com asset URLs and rbxasset://
 /// files through the asset pipeline, rbxthumb:// through the thumbnails
 /// API, other http(s) URLs fetched directly. A Decal's model leads to its
 /// Texture.
+#[cfg(not(target_arch = "wasm32"))]
 fn load_icon(id: &str) -> Result<egui::ColorImage, String> {
     let bytes: Vec<u8> = if let Some(q) = id.strip_prefix("rbxthumb://") {
         let field = |k: &str| {
@@ -223,27 +403,71 @@ fn load_icon(id: &str) -> Result<egui::ColorImage, String> {
     };
     match decode(&bytes) {
         Ok(img) => Ok(img),
-        Err(e) => {
-            // A Decal / model: follow its texture id once.
-            let text = String::from_utf8_lossy(&bytes);
-            let inner = ["rbxassetid://", "?id="].iter().find_map(|p| {
-                let i = text.find(p)? + p.len();
-                let n: String = text[i..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                (!n.is_empty()).then_some(n)
-            });
-            match inner {
-                Some(n) if text.starts_with("<roblox") => {
-                    let b = rustudio_core::assets::content_blocking(&format!("rbxassetid://{n}"))?;
-                    decode(&b)
-                }
-                _ => Err(e),
+        Err(e) => match extract_decal_image_ref(&bytes) {
+            Some(inner) => {
+                let uri = match inner.version {
+                    Some(v) => format!("rbxassetid://{}?version={v}", inner.id),
+                    None => format!("rbxassetid://{}", inner.id),
+                };
+                let b = rustudio_core::assets::content_blocking(&uri)?;
+                decode(&b)
             }
-        }
+            None => Err(e),
+        },
     }
 }
 
+/// Extracts an inner image asset ref from a Roblox XML or binary Decal /
+/// ImageLabel / ShirtGraphic wrapper asset.
+fn extract_decal_image_ref(bytes: &[u8]) -> Option<rustudio_core::assets::AssetRef> {
+    let trimmed = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let start = trimmed.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(trimmed.len());
+    if !trimmed[start..].starts_with(b"<roblox") {
+        return None;
+    }
+    if let Ok(dom) = rustudio_core::doc::Document::decode(bytes) {
+        use rbx_dom_weak::types::Variant;
+        for inst in dom.descendants() {
+            let props: &[&str] = match inst.class.as_str() {
+                "Decal" => &["Texture", "TextureContent", "ColorMap", "ColorMapContent"],
+                "Texture" => &["Texture", "TextureContent"],
+                "ImageLabel" | "ImageButton" => &["Image", "ImageContent"],
+                "ShirtGraphic" => &["Graphic"],
+                _ => continue,
+            };
+            for &name in props {
+                let Some(val) = inst.properties.get(&rbx_dom_weak::ustr(name)) else { continue };
+                let uri = match val {
+                    Variant::Content(c) => c.as_uri(),
+                    Variant::ContentId(c) => Some(c.as_str()),
+                    Variant::String(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                if let Some(a) = uri.and_then(rustudio_core::assets::asset_ref) {
+                    return Some(a);
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(trimmed);
+    ["rbxassetid://", "?id=", "&id="].iter().find_map(|p| {
+        let i = text.find(p)? + p.len();
+        let n: String = text[i..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let id = n.parse::<u64>().ok()?;
+        (id != 0).then_some(rustudio_core::assets::AssetRef { id, version: None })
+    })
+}
+
 fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let img = match image::load_from_memory(bytes) {
+        Ok(img) => img,
+        Err(e) => {
+            let rgba = rustudio_core::texture::decode(bytes).map_err(|_| e.to_string())?;
+            let buf = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
+                .ok_or_else(|| e.to_string())?;
+            image::DynamicImage::ImageRgba8(buf)
+        }
+    };
     // Icons are drawn at 24 px; keep up to 64 for crisp scaling.
     let img = if img.width() > 64 || img.height() > 64 {
         img.resize(64, 64, image::imageops::FilterType::Triangle)
@@ -482,6 +706,16 @@ impl Editor {
         ] {
             if self.promoted_plugin_button(stem).is_some_and(|b| b.active) {
                 return Some(label);
+            }
+        }
+        None
+    }
+
+    /// Plugin stem of whichever Roblox dragger button is currently active.
+    pub fn active_roblox_dragger_stem(&self) -> Option<&'static str> {
+        for stem in ["SelectDragger", "MoveDragger", "ScaleDragger", "RotateDragger"] {
+            if self.promoted_plugin_button(stem).is_some_and(|b| b.active) {
+                return Some(stem);
             }
         }
         None
@@ -759,7 +993,7 @@ impl Editor {
         let painter = ui.painter_at(strip);
         for d in dividers {
             let r = Rect::from_min_size(egui::pos2(ox + d, strip.min.y + 4.0), Vec2::new(1.0, STRIP_H - 6.0));
-            painter.rect_filled(r, 0.0, theme::DIVIDER);
+            painter.rect_filled(r, 0.0, theme::divider());
         }
         self.plugin_bar.rects.clear();
         let ctx = ui.ctx().clone();
@@ -776,18 +1010,18 @@ impl Editor {
             let resp = ui.interact(cell.intersect(strip), id, Sense::click());
             let boxr = Rect::from_center_size(egui::pos2(cell.center().x, strip.min.y + 1.0 + BOX / 2.0), Vec2::splat(BOX));
             if b.active {
-                painter.rect_filled(boxr, 4.0, ACTIVE_BOX);
+                painter.rect_filled(boxr, 4.0, active_box());
             } else if usable && resp.hovered() {
-                painter.rect_filled(boxr, 4.0, theme::HOVER_BG);
+                painter.rect_filled(boxr, 4.0, theme::hover_bg());
             }
             let dim = |c: Color32| if usable { c } else { c.gamma_multiply(0.45) };
-            self.paint_plugin_icon(&ctx, &painter, boxr, &b.icon, dim(Color32::WHITE), dim(theme::TEXT));
+            self.paint_plugin_icon(&ctx, &painter, boxr, &b.icon, dim(Color32::WHITE), dim(theme::text()));
             painter.text(
                 egui::pos2(cell.center().x, strip.min.y + 1.0 + BOX + 9.0),
                 egui::Align2::CENTER_CENTER,
                 label,
                 font.clone(),
-                dim(theme::TEXT),
+                dim(theme::text()),
             );
             if resp.hovered() {
                 self.plugin_tooltip(&ctx, cell, strip.max.y, b);
@@ -832,7 +1066,7 @@ impl Editor {
                 p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
             }
             Some(Err(true)) => {
-                p.rect_filled(boxr, 4.0, FAILED_BOX);
+                p.rect_filled(boxr, 4.0, failed_box());
             }
             _ => {}
         }
@@ -849,11 +1083,11 @@ impl Editor {
             .fixed_pos(egui::pos2(cell.min.x, below + 2.0))
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::new().fill(TIP_BG).corner_radius(3.0).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+                egui::Frame::new().fill(tip_bg()).stroke(egui::Stroke::new(1.0, theme::divider())).corner_radius(3.0).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
                     ui.set_min_width(134.0);
-                    ui.label(egui::RichText::new(&b.label).strong().size(12.5).color(theme::TEXT));
+                    ui.label(egui::RichText::new(&b.label).strong().size(12.5).color(theme::text()));
                     if !b.tooltip.is_empty() {
-                        ui.label(egui::RichText::new(&b.tooltip).size(12.0).color(theme::TEXT));
+                        ui.label(egui::RichText::new(&b.tooltip).size(12.0).color(theme::text()));
                     }
                 });
             });
@@ -988,7 +1222,7 @@ pub fn ribbon_tool_name(t: Tool) -> &'static str {
         Tool::Scale => "Scale",
         Tool::Rotate => "Rotate",
         Tool::Transform => "Transform",
-        Tool::None => "None",
+        Tool::Lock | Tool::None => "None",
     }
 }
 

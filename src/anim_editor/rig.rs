@@ -895,6 +895,11 @@ pub fn build_rig_cache(doc: &Document, root_model: Ref) -> RigCache {
     let mut anim_constraints = Vec::new();
 
     for &r in &descendants {
+        if is_base_part(doc, r) {
+            cache
+                .initial_part_cframes
+                .insert(r, cframe_prop(doc, r, "CFrame"));
+        }
         let Some(class) = doc.class_of(r) else {
             continue;
         };
@@ -1226,15 +1231,25 @@ fn solve_edit_mode_fk(
                 if !is_base_part(doc, p0) || !is_base_part(doc, p1) {
                     continue;
                 }
-                let rest_p0 = doc
-                    .dom
-                    .get_by_ref(p0)
-                    .and_then(|i| rig.starting_pose.get(&i.name).copied())
+                let rest_p0 = rig
+                    .initial_part_cframes
+                    .get(&p0)
+                    .copied()
+                    .or_else(|| {
+                        doc.dom
+                            .get_by_ref(p0)
+                            .and_then(|i| rig.starting_pose.get(&i.name).copied())
+                    })
                     .unwrap_or_else(|| cframe_prop(doc, p0, "CFrame"));
-                let rest_p1 = doc
-                    .dom
-                    .get_by_ref(p1)
-                    .and_then(|i| rig.starting_pose.get(&i.name).copied())
+                let rest_p1 = rig
+                    .initial_part_cframes
+                    .get(&p1)
+                    .copied()
+                    .or_else(|| {
+                        doc.dom
+                            .get_by_ref(p1)
+                            .and_then(|i| rig.starting_pose.get(&i.name).copied())
+                    })
                     .unwrap_or_else(|| cframe_prop(doc, p1, "CFrame"));
                 let rel = cf_mul(&cf_inv(&rest_p0), &rest_p1);
                 edges.push(RigidEdge::WeldConstraint { p0, p1, rel });
@@ -1388,6 +1403,11 @@ pub fn reset_rig_pose(doc: &mut Document, rig: &RigCache) {
     let root_world = rig.root_cframe.unwrap_or(IDENTITY_XFORM);
     let empty_transforms = HashMap::new();
     solve_edit_mode_fk(doc, rig, root_world, &empty_transforms);
+    for (&part_ref, &orig_cf) in &rig.initial_part_cframes {
+        if is_base_part(doc, part_ref) {
+            write_prop_live(doc, part_ref, "CFrame", Variant::CFrame(orig_cf.to_cframe()));
+        }
+    }
 }
 
 // ============================================================================
@@ -1508,16 +1528,24 @@ pub fn list_anim_saves(doc: &Document, root_model: Ref) -> (Vec<RigAnimSaveEntry
     (entries, has_legacy)
 }
 
+fn insert_live(doc: &mut Document, parent: Ref, builder: InstanceBuilder) -> Ref {
+    let r = doc.dom.insert(parent, builder);
+    doc.mark_tree(parent);
+    r
+}
+
 fn find_or_create_server_anim_saves(doc: &mut Document) -> Ref {
     let root = doc.dom.root_ref();
     let server_storage = doc.find_child(root, "ServerStorage").unwrap_or_else(|| {
-        doc.insert(
+        insert_live(
+            doc,
             root,
             InstanceBuilder::new("ServerStorage").with_name("ServerStorage"),
         )
     });
     find_direct_child_by_name(doc, server_storage, RBX_ANIMSAVES_NAME).unwrap_or_else(|| {
-        doc.insert(
+        insert_live(
+            doc,
             server_storage,
             InstanceBuilder::new("Model").with_name(RBX_ANIMSAVES_NAME),
         )
@@ -1532,7 +1560,8 @@ fn ensure_anim_saves_folder(doc: &mut Document, root_model: Ref) -> (Ref, Ref) {
     let ov_ref = match existing {
         Some(r) if doc.class_of(r).is_some_and(|c| c.as_str() == "ObjectValue") => r,
         Some(legacy_container) => {
-            let ov = doc.insert(
+            let ov = insert_live(
+                doc,
                 root_model,
                 InstanceBuilder::new("ObjectValue").with_name(ANIMSAVES_NAME),
             );
@@ -1544,10 +1573,13 @@ fn ensure_anim_saves_folder(doc: &mut Document, root_model: Ref) -> (Ref, Ref) {
             if !legacy_children.is_empty() {
                 doc.reparent(&legacy_children, ov);
             }
-            doc.remove(&[legacy_container]);
+            doc.dom.destroy(legacy_container);
+            doc.selection.retain(|&r| doc.dom.get_by_ref(r).is_some());
+            doc.mark_tree(root_model);
             ov
         }
-        None => doc.insert(
+        None => insert_live(
+            doc,
             root_model,
             InstanceBuilder::new("ObjectValue").with_name(ANIMSAVES_NAME),
         ),
@@ -1585,7 +1617,8 @@ fn ensure_anim_saves_folder(doc: &mut Document, root_model: Ref) -> (Ref, Ref) {
                 .get_by_ref(root_model)
                 .map(|i| i.name.clone())
                 .unwrap_or_else(|| "Rig".to_string());
-            let entry = doc.insert(
+            let entry = insert_live(
+                doc,
                 server_folder,
                 InstanceBuilder::new("ObjectValue")
                     .with_name(rig_name)
@@ -1626,6 +1659,23 @@ pub fn save_clip_to_anim_saves(
     data: &AnimationData,
     name: &str,
 ) -> Result<Ref, String> {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    save_clip_to_anim_saves_at(doc, rig, data, name, now_secs)
+}
+
+/// Same as [`save_clip_to_anim_saves`], stamping an explicit Unix timestamp tag
+/// and replacing any existing clip of the same name directly in `doc.dom`
+/// without polluting the place undo stack or limbo.
+pub fn save_clip_to_anim_saves_at(
+    doc: &mut Document,
+    rig: &mut RigCache,
+    data: &AnimationData,
+    name: &str,
+    timestamp_secs: u64,
+) -> Result<Ref, String> {
     let root_model = rig
         .root_ref
         .ok_or_else(|| "No active rig attached".to_string())?;
@@ -1635,9 +1685,13 @@ pub fn save_clip_to_anim_saves(
 
     let (server_entry, _) = ensure_anim_saves_folder(doc, root_model);
 
-    // Destroy any existing saved animation with the same name in target folder.
+    // Replace any existing saved animation with the same name directly so
+    // periodic autosaves never spam "Delete" onto the place undo stack.
     if let Some(existing) = find_direct_child_by_name(doc, server_entry, name) {
-        doc.remove(&[existing]);
+        if doc.dom.get_by_ref(existing).is_some() {
+            doc.dom.destroy(existing);
+            doc.selection.retain(|&r| doc.dom.get_by_ref(r).is_some());
+        }
     }
 
     let mut named_data = data.clone();
@@ -1649,13 +1703,10 @@ pub fn save_clip_to_anim_saves(
         serialization::to_keyframe_sequence(doc, server_entry, &named_data, Some(rig))
     };
 
-    // Tag with current Unix timestamp (matching SaveAnimation).
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let tags = Tags::from(vec![now_secs.to_string()]);
+    // Tag with Unix timestamp (matching SaveAnimation).
+    let tags = Tags::from(vec![timestamp_secs.to_string()]);
     doc.set_prop_live(clip_ref, ustr("Tags"), Variant::Tags(tags));
+    doc.mark_tree(server_entry);
 
     refresh_rig_anim_saves(doc, rig);
     Ok(clip_ref)

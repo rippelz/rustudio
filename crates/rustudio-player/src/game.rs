@@ -63,6 +63,10 @@ pub struct Game {
     pub play_here: Option<Vec3>,
     /// Where the 3D image is: the whole panel, or a simulated device's screen.
     pub viewport_rect: egui::Rect,
+    /// Real device safe-area insets `[left, top, right, bottom]` in logical
+    /// points (e.g. iOS Dynamic Island / notch & home bar on mobile web/Android).
+    /// Used when `device` (the desktop Device Simulator) is `None`.
+    pub native_safe_insets: [f32; 4],
     /// The simulated device (Device Simulator) and its place in the panel.
     pub device: Option<crate::device_view::DeviceView>,
     /// The 3D panel, around the device.
@@ -183,12 +187,58 @@ pub struct Game {
 }
 
 impl Game {
+    /// Active native safe-area insets `[left, top, right, bottom]` clamped so
+    /// the safe rect stays valid inside `rect`, or `[0.0; 4]` when none are
+    /// active (desktop, or when the Device Simulator overrides them).
+    pub fn active_native_safe_insets(&self, rect: egui::Rect) -> [f32; 4] {
+        if self.device.is_some() || !self.native_touch_mode() || !rect.is_positive() {
+            return [0.0; 4];
+        }
+        let [mut l, mut t, mut r, mut b] = self.native_safe_insets;
+        l = if l.is_finite() { l.max(0.0) } else { 0.0 };
+        t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+        r = if r.is_finite() { r.max(0.0) } else { 0.0 };
+        b = if b.is_finite() { b.max(0.0) } else { 0.0 };
+        let max_h = (rect.width() - 64.0).max(0.0);
+        if l + r > max_h && (l + r) > 0.0 {
+            let s = max_h / (l + r);
+            l *= s;
+            r *= s;
+        }
+        let max_v = (rect.height() - 64.0).max(0.0);
+        if t + b > max_v && (t + b) > 0.0 {
+            let s = max_v / (t + b);
+            t *= s;
+            b *= s;
+        }
+        [l, t, r, b]
+    }
+
+    /// Safe-area rectangle inside `rect` in window/egui points when running on
+    /// a real touch device with hardware cutouts (`native_safe_insets`).
+    pub fn native_safe_rect(&self, rect: egui::Rect) -> egui::Rect {
+        if !rect.is_positive() {
+            return rect;
+        }
+        let [l, t, r, b] = self.active_native_safe_insets(rect);
+        egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + l, rect.min.y + t),
+            egui::pos2(
+                (rect.max.x - r).max(rect.min.x + l + 1.0),
+                (rect.max.y - b).max(rect.min.y + t + 1.0),
+            ),
+        )
+    }
+
     /// Camera.ViewportSize: a simulated device's safe area in its points,
-    /// else the view in window points.
+    /// else a real touch device's safe area, else the view in window points.
     pub fn script_view_size(&self) -> [f32; 2] {
         match &self.device {
             Some(v) => v.safe_size(),
-            None => [self.viewport_rect.width(), self.viewport_rect.height()],
+            None => {
+                let r = self.native_safe_rect(self.viewport_rect);
+                [r.width(), r.height()]
+            }
         }
     }
 
@@ -216,6 +266,7 @@ impl Game {
             None if self.native_touch_mode() => {
                 let w = self.viewport_rect.width().max(1.0);
                 let h = self.viewport_rect.height().max(1.0);
+                let safe = self.active_native_safe_insets(self.viewport_rect);
                 rustudio_engine::runtime::ext::DeviceInput {
                     flags: InputFlags {
                         touch: true,
@@ -227,7 +278,7 @@ impl Game {
                     },
                     portrait: h > w,
                     screen: [w, h],
-                    safe: [0.0; 4],
+                    safe,
                     display_size: if w.min(h) < 600.0 {
                         DisplaySize::Small
                     } else {
@@ -285,8 +336,9 @@ impl Game {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO + o, egui::vec2(v.logical[0], v.logical[1]));
             Some((screen.center(), screen))
         } else if self.native_touch_mode() {
+            let [l, t, _, _] = self.active_native_safe_insets(self.viewport_rect);
             let screen = egui::Rect::from_min_size(
-                egui::pos2(0.0, -mech::GUI_TOP_INSET),
+                egui::pos2(-l, -t - mech::GUI_TOP_INSET),
                 self.viewport_rect.size(),
             );
             Some((screen.center(), screen))
@@ -304,7 +356,10 @@ impl Game {
                 let q = v.to_device(p);
                 [q.x - v.safe.left, q.y - v.safe.top]
             }
-            None => [p.x - self.viewport_rect.min.x, p.y - self.viewport_rect.min.y],
+            None => {
+                let [l, t, _, _] = self.active_native_safe_insets(self.viewport_rect);
+                [p.x - self.viewport_rect.min.x - l, p.y - self.viewport_rect.min.y - t]
+            }
         }
     }
 
@@ -348,6 +403,7 @@ impl Game {
             cursor_log: Vec::new(),
             play_here: None,
             viewport_rect: egui::Rect::NOTHING,
+            native_safe_insets: [0.0; 4],
             device: None,
             view_panel: egui::Rect::NOTHING,
             touch: Default::default(),
@@ -437,6 +493,7 @@ impl Game {
         let text = text.into();
         if matches!(level, Level::Warn | Level::Error) {
             eprintln!("[{level:?}] {text}");
+            rustudio_core::log::mirror_play_log(level, &text);
         }
         tee_log(&text);
         self.log.push(LogLine {
@@ -857,4 +914,44 @@ pub fn build_demo_parts(doc: &mut Document) -> Ref {
             );
         }
         last
+}
+
+#[cfg(test)]
+mod native_safe_inset_tests {
+    use super::*;
+
+    #[test]
+    fn native_touch_safe_insets_adjust_viewport_device_and_roundtrip_coords() {
+        let mut g = Game::new(None);
+        g.force_native_touch = true;
+        g.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(393.0, 852.0));
+        g.native_safe_insets = [0.0, 59.0, 0.0, 34.0];
+
+        assert_eq!(g.script_view_size(), [393.0, 759.0]);
+        let dev = g.device_input();
+        assert_eq!(dev.screen, [393.0, 852.0]);
+        assert_eq!(dev.safe, [0.0, 59.0, 0.0, 34.0]);
+
+        let safe = g.native_safe_rect(g.viewport_rect);
+        assert_eq!(safe.min, egui::pos2(0.0, 59.0));
+        assert_eq!(safe.max, egui::pos2(393.0, 818.0));
+
+        // Window point inside the safe area round-trips through GUI coordinates
+        // (below the 58 px Roblox topbar) back to the exact same window point.
+        let win = egui::pos2(120.0, 150.0);
+        let xy = g.view_xy(win);
+        assert_eq!(xy, [120.0, 91.0]);
+        let gpos = egui::pos2(xy[0], xy[1] - mech::GUI_TOP_INSET);
+        assert_eq!(g.gui_pos_to_window(gpos), win);
+
+        // Touch frame spans the whole screen offset by (-left, -top - GUI_TOP_INSET).
+        let (_, tscreen) = g.touch_frame().expect("native touch frame");
+        assert_eq!(tscreen.min, egui::pos2(0.0, -59.0 - mech::GUI_TOP_INSET));
+        assert_eq!(tscreen.size(), egui::vec2(393.0, 852.0));
+
+        // Desktop (non-native touch) ignores native_safe_insets.
+        g.force_native_touch = false;
+        assert_eq!(g.active_native_safe_insets(g.viewport_rect), [0.0; 4]);
+        assert_eq!(g.script_view_size(), [393.0, 852.0]);
+    }
 }

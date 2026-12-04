@@ -123,27 +123,27 @@ impl Editor {
     /// Short badge label + color for the sidebar pill, plus one-line status for tooltip/footer.
     fn mcp_status_badge(&self) -> (Color32, &'static str, String) {
         if let Some(e) = &self.mcp.error {
-            return (theme::ERROR, "Error", format!("Couldn't start: {e}"));
+            return (theme::error(), "Error", format!("Couldn't start: {e}"));
         }
         #[cfg(target_arch = "wasm32")]
         {
             if !self.mcp.auth_requests.is_empty() {
                 let n = self.mcp.auth_requests.len();
-                return (theme::WARN, "Approval Needed", format!("{n} OAuth client(s) waiting for approval"));
+                return (theme::warn(), "Approval Needed", format!("{n} OAuth client(s) waiting for approval"));
             }
             if !self.mcp.confirm.is_empty() {
                 let n = self.mcp.confirm.len();
-                return (theme::WARN, "Waiting for OK", format!("{n} call(s) waiting for your OK"));
+                return (theme::warn(), "Waiting for OK", format!("{n} call(s) waiting for your OK"));
             }
             let Some(web) = &self.mcp.web else {
-                return (theme::TEXT_DIM, "Off", "Server is turned off".into());
+                return (theme::text_dim(), "Off", "Server is turned off".into());
             };
             match web.state() {
-                super::web_transport::WebState::Connecting => (theme::WARN, "Connecting", "Connecting to MCP relay…".into()),
+                super::web_transport::WebState::Connecting => (theme::warn(), "Connecting", "Connecting to MCP relay…".into()),
                 super::web_transport::WebState::Reconnecting { attempt, reason } => {
-                    (theme::WARN, "Reconnecting", format!("Reconnecting (#{attempt}): {reason}"))
+                    (theme::warn(), "Reconnecting", format!("Reconnecting (#{attempt}): {reason}"))
                 }
-                super::web_transport::WebState::Error(e) => (theme::ERROR, "Relay Error", format!("Relay error: {e}")),
+                super::web_transport::WebState::Error(e) => (theme::error(), "Relay Error", format!("Relay error: {e}")),
                 super::web_transport::WebState::Connected => {
                     let clients = self.mcp.clients();
                     if clients.is_empty() {
@@ -158,11 +158,11 @@ impl Editor {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(port) = self.mcp.port() else {
-                return (theme::TEXT_DIM, "Off", "Server is turned off".into());
+                return (theme::text_dim(), "Off", "Server is turned off".into());
             };
             if !self.mcp.confirm.is_empty() {
                 let n = self.mcp.confirm.len();
-                return (theme::WARN, "Waiting for OK", format!("{n} call(s) waiting for your OK"));
+                return (theme::warn(), "Waiting for OK", format!("{n} call(s) waiting for your OK"));
             }
             let clients = self.mcp.clients();
             if clients.is_empty() {
@@ -194,27 +194,84 @@ impl Editor {
         }
     }
 
+    /// Measured width of [`Self::mcp_top_button`].
+    pub fn mcp_top_button_width(&self, ui: &egui::Ui, compact: bool) -> f32 {
+        let clients = self.mcp.clients().len();
+        if compact {
+            if clients > 0 {
+                let g = ui.painter().layout_no_wrap(
+                    clients.to_string(),
+                    egui::FontId::proportional(11.0),
+                    theme::text(),
+                );
+                return 26.0 + g.size().x + 4.0;
+            }
+            return 28.0;
+        }
+        let label = if clients > 0 { format!("MCP {clients}") } else { "MCP".into() };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label, egui::FontId::proportional(13.0), theme::text());
+        galley.size().x + 26.0
+    }
+
     /// The top bar's MCP button (drawn right to left, so it lands left of Collaborate).
-    pub fn mcp_top_button(&mut self, ui: &mut egui::Ui) {
+    pub fn mcp_top_button(&mut self, ui: &mut egui::Ui, compact: bool) {
         let (col, text) = self.mcp_status_text();
         let clients = self.mcp.clients().len();
+        if compact {
+            let count_galley = (clients > 0).then(|| {
+                ui.painter().layout_no_wrap(
+                    clients.to_string(),
+                    egui::FontId::proportional(11.0),
+                    theme::text(),
+                )
+            });
+            let w = count_galley.as_ref().map_or(28.0, |g| 26.0 + g.size().x + 4.0);
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+            let bg = if self.mcp.panel_open {
+                theme::active_tab()
+            } else if resp.hovered() {
+                theme::hover_bg()
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(r, 4.0, bg);
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, theme::divider()), egui::StrokeKind::Inside);
+            let icon_cx = if count_galley.is_some() { r.min.x + 12.0 } else { r.center().x };
+            let icon_r = egui::Rect::from_center_size(Pos2::new(icon_cx, r.center().y), Vec2::splat(14.0));
+            rustudio_engine::ti::paint(ui.painter(), icon_r, "plug-connected", theme::text());
+            ui.painter().circle_filled(Pos2::new(icon_r.max.x + 1.0, r.min.y + 5.0), 3.0, col);
+            if let Some(g) = count_galley {
+                ui.painter().galley(
+                    Pos2::new(r.min.x + 23.0, r.center().y - g.size().y / 2.0),
+                    g,
+                    theme::text(),
+                );
+            }
+            self.ui_rects.insert("mcp.button", r);
+            if resp.on_hover_text(format!("MCP Server: {text}")).clicked() {
+                self.mcp.panel_open = !self.mcp.panel_open;
+            }
+            return;
+        }
         let label = if clients > 0 { format!("MCP {clients}") } else { "MCP".into() };
         let font = egui::FontId::proportional(13.0);
-        let galley = ui.painter().layout_no_wrap(label, font, theme::TEXT);
+        let galley = ui.painter().layout_no_wrap(label, font, theme::text());
         let size = Vec2::new(galley.size().x + 26.0, 24.0);
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         let bg = if self.mcp.panel_open {
-            theme::ACTIVE_TAB
+            theme::active_tab()
         } else if resp.hovered() {
-            theme::HOVER_BG
+            theme::hover_bg()
         } else {
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(r, 4.0, bg);
-        ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, theme::DIVIDER), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, theme::divider()), egui::StrokeKind::Inside);
         let dot = Pos2::new(r.min.x + 10.0, r.center().y);
         ui.painter().circle_filled(dot, 4.0, col);
-        ui.painter().galley(Pos2::new(r.min.x + 18.0, r.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+        ui.painter().galley(Pos2::new(r.min.x + 18.0, r.center().y - galley.size().y / 2.0), galley, theme::text());
         self.ui_rects.insert("mcp.button", r);
         if resp.on_hover_text(format!("MCP Server: {text}")).clicked() {
             self.mcp.panel_open = !self.mcp.panel_open;
@@ -250,9 +307,9 @@ impl Editor {
             .collapsible(false)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::ZERO)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER)),
+                    .stroke(Stroke::new(1.0, theme::divider())),
             );
         win = if narrow {
             win.anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -273,8 +330,8 @@ impl Editor {
             let footer_rect = Rect::from_min_max(Pos2::new(full.min.x, hsep_rect.max.y), full.max);
 
             let p = ui.painter();
-            p.rect_filled(footer_rect, 0.0, theme::PANEL_DARK);
-            p.rect_filled(hsep_rect, 0.0, theme::DIVIDER);
+            p.rect_filled(footer_rect, 0.0, theme::panel_dark());
+            p.rect_filled(hsep_rect, 0.0, theme::divider());
 
             if narrow {
                 // Compact top tab strip for narrow / mobile Safari screens
@@ -284,9 +341,9 @@ impl Editor {
                 let content_outer = Rect::from_min_max(Pos2::new(full.min.x, tab_sep.max.y), Pos2::new(full.max.x, hsep_rect.min.y));
 
                 let p = ui.painter();
-                p.rect_filled(tab_rect, 0.0, theme::PANEL_DARK);
-                p.rect_filled(tab_sep, 0.0, theme::DIVIDER);
-                p.rect_filled(content_outer, 0.0, theme::PANEL);
+                p.rect_filled(tab_rect, 0.0, theme::panel_dark());
+                p.rect_filled(tab_sep, 0.0, theme::divider());
+                p.rect_filled(content_outer, 0.0, theme::panel());
 
                 ui.scope_builder(
                     egui::UiBuilder::new()
@@ -325,9 +382,9 @@ impl Editor {
                 let content_outer = Rect::from_min_max(Pos2::new(vsep_rect.max.x, full.min.y), Pos2::new(full.max.x, full.min.y + body_h));
 
                 let p = ui.painter();
-                p.rect_filled(sidebar_rect, 0.0, theme::PANEL_DARK);
-                p.rect_filled(content_outer, 0.0, theme::PANEL);
-                p.rect_filled(vsep_rect, 0.0, theme::DIVIDER);
+                p.rect_filled(sidebar_rect, 0.0, theme::panel_dark());
+                p.rect_filled(content_outer, 0.0, theme::panel());
+                p.rect_filled(vsep_rect, 0.0, theme::divider());
 
                 let sidebar_inner = Rect::from_min_max(
                     Pos2::new(sidebar_rect.min.x, sidebar_rect.min.y + 8.0),
@@ -394,7 +451,7 @@ impl Editor {
                 let title = "Rustudio Web";
                 #[cfg(not(target_arch = "wasm32"))]
                 let title = "Rustudio MCP";
-                ui.add(egui::Label::new(RichText::new(title).strong().size(13.0).color(theme::TEXT)).truncate());
+                ui.add(egui::Label::new(RichText::new(title).strong().size(13.0).color(theme::text())).truncate());
                 ui.add_space(4.0);
                 let pill_bg = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 32);
                 egui::Frame::NONE
@@ -412,7 +469,7 @@ impl Editor {
             });
 
         let (div_r, _) = ui.allocate_exact_size(Vec2::new(SIDEBAR_WIDTH, 1.0), Sense::hover());
-        ui.painter().rect_filled(div_r, 0.0, theme::DIVIDER);
+        ui.painter().rect_filled(div_r, 0.0, theme::divider());
         ui.add_space(6.0);
 
         for tab in Tab::ALL {
@@ -421,24 +478,24 @@ impl Editor {
             let p = ui.painter();
 
             if selected {
-                p.rect_filled(r, 0.0, theme::ACTIVE_TAB);
+                p.rect_filled(r, 0.0, theme::active_tab());
                 let bar = Rect::from_min_size(r.min, Vec2::new(3.0, r.height()));
                 p.rect_filled(bar, 0.0, STUDIO_BLUE);
             } else if resp.hovered() {
-                p.rect_filled(r, 0.0, theme::HOVER_BG);
+                p.rect_filled(r, 0.0, theme::hover_bg());
             }
 
             let icon_col = if selected {
                 STUDIO_BLUE
             } else if resp.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             let icon_r = Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(16.0));
             rustudio_engine::ti::paint(p, icon_r, tab.icon(), icon_col);
 
-            let text_col = if selected { Color32::WHITE } else { theme::TEXT };
+            let text_col = if selected { Color32::WHITE } else { theme::text() };
             p.text(
                 Pos2::new(r.min.x + 38.0, r.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -449,7 +506,7 @@ impl Editor {
 
             if tab == Tab::Activity && !self.mcp.activity.is_empty() {
                 let count = self.mcp.activity.len().to_string();
-                let badge_col = if !self.mcp.confirm.is_empty() { theme::WARN } else { theme::TEXT_DIM };
+                let badge_col = if !self.mcp.confirm.is_empty() { theme::warn() } else { theme::text_dim() };
                 p.text(
                     Pos2::new(r.max.x - 14.0, r.center().y),
                     egui::Align2::RIGHT_CENTER,
@@ -458,7 +515,7 @@ impl Editor {
                     badge_col,
                 );
             } else if tab == Tab::Settings && self.mcp.error.is_some() {
-                p.circle_filled(Pos2::new(r.max.x - 14.0, r.center().y), 4.0, theme::ERROR);
+                p.circle_filled(Pos2::new(r.max.x - 14.0, r.center().y), 4.0, theme::error());
             }
 
             if resp.clicked() {
@@ -474,13 +531,13 @@ impl Editor {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 40.0), Sense::click());
             let p = ui.painter();
             if selected {
-                p.rect_filled(r, 0.0, theme::ACTIVE_TAB);
+                p.rect_filled(r, 0.0, theme::active_tab());
                 let bar = Rect::from_min_size(Pos2::new(r.min.x, r.max.y - 3.0), Vec2::new(r.width(), 3.0));
                 p.rect_filled(bar, 0.0, STUDIO_BLUE);
             } else if resp.hovered() {
-                p.rect_filled(r, 0.0, theme::HOVER_BG);
+                p.rect_filled(r, 0.0, theme::hover_bg());
             }
-            let col = if selected { Color32::WHITE } else { theme::TEXT_DIM };
+            let col = if selected { Color32::WHITE } else { theme::text_dim() };
             let label = if tab == Tab::Activity && !self.mcp.activity.is_empty() {
                 format!("{} ({})", tab.label(), self.mcp.activity.len())
             } else {
@@ -499,7 +556,7 @@ impl Editor {
             let (dr, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
             ui.painter().circle_filled(dr.center(), 4.0, col);
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme::TEXT_DIM)).truncate());
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme::text_dim())).truncate());
 
             if self.mcp.error.is_some() {
                 ui.add_space(8.0);
@@ -556,7 +613,7 @@ impl Editor {
             changed |= toggle_row(ui, &mut self.mcp.settings.enabled, None);
             if forced {
                 ui.add_space(3.0);
-                ui.label(RichText::new("Forced on via RUSTUDIO_MCP").size(11.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Forced on via RUSTUDIO_MCP").size(11.5).color(theme::text_dim()));
             }
         });
 
@@ -568,9 +625,9 @@ impl Editor {
         ui.add_space(8.0);
         setting_row(ui, narrow, "Protocol", |ui| {
             #[cfg(target_arch = "wasm32")]
-            ui.label(RichText::new("Streamable HTTP (WebSocket relay + OAuth 2.1)").size(12.5).color(theme::TEXT));
+            ui.label(RichText::new("Streamable HTTP (WebSocket relay + OAuth 2.1)").size(12.5).color(theme::text()));
             #[cfg(not(target_arch = "wasm32"))]
-            ui.label(RichText::new("Streamable HTTP (127.0.0.1)").size(12.5).color(theme::TEXT));
+            ui.label(RichText::new("Streamable HTTP (127.0.0.1)").size(12.5).color(theme::text()));
         });
         ui.add_space(8.0);
 
@@ -591,9 +648,9 @@ impl Editor {
                     }
                     if let Some(p) = self.mcp.port() {
                         if self.mcp.env_port.is_some() {
-                            ui.label(RichText::new(format!("using {p} (RUSTUDIO_MCP)")).size(11.5).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(format!("using {p} (RUSTUDIO_MCP)")).size(11.5).color(theme::text_dim()));
                         } else if p != self.mcp.settings.port {
-                            ui.label(RichText::new(format!("using {p} (port taken)")).size(11.5).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(format!("using {p} (port taken)")).size(11.5).color(theme::text_dim()));
                         }
                     }
                 });
@@ -689,7 +746,7 @@ impl Editor {
                     for c in oauth {
                         card_frame(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&c.name).size(12.5).color(theme::TEXT));
+                                ui.label(RichText::new(&c.name).size(12.5).color(theme::text()));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if secondary_small_btn(ui, "Revoke").clicked() {
                                         w.revoke_client(&c.client_id);
@@ -749,7 +806,7 @@ impl Editor {
                     .radio_value(
                         &mut self.mcp.settings.confirm,
                         c,
-                        RichText::new(c.label()).size(13.0).color(if selected { Color32::WHITE } else { theme::TEXT }),
+                        RichText::new(c.label()).size(13.0).color(if selected { Color32::WHITE } else { theme::text() }),
                     )
                     .changed();
                 ui.add_space(2.0);
@@ -760,7 +817,7 @@ impl Editor {
             ui.add_space(8.0);
             card_frame(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("All calls allowed for this session.").size(12.0).color(theme::WARN));
+                    ui.label(RichText::new("All calls allowed for this session.").size(12.0).color(theme::warn()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if secondary_small_btn(ui, "Ask Again").clicked() {
                             self.mcp.allow_all = false;
@@ -809,7 +866,7 @@ impl Editor {
             card_frame(ui, |ui| {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No MCP calls yet").size(13.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("No MCP calls yet").size(13.0).color(theme::text_dim()));
                 });
                 ui.add_space(12.0);
             });
@@ -817,7 +874,7 @@ impl Editor {
         }
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} recent call(s)", self.mcp.activity.len())).size(12.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{} recent call(s)", self.mcp.activity.len())).size(12.0).color(theme::text_dim()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if secondary_small_btn(ui, "Clear History").clicked() {
                     self.mcp.activity.retain(|a| a.ok.is_none());
@@ -831,8 +888,8 @@ impl Editor {
             let waiting = self.mcp.confirm.iter().any(|(_, id, _)| *id == a.id);
             let (badge, col) = match a.ok {
                 Some(true) => ("OK", STUDIO_GREEN),
-                Some(false) => ("ERR", theme::ERROR),
-                None if waiting => ("ASK", theme::WARN),
+                Some(false) => ("ERR", theme::error()),
+                None if waiting => ("ASK", theme::warn()),
                 None => ("RUN", STUDIO_BLUE),
             };
             let ms = a
@@ -842,22 +899,22 @@ impl Editor {
 
             card_frame(ui, |ui| {
                 let head = format!("{}  [{}]  {}  ·  {}  ·  {ms}", a.at, badge, a.tool, a.client);
-                let row_col = if a.ok == Some(false) { theme::ERROR } else { col };
+                let row_col = if a.ok == Some(false) { theme::error() } else { col };
                 egui::CollapsingHeader::new(RichText::new(head).color(row_col).monospace().size(12.0))
                     .id_salt(("mcp_act", a.id))
                     .show(ui, |ui| {
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Arguments").size(11.0).color(theme::TEXT_DIM));
-                        ui.label(RichText::new(&a.args).monospace().size(11.5).color(theme::TEXT));
+                        ui.label(RichText::new("Arguments").size(11.0).color(theme::text_dim()));
+                        ui.label(RichText::new(&a.args).monospace().size(11.5).color(theme::text()));
                         if a.ok.is_some() {
                             ui.add_space(4.0);
-                            ui.label(RichText::new("Result").size(11.0).color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Result").size(11.0).color(theme::text_dim()));
                             let mut r = a.result.clone();
                             if r.len() > 1500 {
                                 r.truncate(1500);
                                 r.push('…');
                             }
-                            ui.label(RichText::new(r).monospace().size(11.5).color(theme::TEXT));
+                            ui.label(RichText::new(r).monospace().size(11.5).color(theme::text()));
                         } else if waiting {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -892,24 +949,24 @@ impl Editor {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::same(18))
-                    .stroke(Stroke::new(1.0, theme::DIVIDER)),
+                    .stroke(Stroke::new(1.0, theme::divider())),
             )
             .show(ctx, |ui| {
                 ui.label(RichText::new(format!("{} wants to connect via MCP (OAuth 2.1)", req.client_name)).size(14.5).strong().color(Color32::WHITE));
                 if !req.client_id.is_empty() {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(format!("Client ID: {}", req.client_id)).size(11.5).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("Client ID: {}", req.client_id)).size(11.5).color(theme::text_dim()));
                 }
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("This client will only be able to run the tool groups enabled under Permissions, and can be revoked at any time.")
                         .size(12.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("Expires in {:.0} s", left.max(0.0))).size(11.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new(format!("Expires in {:.0} s", left.max(0.0))).size(11.0).color(theme::text_dim()));
                 ui.add_space(12.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary_btn(ui, "Approve", 88.0).clicked() {
@@ -952,9 +1009,9 @@ impl Editor {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::same(18))
-                    .stroke(Stroke::new(1.0, theme::DIVIDER)),
+                    .stroke(Stroke::new(1.0, theme::divider())),
             )
             .show(ctx, |ui| {
                 ui.label(RichText::new(format!("{client} wants to run {tool}")).size(14.5).strong().color(Color32::WHITE));
@@ -965,14 +1022,14 @@ impl Editor {
                 ui.add_space(8.0);
                 card_frame(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        ui.label(RichText::new(&args).monospace().size(11.5).color(theme::TEXT));
+                        ui.label(RichText::new(&args).monospace().size(11.5).color(theme::text()));
                     });
                 });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!("Auto-declines in {:.0} s · {} more waiting", left.max(0.0), self.mcp.confirm.len() - 1))
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(12.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1010,12 +1067,12 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
 fn section_divider(ui: &mut egui::Ui) {
     let w = ui.available_width().max(1.0);
     let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
-    ui.painter().rect_filled(r, 0.0, theme::DIVIDER);
+    ui.painter().rect_filled(r, 0.0, theme::divider());
 }
 
 fn setting_row(ui: &mut egui::Ui, narrow: bool, label: &str, body: impl FnOnce(&mut egui::Ui)) {
     if narrow {
-        ui.label(RichText::new(label).size(13.0).strong().color(theme::TEXT));
+        ui.label(RichText::new(label).size(13.0).strong().color(theme::text()));
         ui.add_space(4.0);
         body(ui);
         return;
@@ -1028,7 +1085,7 @@ fn setting_row(ui: &mut egui::Ui, narrow: bool, label: &str, body: impl FnOnce(&
                 ui.set_min_width(LABEL_COL_WIDTH);
                 ui.set_max_width(LABEL_COL_WIDTH);
                 ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(label).size(13.0).color(theme::TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(label).size(13.0).color(theme::text())).wrap());
             },
         );
         ui.add_space(10.0);
@@ -1048,7 +1105,7 @@ fn toggle_row(ui: &mut egui::Ui, value: &mut bool, tooltip: Option<&str>) -> boo
             RichText::new(if *value { "On" } else { "Off" })
                 .size(12.0)
                 .strong()
-                .color(if *value { STUDIO_BLUE } else { theme::TEXT_DIM }),
+                .color(if *value { STUDIO_BLUE } else { theme::text_dim() }),
         );
         if let Some(tip) = tooltip {
             r = r.on_hover_text(tip);
@@ -1084,8 +1141,8 @@ fn studio_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 
 fn card_frame(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE
-        .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0, theme::DIVIDER))
+        .fill(theme::panel_dark())
+        .stroke(Stroke::new(1.0, theme::divider()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -1096,12 +1153,12 @@ fn card_frame(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
 
 fn mono_pill_box(ui: &mut egui::Ui, text: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0, theme::DIVIDER))
+        .fill(theme::panel_dark())
+        .stroke(Stroke::new(1.0, theme::divider()))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(theme::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(theme::text())).wrap());
         });
 }
 
@@ -1133,7 +1190,7 @@ fn warning_banner(ui: &mut egui::Ui, text: &str) {
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::WARN)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::warn())).wrap());
         });
 }
 
@@ -1145,7 +1202,7 @@ fn info_banner(ui: &mut egui::Ui, text: &str) {
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::TEXT)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::text())).wrap());
         });
 }
 
@@ -1160,9 +1217,9 @@ fn primary_btn(ui: &mut egui::Ui, label: &str, min_w: f32) -> egui::Response {
 
 fn secondary_btn(ui: &mut egui::Ui, label: &str, min_w: f32) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).size(13.0).color(theme::TEXT))
-            .fill(theme::PANEL_ALT)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+        egui::Button::new(RichText::new(label).size(13.0).color(theme::text()))
+            .fill(theme::panel_alt())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(min_w, 30.0)),
     )
@@ -1170,9 +1227,9 @@ fn secondary_btn(ui: &mut egui::Ui, label: &str, min_w: f32) -> egui::Response {
 
 fn secondary_small_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(theme::TEXT))
-            .fill(theme::PANEL_ALT)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+        egui::Button::new(RichText::new(label).size(11.5).color(theme::text()))
+            .fill(theme::panel_alt())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(0.0, 24.0)),
     )

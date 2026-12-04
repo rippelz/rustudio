@@ -93,11 +93,11 @@ fn icon_button(ui: &mut egui::Ui, r: Rect, id: &str, icon: &str, enabled: bool, 
     let resp = ui.interact(r, ui.id().with(("devsim", id)), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if on {
-        p.rect_filled(r.shrink(1.0), 4.0, theme::ACTIVE_TAB);
+        p.rect_filled(r.shrink(1.0), 4.0, theme::active_tab());
     } else if enabled && resp.hovered() {
-        p.rect_filled(r.shrink(1.0), 4.0, theme::HOVER_BG);
+        p.rect_filled(r.shrink(1.0), 4.0, theme::hover_bg());
     }
-    let col = if !enabled { theme::TEXT.gamma_multiply(0.35) } else if on { theme::ACCENT } else { theme::TEXT };
+    let col = if !enabled { theme::text().gamma_multiply(0.35) } else if on { theme::accent() } else { theme::text() };
     let s = mech::DEVICE_BAR_ICON;
     rustudio_engine::ti::paint(p, Rect::from_center_size(r.center(), vec2(s, s)), icon, col);
     resp.on_hover_text(tip)
@@ -114,13 +114,13 @@ fn pill(ui: &mut egui::Ui, at: egui::Pos2, id: &str, icon: &str, text: &str, ope
     let resp = ui.interact(r, ui.id().with(("devsim", id)), Sense::click());
     let p = ui.painter();
     let (bg, fg) = if open {
-        (theme::DEVICE_PILL_OPEN_BG, Color32::from_rgb(25, 26, 31))
+        (theme::device_pill_open_bg(), Color32::from_rgb(25, 26, 31))
     } else if resp.hovered() {
-        (theme::ACTIVE_TAB, theme::TEXT)
+        (theme::active_tab(), theme::text())
     } else {
-        (theme::DEVICE_PILL_BG, theme::TEXT)
+        (theme::device_pill_bg(), theme::text())
     };
-    let fg = if dim && !open { theme::TEXT_DIM } else { fg };
+    let fg = if dim && !open { theme::text_dim() } else { fg };
     p.rect_filled(r, CornerRadius::same((h / 2.0) as u8), bg);
     let mut x = r.min.x + pad;
     rustudio_engine::ti::paint(p, Rect::from_min_size(pos2(x, r.center().y - icon_w / 2.0), vec2(icon_w, icon_w)), icon, fg);
@@ -134,7 +134,7 @@ fn pill(ui: &mut egui::Ui, at: egui::Pos2, id: &str, icon: &str, text: &str, ope
 /// Draws the bar and returns the actions it asks for (studio_actions.rs).
 pub fn toolbar(ui: &mut egui::Ui, bar: Rect, sim: &DeviceSim, playing: bool, rects: &mut HashMap<&'static str, Rect>) -> Vec<String> {
     let mut out = Vec::new();
-    ui.painter().rect_filled(bar, 0.0, theme::DEVICE_BAR_BG);
+    ui.painter().rect_filled(bar, 0.0, theme::device_bar_bg());
     let y = bar.center().y;
     let step = mech::DEVICE_BAR_STEP;
     let device = sim.current();

@@ -408,6 +408,7 @@ fn held_source_write_waits_for_the_prompt() {
 
 #[test]
 fn theme_switch_fires_theme_changed() {
+    let _theme_guard = crate::addons::THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     temp_data();
     let mut doc = Document::new_place();
     let mut h = PluginHost::default();

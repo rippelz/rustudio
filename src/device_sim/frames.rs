@@ -45,14 +45,14 @@ impl Place<'_> {
 /// thumb when the device is taller than the panel (`scroll`: how far down,
 /// `over`: how much doesn't fit).
 pub fn paint_letterbox(p: &Painter, panel: Rect, scroll: f32, over: f32) {
-    p.rect_filled(panel, 0.0, theme::PANEL_DARK);
+    p.rect_filled(panel, 0.0, theme::panel_dark());
     let track = scrollbar_track(panel);
-    p.rect_filled(track, 0.0, theme::DIVIDER);
+    p.rect_filled(track, 0.0, theme::divider());
     if over > 0.0 {
         let visible = track.height() / (track.height() + over);
         let h = (track.height() * visible).max(16.0);
         let y = track.min.y + (track.height() - h) * (scroll / over).clamp(0.0, 1.0);
-        p.rect_filled(Rect::from_min_size(pos2(track.min.x + 1.0, y), vec2(track.width() - 2.0, h)), 3.0, theme::TEXT_DIM);
+        p.rect_filled(Rect::from_min_size(pos2(track.min.x + 1.0, y), vec2(track.width() - 2.0, h)), 3.0, theme::text_dim());
     }
 }
 
@@ -68,19 +68,19 @@ pub fn paint_body(p: &Painter, view: &DeviceView, art: &FrameArt) {
     let b = art.bezel;
     for &btn in art.side_buttons {
         let r = at.rect(btn);
-        p.rect_filled(r, CornerRadius::same(r.width().min(r.height()).min(255.0) as u8 / 2), theme::DEVICE_SIDE_BUTTON);
+        p.rect_filled(r, CornerRadius::same(r.width().min(r.height()).min(255.0) as u8 / 2), theme::device_side_button());
     }
     if art.rim > 0.0 {
         let outer = at.grow(b.top + art.rim, b.bottom + art.rim, b.left + art.rim, b.right + art.rim);
-        p.rect_filled(outer, radius((art.outer_radius + art.rim) * k), theme::DEVICE_SIDE_BUTTON);
+        p.rect_filled(outer, radius((art.outer_radius + art.rim) * k), theme::device_side_button());
     }
     let body = at.grow(b.top, b.bottom, b.left, b.right);
-    let fill = if art.grey_body { theme::DEVICE_FRAME_BODY_GREY } else { theme::DEVICE_FRAME_BODY };
+    let fill = if art.grey_body { theme::device_frame_body_grey() } else { theme::device_frame_body() };
     p.rect_filled(body, radius(art.outer_radius * k), fill);
     for &f in art.features {
         let r = at.rect(f);
         let round = r.width().min(r.height()) / 2.0;
-        p.rect_filled(r, radius(round), theme::DEVICE_BEZEL_FEATURE);
+        p.rect_filled(r, radius(round), theme::device_bezel_feature());
         if matches!(art.family, FrameFamily::HomeButtonIphone | FrameFamily::Tablet { camera_and_home: true })
             && r.width() > 30.0 * k
         {
@@ -95,7 +95,7 @@ pub fn paint_body(p: &Painter, view: &DeviceView, art: &FrameArt) {
 pub fn paint_over(p: &Painter, view: &DeviceView, art: &FrameArt) {
     let at = Place::new(view);
     let k = view.k;
-    let fill = if art.grey_body { theme::DEVICE_FRAME_BODY_GREY } else { theme::DEVICE_FRAME_BODY };
+    let fill = if art.grey_body { theme::device_frame_body_grey() } else { theme::device_frame_body() };
     let s = view.screen_win;
     if art.screen_radius > 0.0 {
         // between the screen's rounded corner and the body's: the body's
@@ -117,9 +117,9 @@ pub fn paint_over(p: &Painter, view: &DeviceView, art: &FrameArt) {
             ]
         };
         for ((inner, start), ((outer, _), (screen, _))) in corners(body, ro).into_iter().zip(corners(body, ro).into_iter().zip(corners(s, r))) {
-            p.add(corner_ring(outer, ro + rim, outer, far, start, theme::PANEL_DARK));
+            p.add(corner_ring(outer, ro + rim, outer, far, start, theme::panel_dark()));
             if rim > 0.0 {
-                p.add(corner_ring(outer, ro, outer, ro + rim, start, theme::DEVICE_SIDE_BUTTON));
+                p.add(corner_ring(outer, ro, outer, ro + rim, start, theme::device_side_button()));
             }
             p.add(corner_ring(screen, r, inner, ro, start, fill));
         }

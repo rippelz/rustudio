@@ -672,16 +672,28 @@ pub fn lookup(doc: &Document, part: Ref, base: &Base) -> Arc<Lookup> {
     l
 }
 
-/// A destroyed / redrawn-without-skin part's cached lookups and last
-/// palettes go.
-pub fn forget_part(part: Ref) {
+/// A destroyed / redrawn-without-skin part's cached lookups, last palettes,
+/// and deformed-copy mesh slots go. Returns the freed mesh slot indices so
+/// `Renderer::free_skin_slot` can release their GPU buffers and recycle them.
+pub fn forget_part(part: Ref) -> Vec<u32> {
     if let Ok(mut m) = LOOKUPS.lock() {
         m.remove(&part);
     }
     if let Ok(mut m) = LAST.lock() {
-        m.remove(&(part, 0));
-        m.remove(&(part, R15_CLOTHING_TAG));
+        m.retain(|(r, _), _| *r != part);
     }
+    let mut freed = Vec::new();
+    if let Ok(mut s) = SLOTS.lock() {
+        s.retain(|(r, _), (idx, _)| {
+            if *r == part {
+                freed.push(*idx);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    freed
 }
 
 /// FACS offsets (bone name → local frame) from the part's FaceControls.

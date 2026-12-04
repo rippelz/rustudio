@@ -130,6 +130,9 @@ pub fn plan(
         let mut queue = std::collections::VecDeque::from([(top, parent)]);
         while let Some((r, parent)) = queue.pop_front() {
             let Some(inst) = doc.dom.get_by_ref(r) else { continue };
+            if is_local_live_instance(doc, model, r) {
+                continue;
+            }
             if r != top && model.server_id(r).is_some() {
                 // Moved into the new tree (a replaced script's old children).
                 moves.push(r);
@@ -376,6 +379,12 @@ pub fn server_owned(class: &str, name: &str) -> bool {
     if class == "StarterGui" && name == "ShowDevelopmentGui" {
         return true;
     }
+    // Avatar/mesh asset properties not in Roblox's Team Create replication schema.
+    if (matches!(class, "WrapTarget" | "WrapLayer" | "BaseWrap") && name == "HSRContent")
+        || (class == "SpecialMesh" && matches!(name, "LODX" | "LODY"))
+    {
+        return true;
+    }
     let has_wire_alias = rustudio_net::writer::wire_name(name) != name;
     let db = rustudio_core::doc::db();
     if let Some(cls) = db.classes.get(class) {
@@ -450,8 +459,8 @@ pub fn is_local_live_instance(doc: &Document, model: &LiveModel, reference: Ref)
         if instance.parent().is_none() {
             return instance.class.as_str() == "Plugin";
         }
+        let class = instance.class.as_str();
         if instance.parent() == doc.dom.root_ref() {
-            let class = instance.class.as_str();
             if rustudio_core::doc::UNSAVED_SERVICES.contains(&class) {
                 return true;
             }
@@ -460,6 +469,16 @@ pub fn is_local_live_instance(doc: &Document, model: &LiveModel, reference: Ref)
                     descriptor.tags.contains(&ClassTag::Service)
                         && (current == reference || descriptor.tags.contains(&ClassTag::NotReplicated))
                 });
+        }
+        // Non-replicated classes (e.g. Camera / Accessory.ThumbnailCamera) and
+        // anything parented beneath them are never sent to the Team Create server.
+        if model.server_id(current).is_none()
+            && rustudio_core::doc::db()
+                .classes
+                .get(class)
+                .is_some_and(|descriptor| descriptor.tags.contains(&ClassTag::NotReplicated))
+        {
+            return true;
         }
         current = instance.parent();
     }
@@ -963,6 +982,57 @@ mod studio_parity_tests {
             };
             println!("{} {class} {} bytes; wire: {}; writer skipped: {skipped:?}", path(&doc, reference), frame.len(), wire.join(" | "));
         }
+    }
+
+    #[test]
+    fn not_replicated_camera_and_avatar_props_stay_local() {
+        use rbx_dom_weak::InstanceBuilder;
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let mut model = LiveModel::new();
+        model.bind_local(1, doc.dom.root_ref());
+        model.bind_local(2, ws);
+        let acc = doc.insert(ws, InstanceBuilder::new("Accessory").with_name("Hat"));
+        let handle = doc.insert(acc, InstanceBuilder::new("Part").with_name("Handle"));
+        let mesh = doc.insert(
+            handle,
+            InstanceBuilder::new("SpecialMesh")
+                .with_name("Mesh")
+                .with_property("LODX", Variant::Enum(rbx_types::Enum::from_u32(2)))
+                .with_property("LODY", Variant::Enum(rbx_types::Enum::from_u32(2))),
+        );
+        let wrap = doc.insert(
+            handle,
+            InstanceBuilder::new("WrapTarget")
+                .with_name("Wrap")
+                .with_property("HSRContent", Variant::Content(rbx_types::Content::from_uri("rbxassetid://123"))),
+        );
+        let cam = doc.insert(
+            acc,
+            InstanceBuilder::new("Camera")
+                .with_name("ThumbnailCamera")
+                .with_property("CameraSubject", Variant::Ref(handle)),
+        );
+        let mut next = 100u64;
+        let p = plan(&doc, &mut model, &[Mark::Tree(acc)], &mut || {
+            next += 1;
+            Ok(next)
+        });
+        assert!(p.unsynced.is_empty(), "{:?}", p.unsynced);
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        assert!(model.server_id(cam).is_none(), "ThumbnailCamera must stay local");
+        assert!(model.server_id(mesh).is_some());
+        assert!(model.server_id(wrap).is_some());
+        let mesh_op = p.ops.iter().find_map(|o| match o {
+            LiveOp::Create { reference, props, .. } if *reference == mesh => Some(props),
+            _ => None,
+        }).unwrap();
+        assert!(!mesh_op.iter().any(|(n, _)| n == "LODX" || n == "LODY"));
+        let wrap_op = p.ops.iter().find_map(|o| match o {
+            LiveOp::Create { reference, props, .. } if *reference == wrap => Some(props),
+            _ => None,
+        }).unwrap();
+        assert!(!wrap_op.iter().any(|(n, _)| n == "HSRContent"));
     }
 
     #[test]

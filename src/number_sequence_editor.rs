@@ -22,7 +22,7 @@
 use egui::{Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rbx_dom_weak::types::{NumberSequence, NumberSequenceKeypoint, Ref, Variant};
 
-use crate::properties::{fmt_num, TEXT};
+use crate::properties::{fmt_num, text as prop_text};
 
 /// Maximum keypoints allowed by Roblox for a `NumberSequence`.
 pub const MAX_KEYPOINTS: usize = 20;
@@ -618,21 +618,21 @@ impl NumberSequenceEditor {
                 let can_del = self.can_delete_selected();
 
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Time").size(UI_FONT).color(TEXT));
+                    ui.label(egui::RichText::new("Time").size(UI_FONT).color(prop_text()));
                     if let Some(v) = self.num_field(ui, FieldId::Time, sel_kp.time, 54.0, !is_ep) {
                         if self.set_keypoint_time(sel_idx, v) {
                             action = EditorAction::CommitDiscrete(self.sequence());
                         }
                     }
 
-                    ui.label(egui::RichText::new("Value").size(UI_FONT).color(TEXT));
+                    ui.label(egui::RichText::new("Value").size(UI_FONT).color(prop_text()));
                     if let Some(v) = self.num_field(ui, FieldId::Value, sel_kp.value, 58.0, true) {
                         if self.set_keypoint_value(sel_idx, v) {
                             action = EditorAction::CommitDiscrete(self.sequence());
                         }
                     }
 
-                    ui.label(egui::RichText::new("Envelope").size(UI_FONT).color(TEXT));
+                    ui.label(egui::RichText::new("Envelope").size(UI_FONT).color(prop_text()));
                     if let Some(v) = self.num_field(ui, FieldId::Envelope, sel_kp.envelope, 54.0, true) {
                         if self.set_keypoint_envelope(sel_idx, v, true) {
                             action = EditorAction::CommitDiscrete(self.sequence());

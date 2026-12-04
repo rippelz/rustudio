@@ -170,8 +170,8 @@ pub fn draw_source_diff(
     let removed = rows.iter().filter(|r| r.kind == DiffLineKind::Removed).count();
 
     egui::Frame::NONE
-        .fill(theme::PANEL_DARK)
-        .stroke(Stroke::new(1.0, theme::DIVIDER))
+        .fill(theme::panel_dark())
+        .stroke(Stroke::new(1.0, theme::divider()))
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -180,7 +180,7 @@ pub fn draw_source_diff(
                     RichText::new(format!("{left_label} → {right_label}"))
                         .size(11.5)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -215,7 +215,7 @@ pub fn draw_source_diff(
                                 "-",
                                 Color32::from_rgb(255, 165, 165),
                             ),
-                            DiffLineKind::Context => (None, " ", theme::TEXT_DIM),
+                            DiffLineKind::Context => (None, " ", theme::text_dim()),
                         };
                         let w = ui.available_width().max(420.0);
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
@@ -235,7 +235,7 @@ pub fn draw_source_diff(
                             egui::Align2::LEFT_CENTER,
                             format!("{old_s} {new_s} {prefix} "),
                             font.clone(),
-                            theme::TEXT_DIM,
+                            theme::text_dim(),
                         );
                         ui.painter().text(
                             egui::pos2(rect.min.x + 92.0, rect.center().y),
@@ -252,13 +252,13 @@ pub fn draw_source_diff(
 fn small_icon_btn(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 4.0, theme::HOVER_BG);
+        ui.painter().rect_filled(r, 4.0, theme::hover_bg());
     }
     rustudio_engine::ti::paint(
         ui.painter(),
         r.shrink(3.0),
         icon,
-        if resp.hovered() { Color32::WHITE } else { theme::TEXT_DIM },
+        if resp.hovered() { Color32::WHITE } else { theme::text_dim() },
     );
     resp.on_hover_text(tip).clicked()
 }
@@ -280,13 +280,13 @@ pub fn drafts_panel_ui(
 
     // Top compact toolbar
     egui::Frame::NONE
-        .fill(theme::PANEL_DARK)
+        .fill(theme::panel_dark())
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::symmetric(6, 3))
                     .show(ui, |ui| {
@@ -308,9 +308,9 @@ pub fn drafts_panel_ui(
                     let commit_btn = egui::Button::new(
                         RichText::new(format!("Commit All ({})", committable.len()))
                             .size(11.5)
-                            .color(if can_commit_all { Color32::WHITE } else { theme::TEXT_DIM }),
+                            .color(if can_commit_all { Color32::WHITE } else { theme::text_dim() }),
                     )
-                    .fill(if can_commit_all { theme::ACCENT } else { theme::PANEL })
+                    .fill(if can_commit_all { theme::accent() } else { theme::panel() })
                     .corner_radius(4.0);
                     if ui.add_enabled(can_commit_all, commit_btn).clicked() {
                         actions.push(DraftsAction::Commit(committable));
@@ -333,7 +333,7 @@ pub fn drafts_panel_ui(
 
     let sep = ui.available_rect_before_wrap();
     ui.painter()
-        .line_segment([sep.left_top(), sep.right_top()], Stroke::new(1.0, theme::DIVIDER));
+        .line_segment([sep.left_top(), sep.right_top()], Stroke::new(1.0, theme::divider()));
 
     let q = state.filter.trim().to_lowercase();
     let visible: Vec<&DraftEntry> = entries
@@ -352,31 +352,31 @@ pub fn drafts_panel_ui(
                 ui.label(
                     RichText::new("Join a Team Create place to manage script drafts.")
                         .size(12.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             } else if !collab_editing_enabled && entries.is_empty() {
                 ui.label(
                     RichText::new("Live Scripting is active")
                         .size(12.5)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("Script edits sync automatically in real time without drafts.")
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.label(
                     RichText::new("Enable Collaborative Editing in Game Settings → Permissions to use private Drafts.")
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             } else {
                 ui.label(
                     RichText::new("No uncommitted script drafts.")
                         .size(12.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
         });
@@ -392,7 +392,7 @@ pub fn drafts_panel_ui(
                 let mut checked = state.selected.contains(&entry.server_id);
                 let row_resp = egui::Frame::NONE
                     .fill(if state.diff_target == Some(entry.server_id) {
-                        theme::ACTIVE_TAB
+                        theme::active_tab()
                     } else {
                         Color32::TRANSPARENT
                     })
@@ -411,7 +411,7 @@ pub fn drafts_panel_ui(
                             let name_resp = ui
                                 .add(
                                     egui::Label::new(
-                                        RichText::new(&entry.name).size(12.0).color(theme::TEXT),
+                                        RichText::new(&entry.name).size(12.0).color(theme::text()),
                                     )
                                     .sense(Sense::click()),
                                 )
@@ -423,10 +423,10 @@ pub fn drafts_panel_ui(
                             }
 
                             let (status_txt, status_col) = match entry.status {
-                                DraftEntryStatus::Modified => ("Modified", theme::ACCENT),
-                                DraftEntryStatus::Submitted => ("Committing…", theme::TEXT_DIM),
-                                DraftEntryStatus::Conflict => ("Conflict", theme::ERROR),
-                                DraftEntryStatus::DeletedOnServer => ("Deleted", theme::WARN),
+                                DraftEntryStatus::Modified => ("Modified", theme::accent()),
+                                DraftEntryStatus::Submitted => ("Committing…", theme::text_dim()),
+                                DraftEntryStatus::Conflict => ("Conflict", theme::error()),
+                                DraftEntryStatus::DeletedOnServer => ("Deleted", theme::warn()),
                             };
                             ui.label(RichText::new(status_txt).size(11.0).color(status_col));
 
@@ -434,7 +434,7 @@ pub fn drafts_panel_ui(
                                 ui.label(
                                     RichText::new(format!("· {}", entry.peer_editors.join(", ")))
                                         .size(11.0)
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             }
 

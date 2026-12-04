@@ -55,7 +55,6 @@ impl Editor {
             }
         }
         // Plugin installs started here: done when the store isn't busy with them.
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let installing: Vec<u64> = self.toolbox.ui.installing.iter().copied().collect();
             for id in installing {
@@ -174,19 +173,11 @@ impl Editor {
             }
             Ask::GetPlugin { asset } => {
                 if insert_it {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let client = self.game.account.shared_client();
-                        self.plugin_store.install(client, asset.id);
-                        self.toolbox.note_recent(asset.id, asset.type_id);
-                        self.toolbox.ui.installing.insert(asset.id);
-                        self.info(format!("Installing plugin {} \"{}\"…", asset.id, asset.name));
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let _ = asset;
-                        self.warn("Plugins can only be installed in the desktop app.");
-                    }
+                    let client = self.game.account.shared_client();
+                    self.plugin_store.install(client, asset.id);
+                    self.toolbox.note_recent(asset.id, asset.type_id);
+                    self.toolbox.ui.installing.insert(asset.id);
+                    self.info(format!("Installing plugin {} \"{}\"…", asset.id, asset.name));
                 }
             }
             Ask::Paid { asset } => {
@@ -410,33 +401,24 @@ impl Editor {
 
     /// Install: owned → install now; free and not owned → Studio's "Get" dialog.
     pub fn toolbox_install_plugin(&mut self, asset: super::model::Asset) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = asset;
-            self.warn("Plugins can only be installed in the desktop app.");
+        if !self.toolbox.signed_in {
+            self.warn("Sign in to install plugins.");
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if !self.toolbox.signed_in {
-                self.warn("Sign in to install plugins.");
-                return;
-            }
-            let owned = self.toolbox.owned.get(&asset.id).copied().unwrap_or(false);
-            if !owned && !asset.price.is_free() && asset.price != super::model::Price::Unknown {
-                self.toolbox.ask = Some(Ask::Paid { asset });
-                return;
-            }
-            if !owned {
-                self.toolbox.ask = Some(Ask::GetPlugin { asset });
-                return;
-            }
-            let client = self.game.account.shared_client();
-            self.plugin_store.install(client, asset.id);
-            self.toolbox.ui.installing.insert(asset.id);
-            self.toolbox.note_recent(asset.id, asset.type_id);
-            self.info(format!("Installing plugin {} \"{}\"…", asset.id, asset.name));
+        let owned = self.toolbox.owned.get(&asset.id).copied().unwrap_or(false);
+        if !owned && !asset.price.is_free() && asset.price != super::model::Price::Unknown {
+            self.toolbox.ask = Some(Ask::Paid { asset });
+            return;
         }
+        if !owned {
+            self.toolbox.ask = Some(Ask::GetPlugin { asset });
+            return;
+        }
+        let client = self.game.account.shared_client();
+        self.plugin_store.install(client, asset.id);
+        self.toolbox.ui.installing.insert(asset.id);
+        self.toolbox.note_recent(asset.id, asset.type_id);
+        self.info(format!("Installing plugin {} \"{}\"…", asset.id, asset.name));
     }
 
     /// Insert button / click on a card / deep link.
@@ -866,9 +848,9 @@ impl Editor {
         };
         // Preview: a marker at the drop point (and the face for decals).
         let painter = ui.painter_at(rect);
-        painter.circle_stroke(p, 10.0, egui::Stroke::new(2.0, rustudio_engine::theme::SELECT));
+        painter.circle_stroke(p, 10.0, egui::Stroke::new(2.0, rustudio_engine::theme::select()));
         if let Some(a) = self.toolbox.asset(payload.0) {
-            painter.text(p + egui::vec2(14.0, -8.0), egui::Align2::LEFT_BOTTOM, &a.name, egui::FontId::proportional(12.0), rustudio_engine::theme::TEXT);
+            painter.text(p + egui::vec2(14.0, -8.0), egui::Align2::LEFT_BOTTOM, &a.name, egui::FontId::proportional(12.0), rustudio_engine::theme::text());
         }
         let released = ui.ctx().input(|i| i.pointer.any_released() || !i.pointer.primary_down());
         if released || resp.dnd_release_payload::<ToolboxDrag>().is_some() {
@@ -993,10 +975,10 @@ impl Editor {
                     live.last_target = Some(target);
                 }
                 let painter = ui.painter_at(rect);
-                painter.circle_stroke(p, 10.0, egui::Stroke::new(2.0, rustudio_engine::theme::SELECT));
+                painter.circle_stroke(p, 10.0, egui::Stroke::new(2.0, rustudio_engine::theme::select()));
                 if let Some(a) = self.toolbox.asset(d.id) {
                     let text = if a.name.is_empty() { format!("Asset {}", d.id) } else { a.name.clone() };
-                    painter.text(p + egui::vec2(14.0, -8.0), egui::Align2::LEFT_BOTTOM, text, egui::FontId::proportional(12.0), rustudio_engine::theme::TEXT);
+                    painter.text(p + egui::vec2(14.0, -8.0), egui::Align2::LEFT_BOTTOM, text, egui::FontId::proportional(12.0), rustudio_engine::theme::text());
                 }
             }
             self.toolbox_dragger_move(rect, p);

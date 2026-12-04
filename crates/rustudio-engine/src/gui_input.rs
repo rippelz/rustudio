@@ -12,6 +12,15 @@ use rustudio_core::math::Xform;
 use rustudio_core::mech;
 use rustudio_render::scene::{vec3_of, xform_of};
 
+/// Outcome of one frame of Edit-mode direct in-place text editing on a GUI element.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InlineEditResult {
+    /// Updated text to write to `Text` when modified this frame.
+    pub text: Option<String>,
+    /// `Some(true)` = commit (Enter), `Some(false)` = cancel (Escape), `None` = keep editing.
+    pub finish: Option<bool>,
+}
+
 /// The GUI's debugging switches (read once).
 #[derive(Clone, Copy)]
 enum DebugEnv {
@@ -93,6 +102,7 @@ pub(super) struct CacheWith {
     selection_visible: bool,
     atlas: [usize; 2],
     fill: f32,
+    atlas_gen: u64,
     /// Font files and families egui knows: a font added rebuilds egui's
     /// atlas from scratch (glyphs move) at the next frame.
     fonts: (usize, usize),
@@ -593,6 +603,81 @@ impl Gui {
         });
     }
 
+    fn sync_midframe_atlas(
+        &mut self,
+        ctx: &egui::Context,
+        ppp_out: f32,
+        atlas: &mut [usize; 2],
+        atlas_gen: &mut u64,
+        tess: &mut Tessellator,
+        out: &mut [Shape],
+        world_parts: &mut [WorldPart],
+        surface_jobs: &mut [SurfaceJob],
+    ) {
+        let (cur_atlas, cur_fill, cur_gen) = ctx.fonts(|f| {
+            (
+                f.font_image_size(),
+                f.font_atlas_fill_ratio(),
+                f.font_atlas_generation(),
+            )
+        });
+        if cur_atlas == *atlas && cur_gen == *atlas_gen {
+            return;
+        }
+        if cur_gen == *atlas_gen
+            && cur_atlas[0] == atlas[0]
+            && cur_atlas[1] > atlas[1]
+            && (cur_atlas[1] / atlas[1].max(1)).is_power_of_two()
+            && cur_atlas[1] % atlas[1].max(1) == 0
+        {
+            let s = atlas[1] as f32 / cur_atlas[1] as f32;
+            for shape in out.iter_mut() {
+                if let Shape::Mesh(m) = shape {
+                    if m.texture_id == egui::TextureId::default() {
+                        for v in &mut Arc::make_mut(m).vertices {
+                            v.uv.y *= s;
+                        }
+                    }
+                }
+            }
+            for part in world_parts.iter_mut() {
+                if let WorldPart::Batches(batches) = part {
+                    for b in batches.iter_mut() {
+                        if b.texture == Some(egui::TextureId::default()) {
+                            for v in &mut b.vertices {
+                                v.uv[1] *= s;
+                            }
+                        }
+                    }
+                }
+            }
+            for job in surface_jobs.iter_mut() {
+                for (_, m) in &mut job.items {
+                    if m.texture_id == egui::TextureId::default() {
+                        for v in &mut Arc::make_mut(m).vertices {
+                            v.uv.y *= s;
+                        }
+                    }
+                }
+            }
+            self.rescale_font_uvs(s);
+            self.cache_with.atlas = cur_atlas;
+            self.cache_with.fill = cur_fill;
+        } else if cur_gen != *atlas_gen {
+            self.memo.clear();
+            self.cache.clear();
+            self.clear_billboard_canvases();
+            self.text_fit.clear_galleys();
+            self.cache_with.atlas = cur_atlas;
+            self.cache_with.fill = cur_fill;
+            self.cache_with.atlas_gen = cur_gen;
+            ctx.request_repaint();
+        }
+        *atlas = cur_atlas;
+        *atlas_gen = cur_gen;
+        *tess = Tessellator::new(ppp_out, TessellationOptions::default(), cur_atlas, Vec::new());
+    }
+
     fn clear_billboard_canvases(&mut self) {
         self.billboard_canvases.clear();
         self.billboard_archive_owner.clear();
@@ -682,9 +767,14 @@ impl Gui {
     /// touches (hover / press / focus / selection), or all (font atlas).
     fn cache_check(&mut self, ctx: &egui::Context, d: &Document, render_state: Option<&egui_wgpu::RenderState>) {
         let ppp = ctx.pixels_per_point();
-        let (atlas, fill, fonts) = ctx.fonts(|f| {
+        let (atlas, fill, atlas_gen, fonts) = ctx.fonts(|f| {
             let defs = f.definitions();
-            (f.font_image_size(), f.font_atlas_fill_ratio(), (defs.font_data.len(), defs.families.len()))
+            (
+                f.font_image_size(),
+                f.font_atlas_fill_ratio(),
+                f.font_atlas_generation(),
+                (defs.font_data.len(), defs.families.len()),
+            )
         });
         let gs = d.find_child(d.dom.root_ref(), "GuiService");
         let selected = gs.and_then(|gs| match d.prop(gs, "SelectedObject") {
@@ -705,6 +795,7 @@ impl Gui {
             selection_visible,
             atlas,
             fill,
+            atlas_gen,
             fonts,
             ppp,
         };
@@ -743,6 +834,7 @@ impl Gui {
         // power-of-two ratio gives, bit for bit, what tessellating again
         // would. Everything else stays kept.
         let grew = was.atlas[0] != 0
+            && atlas_gen == was.atlas_gen
             && atlas[0] == was.atlas[0]
             && atlas[1] > was.atlas[1]
             && (atlas[1] / was.atlas[1].max(1)).is_power_of_two()
@@ -765,14 +857,14 @@ impl Gui {
             egui_wgpu::prewarm::drop_except(&[font_atlas_key(w, h), mip_copy_key(w, h), font_atlas_key(w, h * 2), mip_copy_key(w, h * 2)]);
         }
         // (egui's atlas grew wider, or started over: glyph UVs moved)
-        if !grew && (atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp) {
+        if !grew && (atlas_gen != was.atlas_gen || atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp) {
             rustudio_core::bench::add("gui_atlas_reset", 0.0, 1);
             if std::env::var_os("RUSTUDIO_ATLAS_TRACE").is_some() {
-                eprintln!("[atlas] {:?} -> {:?} fill {} -> {} fonts {:?} -> {:?}", was.atlas, atlas, was.fill, fill, was.fonts, fonts);
+                eprintln!("[atlas] {:?} -> {:?} fill {} -> {} gen {} -> {} fonts {:?} -> {:?}", was.atlas, atlas, was.fill, fill, was.atlas_gen, atlas_gen, was.fonts, fonts);
             }
             if fonts != was.fonts || ppp != was.ppp {
                 self.text_fit = Default::default();
-            } else if atlas[0] != was.atlas[0] || fill < was.fill {
+            } else if atlas_gen != was.atlas_gen || atlas[0] != was.atlas[0] || fill < was.fill {
                 // Height growth changes normalized mesh UVs below, but not
                 // the pixel coordinates stored by the galleys.
                 self.text_fit.clear_galleys();
@@ -1193,7 +1285,7 @@ impl Gui {
         drop(place);
 
         // (No prepared discs: they only speed up small circles.)
-        let atlas = ctx.fonts(|f| f.font_image_size());
+        let (mut atlas, mut atlas_gen) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_generation()));
         // The renderer's reverse-Z projection: the depth the world GUI pass tests.
         let view_proj_rz = inp.cam.view_proj_reverse_z(rect);
         let mut tess = Tessellator::new(
@@ -1606,6 +1698,19 @@ impl Gui {
                     if global_z {
                         items.sort_by_key(|i| (i.z, i.seq));
                     }
+                    // Walking this root may have rasterized new glyphs and grown
+                    // the font atlas taller mid-frame: refresh `tess` and rescale
+                    // earlier meshes from this frame before tessellating `items`.
+                    self.sync_midframe_atlas(
+                        ctx,
+                        ppp_out,
+                        &mut atlas,
+                        &mut atlas_gen,
+                        &mut tess,
+                        &mut out,
+                        &mut world_parts,
+                        &mut surface_jobs,
+                    );
                     let _tess = rustudio_core::bench::scope("gui_tessellate");
                     let mut citems = Vec::with_capacity(items.len());
                     for it in &items {
@@ -1832,6 +1937,7 @@ impl Gui {
         // Native Humanoid overhead nameplates and health bars (depth-tested
         // 3D billboards anchored 1.5 studs above each character's Head).
         if inp.roots == Roots::View && !self.humanoid_roots.is_empty() {
+            let humanoids_start = world_parts.len();
             self.append_humanoid_billboards(
                 ctx,
                 &mut inp,
@@ -1840,6 +1946,19 @@ impl Gui {
                 &view_proj,
                 &view_proj_rz,
                 &mut world_parts,
+            );
+            // If humanoid nameplate glyph rasterization grew the font atlas,
+            // rescale earlier roots from this frame (humanoid billboards were
+            // already tessellated against the post-layout atlas size).
+            self.sync_midframe_atlas(
+                ctx,
+                ppp_out,
+                &mut atlas,
+                &mut atlas_gen,
+                &mut tess,
+                &mut out,
+                &mut world_parts[..humanoids_start],
+                &mut surface_jobs,
             );
         }
         // The world SurfaceGuis' kept meshes (the GPU places them), then
@@ -2034,7 +2153,16 @@ impl Gui {
             } else {
                 Vec::new()
             };
-            let top = under.iter().rev().find(|h| h.sink).cloned();
+            let top_sink = under.iter().rev().find(|h| h.sink).cloned();
+            // `GuiObject.Active` on a non-interactive object (e.g. a hover Frame
+            // inside an ImageButton) sinks world input without blocking GuiButton
+            // or TextBox clicks underneath it.
+            let top = under
+                .iter()
+                .rev()
+                .find(|h| h.button || h.textbox)
+                .cloned()
+                .or(top_sink);
             let top_scroll = under
                 .iter()
                 .rev()
@@ -2342,8 +2470,17 @@ impl Gui {
                 .collect(),
             None => Vec::new(),
         };
-        let top = under.iter().rev().find(|h| h.sink).cloned();
-        self.last_over_sink = top.is_some();
+        let top_sink = under.iter().rev().find(|h| h.sink).cloned();
+        // `GuiObject.Active` on a non-interactive object (e.g. a hover Frame
+        // inside an ImageButton) sinks world input without blocking GuiButton
+        // or TextBox clicks underneath it.
+        let top = under
+            .iter()
+            .rev()
+            .find(|h| h.button || h.textbox)
+            .cloned()
+            .or_else(|| top_sink.clone());
+        self.last_over_sink = top_sink.is_some();
         self.last_wheel_sunk = false;
         // GUI coordinates: from the view's top-left, below the top bar inset (as InputObject.Position).
         let inset = self.input_inset.unwrap_or(mech::GUI_TOP_INSET);
@@ -3168,6 +3305,315 @@ impl Gui {
             .map(|h| h.r)
     }
 
+    /// All drawn GuiObjects under a screen point, topmost first (used by
+    /// Alt+Click click-through cycling in the edit viewport).
+    pub fn objects_at(&self, p: Pos2) -> Vec<Ref> {
+        let p = self.pointer_map.map_or(p, |m| m * p);
+        let mut out = Vec::new();
+        for h in self.hits.iter().rev() {
+            if h.painted
+                && point_in_quad(&h.quad, p)
+                && h.clip.is_none_or(|c| point_in_quad(&c, p))
+                && !out.contains(&h.r)
+            {
+                out.push(h.r);
+            }
+        }
+        out
+    }
+
+    /// Maps a canvas-space position `canvas_p` into a 1-based UTF-8 byte offset inside `tb`'s text.
+    pub fn textbox_pos_from_canvas(&self, tb: Ref, canvas_p: Pos2) -> Option<usize> {
+        let layout = self.tb_layouts.get(&tb)?;
+        if layout.is_placeholder || layout.text.is_empty() {
+            return Some(1);
+        }
+        let local_p = if layout.aff.is_id() {
+            canvas_p
+        } else {
+            layout.aff.inverse().map_or(canvas_p, |inv| inv.apply(canvas_p))
+        };
+        let rel = local_p - layout.text_origin;
+        let cc = layout.galley.cursor_from_pos(rel);
+        let char_idx: usize = cc.index.into();
+        let byte_pos = layout
+            .text
+            .char_indices()
+            .nth(char_idx)
+            .map(|(b, _)| b)
+            .unwrap_or(layout.text.len());
+        Some(byte_pos + 1)
+    }
+
+    /// Focuses a `TextBox`, `TextLabel`, or `TextButton` for Edit-mode direct in-place text editing.
+    pub fn focus_inline_edit(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        r: Ref,
+        click_canvas: Option<Pos2>,
+        select_all: bool,
+    ) {
+        let text = text_prop(doc, r, "Text");
+        let now_s = ui_time(ctx);
+        self.focus = Some(r);
+        self.tb_blink = now_s;
+        self.tb_held_key = None;
+        if select_all {
+            self.tb_cursor = (text.len() + 1) as i32;
+            self.tb_sel = if text.is_empty() { -1 } else { 1 };
+            self.tb_selecting = None;
+        } else if let Some(p) = click_canvas {
+            let pos = self.textbox_pos_from_canvas(r, p).unwrap_or(text.len() + 1);
+            self.tb_cursor = pos as i32;
+            self.tb_sel = -1;
+            self.tb_selecting = ctx.input(|i| i.pointer.primary_down()).then_some(r);
+        } else {
+            self.tb_cursor = (text.len() + 1) as i32;
+            self.tb_sel = -1;
+            self.tb_selecting = None;
+        }
+        let mut sh = super::share();
+        sh.focus = Some(r);
+        sh.tb_cursor.insert(r, self.tb_cursor);
+        sh.tb_sel.insert(r, self.tb_sel);
+        ctx.request_repaint();
+    }
+
+    /// Clears Edit-mode direct in-place text editing focus.
+    pub fn blur_inline_edit(&mut self, r: Ref) {
+        if self.focus == Some(r) {
+            self.focus = None;
+            self.tb_cursor = -1;
+            self.tb_sel = -1;
+            self.tb_selecting = None;
+            self.tb_held_key = None;
+        }
+        let mut sh = super::share();
+        if sh.focus == Some(r) {
+            sh.focus = None;
+        }
+        sh.tb_cursor.remove(&r);
+        sh.tb_sel.remove(&r);
+    }
+
+    /// Applies mouse click / double-click / drag selection inside an Edit-mode inline-edited element.
+    pub fn inline_edit_pointer(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        r: Ref,
+        canvas_p: Pos2,
+        pressed: bool,
+        double_clicked: bool,
+        dragging: bool,
+        shift: bool,
+    ) {
+        if self.focus != Some(r) {
+            return;
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.tb_selecting = None;
+        }
+        let Some(pos) = self.textbox_pos_from_canvas(r, canvas_p) else {
+            return;
+        };
+        let cur_text = text_prop(doc, r, "Text");
+        let mut st = textbox::TextBoxState {
+            text: cur_text,
+            cursor: self.tb_cursor.max(1),
+            selection_start: self.tb_sel,
+            focused: true,
+            editable: true,
+            multi_line: true,
+            clear_text_on_focus: false,
+        };
+        let act = if double_clicked {
+            self.tb_selecting = None;
+            Some(textbox::EditAction::DoubleClickAt { pos })
+        } else if pressed {
+            self.tb_selecting = Some(r);
+            Some(textbox::EditAction::ClickAt { pos, shift })
+        } else if dragging && self.tb_selecting == Some(r) {
+            Some(textbox::EditAction::DragTo { pos })
+        } else {
+            None
+        };
+        if let Some(act) = act {
+            let out = st.apply(act);
+            if out.changed_cursor || out.changed_selection {
+                self.tb_cursor = st.cursor;
+                self.tb_sel = st.selection_start;
+                self.tb_blink = ui_time(ctx);
+                let mut sh = super::share();
+                sh.tb_cursor.insert(r, st.cursor);
+                sh.tb_sel.insert(r, st.selection_start);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Processes one frame of keyboard input for Edit-mode direct in-place text editing.
+    pub fn inline_edit_keyboard(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        r: Ref,
+        multi_line: bool,
+    ) -> InlineEditResult {
+        if self.focus != Some(r) {
+            return InlineEditResult::default();
+        }
+        let now_s = ui_time(ctx);
+        let cur_text = text_prop(doc, r, "Text");
+        if self.tb_cursor < 1 || (self.tb_cursor - 1) as usize > cur_text.len() {
+            self.tb_cursor = (cur_text.len() + 1) as i32;
+        }
+        if self.tb_sel > (cur_text.len() + 1) as i32 {
+            self.tb_sel = (cur_text.len() + 1) as i32;
+        }
+        let mut state = textbox::TextBoxState {
+            text: cur_text,
+            cursor: self.tb_cursor,
+            selection_start: self.tb_sel,
+            focused: true,
+            editable: true,
+            multi_line,
+            clear_text_on_focus: false,
+        };
+
+        let raw_events: Vec<egui::Event> = ctx.input(|i| i.raw.events.clone());
+        let saw_copy_ev = raw_events.iter().any(|e| matches!(e, egui::Event::Copy));
+        let saw_cut_ev = raw_events.iter().any(|e| matches!(e, egui::Event::Cut));
+        let saw_paste_ev = raw_events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+
+        let mut finish: Option<bool> = None;
+        let key_to_action = |key: egui::Key, mods: egui::Modifiers, repeat: bool, clip: &str| -> Option<textbox::EditAction> {
+            let cmd = mods.ctrl || mods.command;
+            let word = cmd || (cfg!(target_os = "macos") && mods.alt);
+            let shift = mods.shift;
+            match key {
+                egui::Key::ArrowLeft => Some(textbox::EditAction::Left { shift, word }),
+                egui::Key::ArrowRight => Some(textbox::EditAction::Right { shift, word }),
+                egui::Key::ArrowUp => Some(textbox::EditAction::Up { shift }),
+                egui::Key::ArrowDown => Some(textbox::EditAction::Down { shift }),
+                egui::Key::Home => Some(textbox::EditAction::Home { shift }),
+                egui::Key::End => Some(textbox::EditAction::End { shift }),
+                egui::Key::Backspace => Some(textbox::EditAction::Backspace { word }),
+                egui::Key::Delete => Some(textbox::EditAction::Delete { word }),
+                egui::Key::Enter => (!repeat || multi_line).then_some(textbox::EditAction::Enter),
+                egui::Key::Escape => (!repeat).then_some(textbox::EditAction::Escape),
+                egui::Key::A if cmd && !mods.alt => Some(textbox::EditAction::SelectAll),
+                egui::Key::C if cmd && !mods.alt && !shift && !saw_copy_ev => Some(textbox::EditAction::Copy),
+                egui::Key::X if cmd && !mods.alt && !shift && !saw_cut_ev => Some(textbox::EditAction::Cut),
+                egui::Key::V if cmd && !mods.alt && !shift && !saw_paste_ev => {
+                    Some(textbox::EditAction::Paste(clip.to_string()))
+                }
+                _ => None,
+            }
+        };
+        let is_repeatable = |key: egui::Key| {
+            matches!(
+                key,
+                egui::Key::ArrowLeft
+                    | egui::Key::ArrowRight
+                    | egui::Key::ArrowUp
+                    | egui::Key::ArrowDown
+                    | egui::Key::Backspace
+                    | egui::Key::Delete
+            )
+        };
+
+        let mut actions: Vec<textbox::EditAction> = Vec::new();
+        for e in &raw_events {
+            match e {
+                egui::Event::Copy => actions.push(textbox::EditAction::Copy),
+                egui::Event::Cut => actions.push(textbox::EditAction::Cut),
+                egui::Event::Paste(s) => actions.push(textbox::EditAction::Paste(s.clone())),
+                egui::Event::Text(t) => {
+                    let clean: String = t
+                        .chars()
+                        .filter(|c| !c.is_control() || *c == '\t' || (*c == '\n' && multi_line))
+                        .collect();
+                    if !clean.is_empty() {
+                        actions.push(textbox::EditAction::InsertText(clean));
+                    }
+                }
+                egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => {
+                    if *key == egui::Key::Enter && multi_line && (modifiers.ctrl || modifiers.command) {
+                        finish = Some(true);
+                        break;
+                    }
+                    if *key == egui::Key::Enter && !multi_line && modifiers.shift {
+                        actions.push(textbox::EditAction::InsertText("\n".to_string()));
+                        continue;
+                    }
+                    if *repeat {
+                        if let Some(held) = self.tb_held_key.as_mut() {
+                            held.4 = true;
+                        }
+                    } else if is_repeatable(*key) {
+                        self.tb_held_key = Some((*key, *modifiers, now_s, now_s, false));
+                    }
+                    if let Some(act) = key_to_action(*key, *modifiers, *repeat, &self.tb_clipboard) {
+                        actions.push(act);
+                    }
+                }
+                egui::Event::Key { key, pressed: false, .. } => {
+                    if self.tb_held_key.is_some_and(|(hk, ..)| hk == *key) {
+                        self.tb_held_key = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if finish.is_none() {
+            if let Some((hk, hmods, pressed_at, last_rep, saw_os_rep)) = self.tb_held_key {
+                if !saw_os_rep && (now_s - pressed_at) >= 0.40 && (now_s - last_rep) >= 0.033 {
+                    self.tb_held_key = Some((hk, hmods, pressed_at, now_s, false));
+                    if let Some(act) = key_to_action(hk, hmods, true, &self.tb_clipboard) {
+                        actions.push(act);
+                    }
+                }
+            }
+        }
+
+        let mut text_changed = false;
+        for act in actions {
+            let out = state.apply(act);
+            if let Some(copied) = out.copied {
+                self.tb_clipboard = copied.clone();
+                ctx.copy_text(copied);
+            }
+            if let Some(enter) = out.lost_focus {
+                finish = Some(enter);
+                break;
+            }
+            if out.changed_text {
+                text_changed = true;
+            }
+            if out.changed_cursor || out.changed_selection || out.changed_text {
+                self.tb_cursor = state.cursor;
+                self.tb_sel = state.selection_start;
+                self.tb_blink = now_s;
+                let mut sh = super::share();
+                sh.tb_cursor.insert(r, state.cursor);
+                sh.tb_sel.insert(r, state.selection_start);
+                ctx.request_repaint();
+            }
+        }
+
+        if finish.is_some() {
+            ctx.request_repaint();
+        }
+
+        InlineEditResult {
+            text: text_changed.then_some(state.text),
+            finish,
+        }
+    }
+
     /// Screen centre of a drawn GuiObject (the self-test clicks there).
     pub fn screen_center(&self, r: Ref) -> Option<Pos2> {
         let h = self.hits.iter().find(|h| h.r == r)?;
@@ -3367,7 +3813,10 @@ impl Gui {
         });
         let width = rect.width().max(1.0);
         let height = rect.height().max(1.0);
-        let mut world_part: Vec<rustudio_render::world_gui::GuiBatch> = Vec::new();
+        // Pass 1: lay out all nameplate galleys before reading the final font
+        // atlas dimensions so an atlas resize during entry N doesn't leave
+        // entries 0..N-1 tessellated with stale UVs.
+        let mut laid_out: Vec<(f32, f32, Vec<Shape>)> = Vec::with_capacity(entries.len());
         for e in entries {
             let clip_rz = *view_proj_rz * e.anchor.extend(1.0);
             let depth = if clip_rz.w <= 1e-6 { 1.0 } else { clip_rz.z / clip_rz.w };
@@ -3439,15 +3888,18 @@ impl Gui {
                     ));
                 }
             }
-            // Refresh the tessellator's font atlas dimensions after layout_job
-            // so newly rasterized glyphs on frame 1 or atlas resize have valid UVs.
-            let atlas = ctx.fonts(|f| f.font_image_size());
-            let mut local_tess = Tessellator::new(
-                ppp_out,
-                TessellationOptions::default(),
-                atlas,
-                Vec::new(),
-            );
+            laid_out.push((depth, e.cam_dist, shapes));
+        }
+        // Pass 2: tessellate all laid-out billboards with the final font atlas size.
+        let atlas = ctx.fonts(|f| f.font_image_size());
+        let mut local_tess = Tessellator::new(
+            ppp_out,
+            TessellationOptions::default(),
+            atlas,
+            Vec::new(),
+        );
+        let mut world_part: Vec<rustudio_render::world_gui::GuiBatch> = Vec::new();
+        for (depth, cam_dist, shapes) in laid_out {
             for shape in shapes {
                 let mut mesh = Mesh::default();
                 local_tess.tessellate_shape(shape, &mut mesh);
@@ -3463,7 +3915,7 @@ impl Gui {
                     uv: [v.uv.x, v.uv.y],
                     color: v.color.to_array(),
                     light: [1.0; 3],
-                    dist: e.cam_dist,
+                    dist: cam_dist,
                     alpha_mul: 1.0,
                     ..Default::default()
                 });
@@ -4642,5 +5094,105 @@ mod device_screen_tests {
         d.set_prop_live(players, "LocalPlayer".into(), Variant::Ref(lp));
         d.set_prop_live(lp, "Character".into(), Variant::Ref(npc));
         assert_eq!(draw_once(&mut gui, &d), 0, "LocalPlayer's own Humanoid nameplate must be hidden");
+    }
+
+    #[test]
+    fn active_child_frame_does_not_block_parent_button_clicks() {
+        let mut d = Document::new_place();
+        let root = d.dom.root_ref();
+        let cg = d
+            .find_child(root, "CoreGui")
+            .unwrap_or_else(|| d.insert(root, InstanceBuilder::new("CoreGui").with_name("CoreGui")));
+        let sg = d.insert(cg, InstanceBuilder::new("ScreenGui").with_name("MenuGui"));
+        let btn = d.insert(
+            sg,
+            InstanceBuilder::new("ImageButton")
+                .with_name("ThemeButton")
+                .with_property("Active", Variant::Bool(true))
+                .with_property("Position", Variant::UDim2(UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20))))
+                .with_property("Size", Variant::UDim2(UDim2::new(UDim::new(0.0, 80), UDim::new(0.0, 30)))),
+        );
+        let _hover = d.insert(
+            btn,
+            InstanceBuilder::new("Frame")
+                .with_name("Hover")
+                .with_property("Active", Variant::Bool(true))
+                .with_property("Size", Variant::UDim2(UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))),
+        );
+
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let cam = Camera::default();
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        gui.input_inset = Some(0.0);
+        gui.sync_roots(&mut d);
+        let mut store = AssetStore::default();
+        let click_pos = Pos2::new(60.0, 35.0);
+
+        let mut step = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(rect);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show_inside(ui, |ui| {
+                        let resp = ui.interact(rect, egui::Id::new("view"), egui::Sense::click_and_drag());
+                        let mut painter = ui.painter().clone();
+                        painter.set_clip_rect(rect);
+                        gui.draw(
+                            ui.ctx(),
+                            &painter,
+                            DrawIn {
+                                render_state: None,
+                                doc: &d,
+                                cam: &cam,
+                                rect,
+                                store: &mut store,
+                                doc_dir: None,
+                                playing: false,
+                                fixed_step: true,
+                                roots: Roots::CoreGui,
+                            },
+                        );
+                        gui.input(ui.ctx(), &resp, rect);
+                    });
+            });
+            out.textures_delta.clear();
+            std::mem::take(&mut gui.events)
+        };
+
+        // Warm up egui's response hover registration and hover the button first.
+        let _ = step(vec![egui::Event::PointerMoved(click_pos)]);
+        let _ = step(vec![egui::Event::PointerMoved(click_pos)]);
+
+        // Press then release over the button while its Active=true Hover Frame covers it.
+        let down_events = step(vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(
+            down_events.iter().any(|e| matches!(e, GuiEvent::Fire(r, "MouseButton1Down", _) if *r == btn)),
+            "Active=true child Frame must not block MouseButton1Down on parent ImageButton: {down_events:?}"
+        );
+
+        let up_events = step(vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(
+            up_events.iter().any(|e| matches!(e, GuiEvent::Fire(r, "MouseButton1Click", _) if *r == btn)),
+            "Active=true child Frame must not block MouseButton1Click on parent ImageButton: {up_events:?}"
+        );
     }
 }

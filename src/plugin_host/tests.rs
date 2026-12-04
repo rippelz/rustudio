@@ -445,6 +445,37 @@ fn selection_changes_announce_after_the_caller_yields() {
 }
 
 #[test]
+fn selection_changed_does_not_fire_handlers_connected_after_set() {
+    temp_data();
+    let mut doc = Document::new_place();
+    let ws = doc.workspace().unwrap();
+    let a = doc.insert(ws, InstanceBuilder::new("Part").with_name("A"));
+    doc.selection = vec![a];
+    let mut h = PluginHost::default();
+    h.load(source(
+        "CaptureMouse",
+        r#"
+        local S = game:GetService("Selection")
+        local before_n, after_n = 0, 0
+        S.SelectionChanged:Connect(function() before_n += 1 end)
+        S:Set({})
+        -- Moon Animator's Window:CaptureMouse connects SelectionChanged right after Selection:Set({})
+        -- and calls ReleaseFocus() when it fires; it must not observe its own preceding Set({}).
+        S.SelectionChanged:Connect(function() after_n += 1 end)
+        task.spawn(function()
+            task.wait()
+            task.wait()
+            print("counts", before_n, after_n)
+        end)
+        "#,
+    ))
+    .unwrap();
+    frames(&mut h, &mut doc, 4);
+    let out = lines(&mut h);
+    assert!(has(&out, "counts 1 0"), "{out:#?}");
+}
+
+#[test]
 fn activation_is_one_plugin_at_a_time() {
     temp_data();
     let mut doc = Document::new_place();
@@ -1138,6 +1169,7 @@ fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen()
             rig_builder: ToolImpl::Roblox,
             material_picker: ToolImpl::Roblox,
             animation_editor: ToolImpl::Roblox,
+            ui_editor: ToolImpl::Roblox,
         };
         h.load_builtin_dir_with_choices(&dir, None, choices);
         frames(&mut h, &mut doc, 3);
@@ -1231,6 +1263,7 @@ fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen()
             BuiltinTool::RigBuilder => choices.rig_builder = ToolImpl::Roblox,
             BuiltinTool::MaterialPicker => choices.material_picker = ToolImpl::Roblox,
             BuiltinTool::AnimationEditor => choices.animation_editor = ToolImpl::Roblox,
+            BuiltinTool::UiEditor => choices.ui_editor = ToolImpl::Roblox,
         }
         let mut doc = Document::new_place();
         let mut h = PluginHost::default();
@@ -1697,9 +1730,10 @@ fn all_nine_rust_builtin_suite_plugins_register_toggle_and_coordinate_with_choic
         builtin_suite::VIEW_SELECTOR_ID,
         builtin_suite::MATERIAL_PICKER_ID,
         builtin_suite::DRAGGERS_ID,
+        builtin_suite::UI_EDITOR_ID,
     ];
     let registered: Vec<&str> = host.native().registered().map(|m| m.id).collect();
-    assert_eq!(registered.len(), expected.len(), "expected all 9 native Rust suite plugins");
+    assert_eq!(registered.len(), expected.len(), "expected all 10 native Rust suite plugins");
     for id in expected {
         assert!(host.native().has_factory(id), "missing factory for {id}");
     }
@@ -1721,7 +1755,7 @@ fn all_nine_rust_builtin_suite_plugins_register_toggle_and_coordinate_with_choic
         assert!(host.native().is_loaded(id), "{id} should reload when re-enabled");
     }
 
-    // Switching all Roblox-backed BuiltinTools to Roblox unloads the 7
+    // Switching all Roblox-backed BuiltinTools to Roblox unloads the 8
     // duplicated native Rust tools while keeping Command Bar & Asset Manager.
     let all_roblox = BuiltinToolChoices {
         plugins_enabled: true,
@@ -1732,6 +1766,7 @@ fn all_nine_rust_builtin_suite_plugins_register_toggle_and_coordinate_with_choic
         rig_builder: ToolImpl::Roblox,
         material_picker: ToolImpl::Roblox,
         animation_editor: ToolImpl::Roblox,
+        ui_editor: ToolImpl::Roblox,
     };
     host.sync_native_builtins(all_roblox, None);
     for id in [
@@ -1742,6 +1777,7 @@ fn all_nine_rust_builtin_suite_plugins_register_toggle_and_coordinate_with_choic
         builtin_suite::VIEW_SELECTOR_ID,
         builtin_suite::MATERIAL_PICKER_ID,
         builtin_suite::DRAGGERS_ID,
+        builtin_suite::UI_EDITOR_ID,
     ] {
         assert!(!host.native().is_loaded(id), "{id} should unload when switched to Roblox");
     }

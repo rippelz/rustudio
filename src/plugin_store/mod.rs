@@ -25,13 +25,17 @@
 //! rustudio's root is `<data>/rustudio` (crates/rustudio-core/src/paths.rs): `Plugins/` (unless
 //! Studio Settings > Plugins Dir points elsewhere) and `<userId>/InstalledPlugins/`.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod import;
 pub mod manager;
 pub mod permissions;
 pub mod runtime;
 pub mod ui;
 pub mod watcher;
+#[cfg(target_arch = "wasm32")]
+pub mod web_fs;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -158,6 +162,11 @@ pub struct Store {
 
 /// rustudio's data root (`<data>/rustudio`), or `RUSTUDIO_PLUGIN_ROOT`.
 pub fn default_root() -> PathBuf {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return PathBuf::from("/web-plugins");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     std::env::var_os("RUSTUDIO_PLUGIN_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| rustudio_core::paths::data().join("rustudio"))
@@ -166,12 +175,19 @@ pub fn default_root() -> PathBuf {
 /// The local Plugins folder: Studio Settings > Plugins Dir (default
 /// `<root>/Plugins`), or `<RUSTUDIO_PLUGIN_ROOT>/Plugins`.
 pub fn default_plugins_dir() -> PathBuf {
-    if let Some(r) = std::env::var_os("RUSTUDIO_PLUGIN_ROOT") {
-        return PathBuf::from(r).join("Plugins");
+    #[cfg(target_arch = "wasm32")]
+    {
+        return PathBuf::from("/web-plugins/Plugins");
     }
-    match crate::studio_settings::get("Studio", "PluginsDir") {
-        Some(crate::studio_settings::Val::Str(s)) if !s.is_empty() => PathBuf::from(s),
-        _ => default_root().join("Plugins"),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(r) = std::env::var_os("RUSTUDIO_PLUGIN_ROOT") {
+            return PathBuf::from(r).join("Plugins");
+        }
+        match crate::studio_settings::get("Studio", "PluginsDir") {
+            Some(crate::studio_settings::Val::Str(s)) if !s.is_empty() => PathBuf::from(s),
+            _ => default_root().join("Plugins"),
+        }
     }
 }
 
@@ -179,6 +195,7 @@ pub fn default_plugins_dir() -> PathBuf {
 /// the cached profile of the keyring's session, else 0 (signed out).
 /// `RUSTUDIO_PLUGIN_USER` overrides.
 pub fn current_user_id() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(u) = std::env::var("RUSTUDIO_PLUGIN_USER").ok().and_then(|v| v.parse().ok()) {
         return u;
     }
@@ -195,6 +212,8 @@ pub fn is_plugin_file_at(p: &Path, top: bool) -> bool {
     let hidden = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
     !hidden && match ext_of(p).as_str() {
         "lua" => true,
+        #[cfg(target_arch = "wasm32")]
+        "luau" => true,
         "rbxm" | "rbxmx" => top,
         _ => false,
     }
@@ -208,22 +227,35 @@ pub fn is_plugin_file(p: &Path) -> bool {
 /// (measured in Studio, run 2): every `.lua` at any depth sorted by path
 /// case-insensitively, then the top-level `.rbxmx`, then the top-level `.rbxm`.
 pub fn scan_local(dir: &Path) -> Vec<PathBuf> {
-    fn walk(d: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-        let Ok(rd) = std::fs::read_dir(d) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            let hidden = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
-            match std::fs::metadata(&p) {
-                Ok(m) if m.is_dir() && !hidden && depth < 16 => walk(&p, out, depth + 1),
-                Ok(m) if m.is_file() && is_plugin_file_at(&p, depth == 0) => out.push(p),
-                _ => {}
+    let mut out = Vec::new();
+    #[cfg(target_arch = "wasm32")]
+    {
+        for p in web_fs::list_under(dir) {
+            let rel = p.strip_prefix(dir).unwrap_or(&p);
+            let top = rel.components().count() <= 1;
+            if is_plugin_file_at(&p, top) {
+                out.push(p);
             }
         }
     }
-    let mut out = Vec::new();
-    walk(dir, &mut out, 0);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+            let Ok(rd) = std::fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                let hidden = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+                match std::fs::metadata(&p) {
+                    Ok(m) if m.is_dir() && !hidden && depth < 16 => walk(&p, out, depth + 1),
+                    Ok(m) if m.is_file() && is_plugin_file_at(&p, depth == 0) => out.push(p),
+                    _ => {}
+                }
+            }
+        }
+        walk(dir, &mut out, 0);
+    }
     let rank = |p: &PathBuf| match ext_of(p).as_str() {
-        "lua" => 0,
+        "lua" | "luau" => 0,
         "rbxmx" => 1,
         _ => 2,
     };
@@ -255,10 +287,20 @@ impl Store {
 
     pub fn open(root: PathBuf, plugins_dir: PathBuf, user_id: u64) -> Store {
         let mut s = Store { root, plugins_dir, user_id, meta: Metadata::default() };
-        s.meta = std::fs::read(s.metadata_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let key = format!("rustudio.plugin_meta.v1.{user_id}");
+            s.meta = web_fs::local_storage_get(&key)
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.meta = std::fs::read(s.metadata_path())
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+        }
         s
     }
 
@@ -271,15 +313,26 @@ impl Store {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let p = self.metadata_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.meta).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, p)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let key = format!("rustudio.plugin_meta.v1.{}", self.user_id);
+            let json = serde_json::to_string(&self.meta).map_err(std::io::Error::other)?;
+            web_fs::local_storage_set(&key, &json).map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let p = self.metadata_path();
+            std::fs::create_dir_all(p.parent().unwrap())?;
+            let tmp = p.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.meta).map_err(std::io::Error::other)?)?;
+            std::fs::rename(tmp, p)
+        }
     }
 
     /// Creates the local Plugins folder (Plugins Folder button).
     pub fn ensure_plugins_dir(&self) -> std::io::Result<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
         std::fs::create_dir_all(&self.plugins_dir)?;
         Ok(self.plugins_dir.clone())
     }
@@ -293,20 +346,44 @@ impl Store {
     /// the highest version folder holding a Plugin.rbxm.
     pub fn installed_file(&self, asset_id: u64, version_id: u64) -> (PathBuf, Option<u64>, bool) {
         let want = self.version_file(asset_id, version_id);
-        if version_id != 0 && want.is_file() {
-            return (want, Some(version_id), true);
+        #[cfg(target_arch = "wasm32")]
+        {
+            if version_id != 0 && web_fs::exists(&want) {
+                return (want, Some(version_id), true);
+            }
+            let dir = self.installed_dir().join(asset_id.to_string());
+            let best = web_fs::list_under(&dir)
+                .into_iter()
+                .filter_map(|p| {
+                    let rel = p.strip_prefix(&dir).ok()?;
+                    let mut comps = rel.components();
+                    let ver = comps.next()?.as_os_str().to_str()?.parse::<u64>().ok()?;
+                    let file = comps.next()?.as_os_str().to_str()?;
+                    (file == "Plugin.rbxm" && comps.next().is_none()).then_some(ver)
+                })
+                .max();
+            return match best {
+                Some(v) if version_id == 0 => (self.version_file(asset_id, v), Some(v), true),
+                _ => (want, (version_id != 0).then_some(version_id), false),
+            };
         }
-        let dir = self.installed_dir().join(asset_id.to_string());
-        let best = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u64>().ok()))
-            .filter(|v| self.version_file(asset_id, *v).is_file())
-            .max();
-        match best {
-            Some(v) if version_id == 0 => (self.version_file(asset_id, v), Some(v), true),
-            _ => (want, (version_id != 0).then_some(version_id), false),
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if version_id != 0 && want.is_file() {
+                return (want, Some(version_id), true);
+            }
+            let dir = self.installed_dir().join(asset_id.to_string());
+            let best = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u64>().ok()))
+                .filter(|v| self.version_file(asset_id, *v).is_file())
+                .max();
+            match best {
+                Some(v) if version_id == 0 => (self.version_file(asset_id, v), Some(v), true),
+                _ => (want, (version_id != 0).then_some(version_id), false),
+            }
         }
     }
 
@@ -342,19 +419,22 @@ impl Store {
             out.push(self.installed_source(m));
         }
         // Folders with no metadata row (copied in by hand): listed, enabled.
-        let mut extra: Vec<u64> = std::fs::read_dir(self.installed_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u64>().ok()))
-            .filter(|id| *id != 0 && !seen.contains(id))
-            .collect();
-        extra.sort();
-        for id in extra {
-            let m = InstalledMeta { plugin_asset_id: id, enabled: true, plugin_name: format!("Plugin {id}"), ..Default::default() };
-            let s = self.installed_source(&m);
-            if s.present {
-                out.push(s);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut extra: Vec<u64> = std::fs::read_dir(self.installed_dir())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u64>().ok()))
+                .filter(|id| *id != 0 && !seen.contains(id))
+                .collect();
+            extra.sort();
+            for id in extra {
+                let m = InstalledMeta { plugin_asset_id: id, enabled: true, plugin_name: format!("Plugin {id}"), ..Default::default() };
+                let s = self.installed_source(&m);
+                if s.present {
+                    out.push(s);
+                }
             }
         }
         out
@@ -447,11 +527,18 @@ impl Store {
         }
         check_model_bytes(bytes)?;
         let f = self.version_file(meta.plugin_asset_id, meta.asset_version_id);
-        std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
         self.meta.uninstalled.remove(&meta.plugin_asset_id);
-        let tmp = f.with_extension("rbxm.part");
-        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            web_fs::write(&f, bytes.to_vec(), true);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+            let tmp = f.with_extension("rbxm.part");
+            std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+        }
         match self.meta.plugin_metadata.iter_mut().find(|m| m.plugin_asset_id == meta.plugin_asset_id) {
             Some(m) => {
                 m.asset_version_id = meta.asset_version_id;
@@ -476,14 +563,39 @@ impl Store {
         let before = self.meta.plugin_metadata.len();
         self.meta.plugin_metadata.retain(|m| m.plugin_asset_id != asset_id);
         let dir = self.installed_dir().join(asset_id.to_string());
-        let had_dir = dir.is_dir();
-        if had_dir {
-            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-        }
+        #[cfg(target_arch = "wasm32")]
+        let had_dir = {
+            web_fs::local_storage_remove(&format!("rustudio.plugin_settings.v1.{}.{asset_id}", self.user_id));
+            web_fs::remove_prefix(&dir)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let had_dir = {
+            let h = dir.is_dir();
+            if h {
+                std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+            }
+            h
+        };
         if before == self.meta.plugin_metadata.len() && !had_dir {
             return Err(format!("plugin {asset_id} isn't installed"));
         }
         self.meta.uninstalled.insert(asset_id);
+        self.save().map_err(|e| e.to_string())
+    }
+
+    /// Removes a local plugin file and its metadata entry (used on Web where
+    /// there is no native OS Plugins folder to delete files from).
+    pub fn remove_local(&mut self, id: &str) -> Result<(), String> {
+        let p = self.get(id).filter(|p| p.kind == PluginKind::Local).ok_or_else(|| format!("no local plugin {id:?}"))?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            web_fs::remove(&p.path);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::remove_file(&p.path).map_err(|e| format!("{}: {e}", p.path.display()))?;
+        }
+        self.meta.local.remove(&p.id);
         self.save().map_err(|e| e.to_string())
     }
 
@@ -577,6 +689,9 @@ pub fn check_model_bytes(bytes: &[u8]) -> Result<usize, String> {
 /// Parses a plugin file into a model (a `.lua` becomes one Script named
 /// `Script`, the way Studio wraps a script plugin: ).
 pub fn read_plugin_file(path: &Path) -> Result<rbx_dom_weak::WeakDom, String> {
+    #[cfg(target_arch = "wasm32")]
+    let bytes = web_fs::read(path).ok_or_else(|| format!("{}: not found in browser plugin storage", path.display()))?;
+    #[cfg(not(target_arch = "wasm32"))]
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {

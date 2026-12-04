@@ -1207,9 +1207,11 @@ fn affects_parent_draw(class: &str) -> bool {
                     if inert_prop(ns) {
                         continue;
                     }
-                    if self.index.contains_key(&r) {
+                    if let Some(&idx) = self.index.get(&r) {
                         if name == cframe {
                             moved.insert(r);
+                        } else if ns == "Locked" {
+                            self.parts[idx].locked = matches!(doc.prop(r, "Locked"), Some(Variant::Bool(true)));
                         } else if style_prop(ns) {
                             restyled.insert(r);
                         } else if !Self::non_visual_part_prop(ns) {
@@ -2066,7 +2068,6 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
             mesh,
             material,
             placeholder,
-            hover: false,
             reflectance,
             custom_mesh: None,
             texture: None,

@@ -70,7 +70,28 @@ pub enum OptKind {
         log: bool,
     },
     Path,
+    /// Dynamic list of UI themes discovered from built-in and installed addons.
+    UiTheme,
+    /// Dynamic list of Script Editor syntax themes.
+    ScriptTheme,
+    /// Dynamic list of Icon Packs.
+    IconPack,
+    /// Dynamic list of Font Packs.
+    FontPack,
+    /// Dynamic list of Keymap Presets.
+    KeymapPreset,
 }
+
+/// Default UI theme addon id (`rustudio.studio-dark`).
+pub const DEFAULT_UI_THEME: &str = "rustudio.studio-dark";
+/// Default script theme id (`studio-settings` = use Studio Settings colors).
+pub const DEFAULT_SCRIPT_THEME: &str = "studio-settings";
+/// Default icon pack id (`default` = bundled Tabler icons).
+pub const DEFAULT_ICON_PACK: &str = "default";
+/// Default font pack id (`default` = Builder Sans / Mono).
+pub const DEFAULT_FONT_PACK: &str = "default";
+/// Default keymap preset id (`default` = RusTudio built-in shortcuts).
+pub const DEFAULT_KEYMAP: &str = "default";
 
 pub struct Opt {
     pub key: &'static str,
@@ -115,10 +136,11 @@ pub enum BuiltinTool {
     RigBuilder,
     MaterialPicker,
     AnimationEditor,
+    UiEditor,
 }
 
 impl BuiltinTool {
-    pub const ALL: [BuiltinTool; 7] = [
+    pub const ALL: [BuiltinTool; 8] = [
         BuiltinTool::Toolbox,
         BuiltinTool::TerrainEditor,
         BuiltinTool::Draggers,
@@ -126,6 +148,7 @@ impl BuiltinTool {
         BuiltinTool::RigBuilder,
         BuiltinTool::MaterialPicker,
         BuiltinTool::AnimationEditor,
+        BuiltinTool::UiEditor,
     ];
 
     pub fn key(self) -> &'static str {
@@ -137,6 +160,7 @@ impl BuiltinTool {
             BuiltinTool::RigBuilder => "builtin_rig_builder",
             BuiltinTool::MaterialPicker => "builtin_material_picker",
             BuiltinTool::AnimationEditor => "builtin_animation_editor",
+            BuiltinTool::UiEditor => "builtin_ui_editor",
         }
     }
 
@@ -149,6 +173,7 @@ impl BuiltinTool {
             BuiltinTool::RigBuilder => "RUSTUDIO_BUILTIN_RIG_BUILDER",
             BuiltinTool::MaterialPicker => "RUSTUDIO_BUILTIN_MATERIAL_PICKER",
             BuiltinTool::AnimationEditor => "RUSTUDIO_BUILTIN_ANIMATION_EDITOR",
+            BuiltinTool::UiEditor => "RUSTUDIO_BUILTIN_UI_EDITOR",
         }
     }
 
@@ -175,6 +200,8 @@ impl BuiltinTool {
             Some(BuiltinTool::MaterialPicker)
         } else if stem.eq_ignore_ascii_case("AnimationClipEditor") {
             Some(BuiltinTool::AnimationEditor)
+        } else if stem.eq_ignore_ascii_case("UIEditor") {
+            Some(BuiltinTool::UiEditor)
         } else {
             None
         }
@@ -193,6 +220,7 @@ pub struct BuiltinToolChoices {
     pub rig_builder: ToolImpl,
     pub material_picker: ToolImpl,
     pub animation_editor: ToolImpl,
+    pub ui_editor: ToolImpl,
 }
 
 impl BuiltinToolChoices {
@@ -207,6 +235,7 @@ impl BuiltinToolChoices {
             rig_builder: builtin_tool_impl(BuiltinTool::RigBuilder),
             material_picker: builtin_tool_impl(BuiltinTool::MaterialPicker),
             animation_editor: builtin_tool_impl(BuiltinTool::AnimationEditor),
+            ui_editor: builtin_tool_impl(BuiltinTool::UiEditor),
         }
     }
 
@@ -222,6 +251,7 @@ impl BuiltinToolChoices {
             rig_builder: ToolImpl::Roblox,
             material_picker: ToolImpl::Roblox,
             animation_editor: ToolImpl::Roblox,
+            ui_editor: ToolImpl::Roblox,
         }
     }
 
@@ -234,6 +264,7 @@ impl BuiltinToolChoices {
             BuiltinTool::RigBuilder => self.rig_builder,
             BuiltinTool::MaterialPicker => self.material_picker,
             BuiltinTool::AnimationEditor => self.animation_editor,
+            BuiltinTool::UiEditor => self.ui_editor,
         }
     }
 
@@ -430,6 +461,54 @@ pub const OPTS: &[Opt] = &[
         desc: "Use rustudio's native Animation Editor or Roblox's built-in AnimationClipEditor plugin. Applies when opening a place or restarting.",
         env: "RUSTUDIO_BUILTIN_ANIMATION_EDITOR",
         kind: OptKind::Choice(TOOL_IMPLS),
+    },
+    Opt {
+        key: "builtin_ui_editor",
+        cat: "Plugins",
+        label: "UI Editor",
+        desc: "Use rustudio's native 2D GUI gizmos or Roblox's built-in UIEditor plugin. Applies when opening a place or restarting.",
+        env: "RUSTUDIO_BUILTIN_UI_EDITOR",
+        kind: OptKind::Choice(TOOL_IMPLS),
+    },
+    Opt {
+        key: "addon_ui_theme",
+        cat: "Addons",
+        label: "UI theme",
+        desc: "Color theme for rustudio's editor UI (built-in or from an installed addon). Applies immediately.",
+        env: "RUSTUDIO_UI_THEME",
+        kind: OptKind::UiTheme,
+    },
+    Opt {
+        key: "addon_script_theme",
+        cat: "Addons",
+        label: "Script syntax theme",
+        desc: "Syntax highlighting and chrome theme for the Script Editor ('Studio Settings' uses Roblox Studio Settings colors). Applies immediately.",
+        env: "RUSTUDIO_SCRIPT_THEME",
+        kind: OptKind::ScriptTheme,
+    },
+    Opt {
+        key: "addon_icon_pack",
+        cat: "Addons",
+        label: "Icon pack",
+        desc: "Optional addon icon pack overriding Explorer class and UI icons (falls back to Tabler). Applies immediately.",
+        env: "RUSTUDIO_ICON_PACK",
+        kind: OptKind::IconPack,
+    },
+    Opt {
+        key: "addon_font_pack",
+        cat: "Addons",
+        label: "Font pack",
+        desc: "Optional addon font pack overriding UI and Script Editor fonts (falls back to Builder Sans / Mono). Applies immediately.",
+        env: "RUSTUDIO_FONT_PACK",
+        kind: OptKind::FontPack,
+    },
+    Opt {
+        key: "addon_keymap",
+        cat: "Addons",
+        label: "Keymap preset",
+        desc: "Declarative shortcut preset applied beneath your personal Customize Shortcuts overrides. Applies immediately.",
+        env: "RUSTUDIO_KEYMAP",
+        kind: OptKind::KeymapPreset,
     },
     Opt {
         key: "project_any_path",
@@ -1011,6 +1090,7 @@ pub fn restart_pending(o: &Opt) -> bool {
         Shown::Choice(n) => n.to_string(),
         Shown::Float(f) => format_float(f),
         Shown::Path(p) => p,
+        Shown::Text(t) => t,
     };
     let mut first = FIRST_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let first = first.get_or_insert_with(Default::default).entry(o.key).or_insert_with(|| now.clone());
@@ -1023,6 +1103,7 @@ pub enum Shown {
     Choice(usize),
     Float(f32),
     Path(String),
+    Text(String),
 }
 
 static WEAK_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1079,6 +1160,12 @@ pub fn shown(o: &Opt) -> Shown {
         "builtin_rig_builder" => Shown::Choice(usize::from(builtin_tool_impl(BuiltinTool::RigBuilder) == ToolImpl::Roblox)),
         "builtin_material_picker" => Shown::Choice(usize::from(builtin_tool_impl(BuiltinTool::MaterialPicker) == ToolImpl::Roblox)),
         "builtin_animation_editor" => Shown::Choice(usize::from(builtin_tool_impl(BuiltinTool::AnimationEditor) == ToolImpl::Roblox)),
+        "builtin_ui_editor" => Shown::Choice(usize::from(builtin_tool_impl(BuiltinTool::UiEditor) == ToolImpl::Roblox)),
+        "addon_ui_theme" => Shown::Text(addon_ui_theme()),
+        "addon_script_theme" => Shown::Text(addon_script_theme()),
+        "addon_icon_pack" => Shown::Text(addon_icon_pack()),
+        "addon_font_pack" => Shown::Text(addon_font_pack()),
+        "addon_keymap" => Shown::Text(addon_keymap()),
         "project_any_path" => Shown::Bool(project_any_path()),
         "classic_death_sound" => Shown::Bool(classic_death_sound_fetch()),
         "debug_logging" => Shown::Bool(debug_logging()),
@@ -1161,6 +1248,146 @@ pub fn set_choice(key: &str, v: &str, default: &str) {
 pub fn set_path(key: &str, v: &str) {
     let t = v.trim();
     set(key, (!t.is_empty()).then(|| Value::String(t.to_string())));
+}
+
+/// Resolves a string addon selection (`env > saved > default`).
+pub fn resolve_addon_choice(env: Option<&str>, saved: Option<&Value>, default: &str) -> String {
+    if let Some(raw) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        return raw.to_string();
+    }
+    if let Some(s) = saved.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        return s.to_string();
+    }
+    default.to_string()
+}
+
+/// Active UI theme addon id (`RUSTUDIO_UI_THEME` > saved `addon_ui_theme` > `"rustudio.studio-dark"`).
+pub fn resolve_ui_theme(env: Option<&str>, saved: Option<&Value>) -> String {
+    resolve_addon_choice(env, saved, DEFAULT_UI_THEME)
+}
+
+/// Active UI theme addon id (`RUSTUDIO_UI_THEME`, then saved, then `"rustudio.studio-dark"`).
+pub fn addon_ui_theme() -> String {
+    resolve_ui_theme(env("RUSTUDIO_UI_THEME").as_deref(), saved("addon_ui_theme").as_ref())
+}
+
+/// Persists the chosen UI theme id (removing the key when reset to `"rustudio.studio-dark"`).
+pub fn set_addon_ui_theme(id: &str) {
+    let t = id.trim();
+    set(
+        "addon_ui_theme",
+        (!t.is_empty() && t != DEFAULT_UI_THEME).then(|| Value::String(t.to_string())),
+    );
+}
+
+/// Active script syntax theme id (`RUSTUDIO_SCRIPT_THEME` > saved `addon_script_theme` > `"studio-settings"`).
+pub fn addon_script_theme() -> String {
+    resolve_addon_choice(
+        env("RUSTUDIO_SCRIPT_THEME").as_deref(),
+        saved("addon_script_theme").as_ref(),
+        DEFAULT_SCRIPT_THEME,
+    )
+}
+
+/// Persists the chosen script syntax theme id (removing the key when reset to `"studio-settings"`).
+pub fn set_addon_script_theme(id: &str) {
+    let t = id.trim();
+    set(
+        "addon_script_theme",
+        (!t.is_empty() && t != DEFAULT_SCRIPT_THEME).then(|| Value::String(t.to_string())),
+    );
+}
+
+/// Active icon pack id (`RUSTUDIO_ICON_PACK` > saved `addon_icon_pack` > `"default"`).
+pub fn addon_icon_pack() -> String {
+    resolve_addon_choice(
+        env("RUSTUDIO_ICON_PACK").as_deref(),
+        saved("addon_icon_pack").as_ref(),
+        DEFAULT_ICON_PACK,
+    )
+}
+
+/// Persists the chosen icon pack id (removing the key when reset to `"default"`).
+pub fn set_addon_icon_pack(id: &str) {
+    let t = id.trim();
+    set(
+        "addon_icon_pack",
+        (!t.is_empty() && t != DEFAULT_ICON_PACK).then(|| Value::String(t.to_string())),
+    );
+}
+
+/// Active font pack id (`RUSTUDIO_FONT_PACK` > saved `addon_font_pack` > `"default"`).
+pub fn addon_font_pack() -> String {
+    resolve_addon_choice(
+        env("RUSTUDIO_FONT_PACK").as_deref(),
+        saved("addon_font_pack").as_ref(),
+        DEFAULT_FONT_PACK,
+    )
+}
+
+/// Persists the chosen font pack id (removing the key when reset to `"default"`).
+pub fn set_addon_font_pack(id: &str) {
+    let t = id.trim();
+    set(
+        "addon_font_pack",
+        (!t.is_empty() && t != DEFAULT_FONT_PACK).then(|| Value::String(t.to_string())),
+    );
+}
+
+/// Active keymap preset id (`RUSTUDIO_KEYMAP` > saved `addon_keymap` > `"default"`).
+pub fn addon_keymap() -> String {
+    resolve_addon_choice(
+        env("RUSTUDIO_KEYMAP").as_deref(),
+        saved("addon_keymap").as_ref(),
+        DEFAULT_KEYMAP,
+    )
+}
+
+/// Persists the chosen keymap preset id (removing the key when reset to `"default"`).
+pub fn set_addon_keymap(id: &str) {
+    let t = id.trim();
+    set(
+        "addon_keymap",
+        (!t.is_empty() && t != DEFAULT_KEYMAP).then(|| Value::String(t.to_string())),
+    );
+}
+
+/// Saved per-addon enable/disable overrides (`addon_id -> bool`).
+pub fn addons_enabled_overrides() -> std::collections::BTreeMap<String, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(Value::Object(map)) = saved("addons_enabled") {
+        for (k, v) in map {
+            if let Some(b) = v.as_bool() {
+                out.insert(k, b);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `addon_id` is enabled given its `default_enabled` flag.
+pub fn addon_enabled(addon_id: &str, default_enabled: bool) -> bool {
+    addons_enabled_overrides()
+        .get(addon_id)
+        .copied()
+        .unwrap_or(default_enabled)
+}
+
+/// Persists a per-addon enable/disable toggle (omitting entries equal to `default_enabled`).
+pub fn set_addon_enabled(addon_id: &str, enabled: bool, default_enabled: bool) {
+    let mut map = addons_enabled_overrides();
+    if enabled == default_enabled {
+        map.remove(addon_id);
+    } else {
+        map.insert(addon_id.to_string(), enabled);
+    }
+    if map.is_empty() {
+        set("addons_enabled", None);
+    } else {
+        let obj: serde_json::Map<String, Value> =
+            map.into_iter().map(|(k, v)| (k, Value::Bool(v))).collect();
+        set("addons_enabled", Some(Value::Object(obj)));
+    }
 }
 
 static MOBILE_UI_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=unset, 1=false, 2=true
@@ -1290,6 +1517,7 @@ mod tests {
             rig_builder: ToolImpl::Roblox,
             material_picker: ToolImpl::Roblox,
             animation_editor: ToolImpl::Roblox,
+            ui_editor: ToolImpl::Roblox,
         };
         for tool in BuiltinTool::ALL {
             assert!(!off.use_roblox(tool));
@@ -1312,6 +1540,7 @@ mod tests {
             "ViewSelector",
             "RigGenerator",
             "MaterialPicker",
+            "UIEditor",
         ] {
             assert!(!native.should_load_builtin_stem(stem), "{stem} should be skipped when native");
         }
@@ -1416,5 +1645,55 @@ mod tests {
         assert_eq!(saved("play_mouse_sensitivity"), Some(json!(0.35)));
         set_float("play_mouse_sensitivity", 1.0, 1.0, 0.01, 10.0);
         assert_eq!(saved("play_mouse_sensitivity"), None);
+    }
+
+    #[test]
+    fn addon_ui_theme_resolves_and_saves() {
+        assert_eq!(resolve_ui_theme(None, None), DEFAULT_UI_THEME);
+        assert_eq!(
+            resolve_ui_theme(None, Some(&json!("rustudio.studio-light"))),
+            "rustudio.studio-light"
+        );
+        assert_eq!(
+            resolve_ui_theme(Some("rustudio.high-contrast"), Some(&json!("rustudio.studio-light"))),
+            "rustudio.high-contrast"
+        );
+        assert_eq!(
+            resolve_ui_theme(Some("  "), Some(&json!("rustudio.studio-light"))),
+            "rustudio.studio-light"
+        );
+        set_addon_ui_theme("rustudio.studio-light");
+        assert_eq!(saved("addon_ui_theme"), Some(json!("rustudio.studio-light")));
+        set_addon_ui_theme(DEFAULT_UI_THEME);
+        assert_eq!(saved("addon_ui_theme"), None);
+
+        // Script theme, icon pack, font pack, keymap and per-addon toggles.
+        assert_eq!(addon_script_theme(), DEFAULT_SCRIPT_THEME);
+        set_addon_script_theme("rustudio.studio-light");
+        assert_eq!(addon_script_theme(), "rustudio.studio-light");
+        set_addon_script_theme(DEFAULT_SCRIPT_THEME);
+        assert_eq!(saved("addon_script_theme"), None);
+
+        set_addon_icon_pack("acme.icons");
+        assert_eq!(addon_icon_pack(), "acme.icons");
+        set_addon_icon_pack(DEFAULT_ICON_PACK);
+        assert_eq!(saved("addon_icon_pack"), None);
+
+        set_addon_font_pack("acme.fonts");
+        assert_eq!(addon_font_pack(), "acme.fonts");
+        set_addon_font_pack(DEFAULT_FONT_PACK);
+        assert_eq!(saved("addon_font_pack"), None);
+
+        set_addon_keymap("rustudio.vscode-keymap");
+        assert_eq!(addon_keymap(), "rustudio.vscode-keymap");
+        set_addon_keymap(DEFAULT_KEYMAP);
+        assert_eq!(saved("addon_keymap"), None);
+
+        assert!(!addon_enabled("rustudio.luau-snippets", false));
+        set_addon_enabled("rustudio.luau-snippets", true, false);
+        assert!(addon_enabled("rustudio.luau-snippets", false));
+        set_addon_enabled("rustudio.luau-snippets", false, false);
+        assert!(!addon_enabled("rustudio.luau-snippets", false));
+        assert_eq!(saved("addons_enabled"), None);
     }
 }

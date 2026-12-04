@@ -4,6 +4,8 @@ use egui::{Painter, Rect, Sense, Vec2};
 
 /// The same embedded artwork is used in the chrome and native window icon.
 const LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rustudio-256.png");
+/// Compact 64x64 December logo variant (~8 KB) used for the corner logo and window icon.
+const CHRISTMAS_LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rustudio-christmas-64.png");
 
 pub fn paint_logo(p: &Painter, r: Rect) {
     let id = egui::Id::new("rustudio-app-icon");
@@ -29,22 +31,86 @@ pub fn paint_logo(p: &Painter, r: Rect) {
 }
 
 pub fn logo(ui: &mut egui::Ui, size: f32) {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let festive = crate::christmas::is_active();
+    let sense = if festive { Sense::click() } else { Sense::hover() };
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
     paint_logo(ui.painter(), r);
+    if festive {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            crate::christmas::trigger(ui.ctx());
+        }
+    }
 }
 
 /// RGBA pixels of the logo for the window icon.
 pub fn logo_rgba(size: u32) -> Vec<u8> {
-    let image = image::load_from_memory(LOGO_PNG)
+    let bytes = if crate::christmas::is_active() { CHRISTMAS_LOGO_PNG } else { LOGO_PNG };
+    let image = image::load_from_memory(bytes)
         .expect("embedded Rustudio icon must be a valid PNG")
         .to_rgba8();
+    if image.width() == size && image.height() == size {
+        return image.into_raw();
+    }
     image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3).into_raw()
 }
 
-/// Small icon for a class in the Explorer and dialogs: its own Tabler glyph
-/// in its family's colour (src/class_icons.rs).
+/// Monotonic visual revision bumped when the active Icon Pack changes.
+#[inline]
+pub fn rev() -> u64 {
+    rustudio_engine::ti::icon_pack_rev()
+}
+
+/// Small icon for a class in the Explorer and dialogs: checks active Icon Pack
+/// overrides first (bitmap PNG, sprite-sheet atlas cell, or glyph/color remap),
+/// else bundled primitive artwork or its Tabler glyph in its family's colour.
 pub fn paint_class_icon(p: &Painter, r: Rect, class: &str) {
-    if paint_part_icon(p, r, class, None) { return; }
+    paint_instance_icon(p, r, class, None);
+}
+
+/// Paints an instance icon in Explorer, checking active Icon Pack overrides
+/// first (including runtime Modern/Classic Studio icons) before falling back to
+/// RusTudio's bundled primitive shape artwork and Tabler class glyphs.
+pub fn paint_instance_icon(p: &Painter, r: Rect, class: &str, shape: Option<u32>) {
+    if let Some(ov) = crate::addons::resolve_class_icon(class) {
+        match ov {
+            crate::addons::ClassIconOverride::Bitmap { rev, key, bytes } => {
+                if rustudio_engine::ti::paint_cached_bitmap(
+                    p,
+                    r,
+                    "addon-class-icon",
+                    rev,
+                    &key,
+                    &bytes,
+                ) {
+                    return;
+                }
+            }
+            crate::addons::ClassIconOverride::AtlasCell { rev, key, bytes, index } => {
+                if rustudio_engine::ti::paint_cached_atlas_cell(
+                    p,
+                    r,
+                    "addon-class-atlas",
+                    rev,
+                    &key,
+                    &bytes,
+                    index,
+                ) {
+                    return;
+                }
+            }
+            crate::addons::ClassIconOverride::Glyph { glyph, color } => {
+                let (default_name, default_color) = crate::class_icons::icon_for(class);
+                let name = glyph.as_deref().unwrap_or(default_name);
+                let col = color.unwrap_or(default_color);
+                rustudio_engine::ti::paint(p, r.expand(1.0), name, col);
+                return;
+            }
+        }
+    }
+    if paint_part_icon(p, r, class, shape) { return; }
     let (name, color) = crate::class_icons::icon_for(class);
     rustudio_engine::ti::paint(p, r.expand(1.0), name, color);
 }

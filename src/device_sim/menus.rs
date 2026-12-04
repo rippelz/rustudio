@@ -24,7 +24,7 @@ pub fn show(ctx: &egui::Context, sim: &DeviceSim, anchor: Rect, max_height: f32)
         .fixed_pos(at)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())
-                .fill(theme::BG)
+                .fill(theme::bg())
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| match which {
@@ -47,9 +47,9 @@ fn row(ui: &mut egui::Ui, width: f32, text: &str, check: bool, chip: Option<&str
     let (r, resp) = ui.allocate_exact_size(vec2(width, mech::DEVICE_MENU_ROW), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if enabled && resp.hovered() {
-        p.rect_filled(r, 4.0, theme::HOVER_BG);
+        p.rect_filled(r, 4.0, theme::hover_bg());
     }
-    let col = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+    let col = if enabled { theme::text() } else { theme::text_dim() };
     let font = FontId::proportional(12.0);
     if check {
         rustudio_engine::ti::paint(p, Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0)), "check", col);
@@ -57,10 +57,10 @@ fn row(ui: &mut egui::Ui, width: f32, text: &str, check: bool, chip: Option<&str
     let left = r.min.x + 16.0;
     let mut right = r.max.x - 4.0;
     if let Some(c) = chip {
-        let g = p.layout_no_wrap(c.to_string(), FontId::proportional(11.0), theme::TEXT);
+        let g = p.layout_no_wrap(c.to_string(), FontId::proportional(11.0), theme::text());
         let cr = Rect::from_min_size(pos2(right - g.size().x - 8.0, r.center().y - 7.5), vec2(g.size().x + 8.0, 15.0));
-        p.rect_filled(cr, 3.0, theme::DEVICE_CHIP_BG);
-        p.galley(pos2(cr.min.x + 4.0, cr.center().y - g.size().y / 2.0), g, theme::TEXT);
+        p.rect_filled(cr, 3.0, theme::device_chip_bg());
+        p.galley(pos2(cr.min.x + 4.0, cr.center().y - g.size().y / 2.0), g, theme::text());
         right = cr.min.x - 6.0;
     }
     // names past the column end in an ellipsis (Studio)
@@ -73,12 +73,12 @@ fn row(ui: &mut egui::Ui, width: f32, text: &str, check: bool, chip: Option<&str
 
 fn header(ui: &mut egui::Ui, width: f32, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(width, mech::DEVICE_MENU_ROW), Sense::hover());
-    ui.painter().text(pos2(r.min.x + 16.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(11.0), theme::TEXT_DIM);
+    ui.painter().text(pos2(r.min.x + 16.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(11.0), theme::text_dim());
 }
 
 fn divider(ui: &mut egui::Ui, width: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(width, 7.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::DIVIDER));
+    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::divider()));
 }
 
 /// The device dropdown: the current form's devices by group, each with its
@@ -148,7 +148,7 @@ fn scaling_menu(ui: &mut egui::Ui, sim: &DeviceSim) -> Option<String> {
 
 fn combo(ui: &mut egui::Ui, label: &str, value: &str, options: &[&str]) {
     ui.horizontal(|ui| {
-        label_cell(ui, 130.0, RichText::new(label).size(12.0).color(theme::TEXT_DIM));
+        label_cell(ui, 130.0, RichText::new(label).size(12.0).color(theme::text_dim()));
         ui.add_enabled_ui(false, |ui| {
             egui::ComboBox::from_id_salt(("devsim_combo", label)).selected_text(value).width(110.0).show_ui(ui, |ui| {
                 for o in options {
@@ -169,19 +169,19 @@ fn label_cell(ui: &mut egui::Ui, w: f32, text: RichText) {
 
 fn unit_field(ui: &mut egui::Ui, label: &str, value: &str, unit: &str) {
     ui.horizontal(|ui| {
-        label_cell(ui, 100.0, RichText::new(label).size(12.0).color(theme::TEXT_DIM));
+        label_cell(ui, 100.0, RichText::new(label).size(12.0).color(theme::text_dim()));
         let mut v = value.to_string();
         ui.add_enabled(false, egui::TextEdit::singleline(&mut v).desired_width(130.0));
-        ui.label(RichText::new(unit).size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(unit).size(12.0).color(theme::text_dim()));
     });
 }
 
 fn loss_row(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        label_cell(ui, 100.0, RichText::new("Packet loss").size(12.0).color(theme::TEXT_DIM));
+        label_cell(ui, 100.0, RichText::new("Packet loss").size(12.0).color(theme::text_dim()));
         let mut v = 0.0f32;
         ui.add_enabled(false, egui::Slider::new(&mut v, 0.0..=100.0).show_value(false));
-        ui.label(RichText::new("0.00%").size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new("0.00%").size(12.0).color(theme::text_dim()));
     });
 }
 
@@ -241,6 +241,6 @@ fn quality_popover(ui: &mut egui::Ui, sim: &DeviceSim) {
 fn touch_popover(ui: &mut egui::Ui) {
     ui.set_width(230.0);
     ui.label(RichText::new("While playtesting:").size(12.0));
-    ui.label(RichText::new("Pinch + rotate: LeftAlt + Drag").size(12.0).color(theme::TEXT_DIM));
-    ui.label(RichText::new("Two-finger pan: LeftAlt + LeftShift + Drag").size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Pinch + rotate: LeftAlt + Drag").size(12.0).color(theme::text_dim()));
+    ui.label(RichText::new("Two-finger pan: LeftAlt + LeftShift + Drag").size(12.0).color(theme::text_dim()));
 }

@@ -30,19 +30,24 @@ pub use rustudio_engine::runtime::domains::plugin_api::{set_user_id, user_id};
 /// Serializes reads and writes of the settings files (the edit and Play
 /// VMs share them).
 static LOCK: Mutex<()> = Mutex::new(());
+#[cfg(not(target_arch = "wasm32"))]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Retry backoff (in ms) after transient read, parse, or rename errors (6 attempts total).
+#[cfg(not(target_arch = "wasm32"))]
 const RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 120];
 
+#[cfg(not(target_arch = "wasm32"))]
 struct FileLockGuard(std::fs::File);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lock_settings_dir(dir: &std::path::Path, exclusive: bool) -> Result<Option<FileLockGuard>, String> {
     if !exclusive && !dir.exists() {
         return Ok(None);
@@ -60,12 +65,18 @@ fn lock_settings_dir(dir: &std::path::Path, exclusive: bool) -> Result<Option<Fi
 }
 
 pub fn data_root() -> PathBuf {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::plugin_store::default_root();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     match std::env::var_os("RUSTUDIO_PLUGIN_DATA") {
         Some(p) if !p.is_empty() => PathBuf::from(p),
         _ => crate::plugin_store::default_root(),
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn legacy_file(key: &str) -> Option<PathBuf> {
     if std::env::var_os("RUSTUDIO_PLUGIN_DATA").is_some_and(|p| !p.is_empty())
         || std::env::var_os("RUSTUDIO_PLUGIN_ROOT").is_some_and(|p| !p.is_empty())
@@ -90,6 +101,7 @@ pub fn file(key: &str) -> PathBuf {
         .join("settings.json")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_json_map(path: &std::path::Path) -> Result<Option<Map<String, Json>>, String> {
     for attempt in 0..=RETRY_DELAYS_MS.len() {
         match std::fs::read(path) {
@@ -127,6 +139,7 @@ fn read_json_map(path: &std::path::Path) -> Result<Option<Map<String, Json>>, St
     unreachable!()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_all(path: &std::path::Path, legacy: Option<&std::path::Path>) -> Result<Option<Map<String, Json>>, String> {
     if let Some(m) = read_json_map(path)? {
         return Ok(Some(m));
@@ -139,6 +152,7 @@ fn read_all(path: &std::path::Path, legacy: Option<&std::path::Path>) -> Result<
     Ok(None)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn get_at(path: &std::path::Path, legacy: Option<&std::path::Path>, name: &str) -> Option<Json> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _flock = path.parent().and_then(|dir| lock_settings_dir(dir, false).ok().flatten());
@@ -148,6 +162,7 @@ fn get_at(path: &std::path::Path, legacy: Option<&std::path::Path>, name: &str) 
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn set_at(
     path: &std::path::Path,
     legacy: Option<&std::path::Path>,
@@ -187,17 +202,58 @@ fn set_at(
     Err(format!("{}: {}", path.display(), last_err.unwrap()))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn web_settings_key(key: &str) -> String {
+    format!("rustudio.plugin_settings.v1.{}.{key}", user_id())
+}
+
 pub fn get(key: &str, name: &str) -> Option<Json> {
-    let path = file(key);
-    let legacy = legacy_file(key);
-    get_at(&path, legacy.as_deref(), name)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = crate::plugin_store::web_fs::local_storage_get(&web_settings_key(key))?;
+        let Ok(Json::Object(mut m)) = serde_json::from_str::<Json>(&raw) else {
+            return None;
+        };
+        return m.remove(name);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = file(key);
+        let legacy = legacy_file(key);
+        get_at(&path, legacy.as_deref(), name)
+    }
 }
 
 /// Sets (or with None removes) one setting and writes the file atomically.
 pub fn set(key: &str, name: &str, value: Option<Json>) -> Result<(), String> {
-    let path = file(key);
-    let legacy = legacy_file(key);
-    set_at(&path, legacy.as_deref(), name, value)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sk = web_settings_key(key);
+        let mut all = crate::plugin_store::web_fs::local_storage_get(&sk)
+            .and_then(|raw| match serde_json::from_str::<Json>(&raw).ok()? {
+                Json::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+        match value {
+            Some(v) => {
+                all.insert(name.to_string(), v);
+            }
+            None => {
+                all.remove(name);
+            }
+        }
+        let text = studio_json(&Json::Object(all), true);
+        return crate::plugin_store::web_fs::local_storage_set(&sk, &text);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = file(key);
+        let legacy = legacy_file(key);
+        set_at(&path, legacy.as_deref(), name, value)
+    }
 }
 
 /// Studio's own layout for the file: `{ "a":1, "t":{  "x":[ true,"y" ] } }`.

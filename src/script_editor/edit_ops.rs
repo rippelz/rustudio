@@ -237,6 +237,7 @@ pub struct ShortcutOutcome {
     pub open_global_find: bool,
     pub open_goto_line: bool,
     pub goto_definition: bool,
+    pub format_document: bool,
     pub close_tab: bool,
     pub next_tab: bool,
 }
@@ -258,7 +259,7 @@ fn line_end(src: &str, at: usize) -> usize {
     src[at..].find('\n').map_or(src.len(), |p| at + p)
 }
 
-fn push_undo(state: &mut egui::text_edit::TextEditState, snap: &str, sec: usize, pri: usize) {
+pub(crate) fn push_undo(state: &mut egui::text_edit::TextEditState, snap: &str, sec: usize, pri: usize) {
     let r = if pri == sec {
         CCursorRange::one(CCursor::new(char_of(snap, pri)))
     } else {
@@ -438,12 +439,24 @@ pub fn indent_lines(text: &mut String, sec: usize, pri: usize, unit: &str, width
     }
 }
 
-/// Handles editor shortcuts ahead of `indent` and `egui::TextEdit`.
+/// Matches an `egui::Event::Key` modifier+key against a `KeyboardShortcut`.
+fn shortcut_matches_event(ks: &egui::KeyboardShortcut, key: Key, m: egui::Modifiers) -> bool {
+    if ks.logical_key != key {
+        return false;
+    }
+    let want_cmd = ks.modifiers.command || ks.modifiers.ctrl;
+    let have_cmd = m.command || m.ctrl;
+    want_cmd == have_cmd && ks.modifiers.alt == m.alt && ks.modifiers.shift == m.shift
+}
+
+/// Handles editor shortcuts ahead of `indent` and `egui::TextEdit`, matching
+/// against `bindings` from `ShortcutBindings::script_editor_bindings()`.
 pub fn handle_shortcuts(
     ctx: &egui::Context,
     id: egui::Id,
     text: &mut String,
     file_indent: FileIndent,
+    bindings: &[(egui::KeyboardShortcut, &'static str)],
 ) -> ShortcutOutcome {
     let mut out = ShortcutOutcome::default();
     let Some(mut state) = egui::TextEdit::load_state(ctx, id) else {
@@ -459,98 +472,26 @@ pub fn handle_shortcuts(
     ctx.input_mut(|i| {
         let mut keep = Vec::with_capacity(i.events.len());
         for ev in std::mem::take(&mut i.events) {
-            match &ev {
-                // Ctrl+F -> Find, Ctrl+Shift+F -> Find in All Scripts
-                Event::Key { key: Key::F, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt =>
-                {
-                    if m.shift {
-                        out.open_global_find = true;
-                    } else {
-                        out.open_find = true;
-                    }
-                    continue;
-                }
-                // Ctrl+H -> Find & Replace
-                Event::Key { key: Key::H, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt && !m.shift =>
-                {
-                    out.open_replace = true;
-                    continue;
-                }
-                // Ctrl+G -> Go to line
-                Event::Key { key: Key::G, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt && !m.shift =>
-                {
-                    out.open_goto_line = true;
-                    continue;
-                }
-                // Ctrl+W -> Close active script tab
-                Event::Key { key: Key::W, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt && !m.shift =>
-                {
-                    out.close_tab = true;
-                    continue;
-                }
-                // Ctrl+Tab -> Cycle script tabs
-                Event::Key { key: Key::Tab, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt =>
-                {
-                    out.next_tab = true;
-                    continue;
-                }
-                // F12 -> Go to Definition
-                Event::Key { key: Key::F12, pressed: true, modifiers: m, .. }
-                    if !m.ctrl && !m.alt && !m.command =>
-                {
-                    out.goto_definition = true;
-                    continue;
-                }
-                // Ctrl+/ -> Toggle line comment
-                Event::Key { key: Key::Slash, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt =>
-                {
-                    let snap = text.clone();
-                    push_undo(&mut state, &snap, secondary, primary);
-                    let (ns, np) = toggle_comment(text, secondary, primary);
-                    secondary = ns;
-                    primary = np;
-                    out.text_changed = true;
-                    cursor_dirty = true;
-                    continue;
-                }
-                // Alt+Up / Alt+Down -> Move lines; Shift+Alt+Up/Down -> Duplicate lines
-                Event::Key { key: k @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers: m, .. }
-                    if m.alt && !m.ctrl && !m.command =>
-                {
-                    let down = *k == Key::ArrowDown;
-                    let snap = text.clone();
-                    if m.shift {
-                        push_undo(&mut state, &snap, secondary, primary);
-                        let (ns, np) = duplicate_lines(text, secondary, primary, down);
-                        secondary = ns;
-                        primary = np;
-                        out.text_changed = true;
-                        cursor_dirty = true;
-                    } else {
-                        let (ns, np, moved) = move_lines(text, secondary, primary, !down);
-                        if moved {
-                            push_undo(&mut state, &snap, secondary, primary);
-                            secondary = ns;
-                            primary = np;
-                            out.text_changed = true;
-                            cursor_dirty = true;
-                        }
-                    }
-                    continue;
-                }
-                // Shift+Tab (always outdent) or Tab on a multi-line selection (indent all lines)
-                Event::Key { key: Key::Tab, pressed: true, modifiers: m, .. }
-                    if !m.ctrl && !m.alt && !m.command && (m.shift || (secondary != primary && text[secondary.min(primary)..secondary.max(primary)].contains('\n'))) =>
+            if let Event::Key {
+                key,
+                pressed: true,
+                modifiers: m,
+                ..
+            } = &ev
+            {
+                // Multi-line selection Tab indents all selected lines (non-rebindable Tab behavior).
+                if *key == Key::Tab
+                    && !m.ctrl
+                    && !m.alt
+                    && !m.command
+                    && !m.shift
+                    && secondary != primary
+                    && text[secondary.min(primary)..secondary.max(primary)].contains('\n')
                 {
                     let snap = text.clone();
                     let unit = file_indent.unit();
-                    let (ns, np, ch) = indent_lines(text, secondary, primary, &unit, file_indent.width, m.shift);
+                    let (ns, np, ch) =
+                        indent_lines(text, secondary, primary, &unit, file_indent.width, false);
                     if ch {
                         push_undo(&mut state, &snap, secondary, primary);
                         secondary = ns;
@@ -560,44 +501,113 @@ pub fn handle_shortcuts(
                     }
                     continue;
                 }
-                // Ctrl+D -> Select word under cursor, or jump to next occurrence
-                Event::Key { key: Key::D, pressed: true, modifiers: m, .. }
-                    if (m.command || m.ctrl) && !m.alt && !m.shift =>
+
+                if let Some(&(_, action)) = bindings
+                    .iter()
+                    .find(|(ks, _)| shortcut_matches_event(ks, *key, *m))
                 {
-                    let b = text.as_bytes();
-                    if secondary == primary {
-                        let mut s = primary.min(b.len());
-                        let mut e = s;
-                        while s > 0 && is_word_byte(b[s - 1]) {
-                            s -= 1;
-                        }
-                        while e < b.len() && is_word_byte(b[e]) {
-                            e += 1;
-                        }
-                        if e > s {
-                            secondary = s;
-                            primary = e;
+                    match action {
+                        "script.find" => out.open_find = true,
+                        "script.find_in_all" => out.open_global_find = true,
+                        "script.replace" => out.open_replace = true,
+                        "script.goto_line" => out.open_goto_line = true,
+                        "script.close_tab" => out.close_tab = true,
+                        "script.next_tab" => out.next_tab = true,
+                        "script.goto_definition" => out.goto_definition = true,
+                        "script.toggle_comment" => {
+                            let snap = text.clone();
+                            push_undo(&mut state, &snap, secondary, primary);
+                            let (ns, np) = toggle_comment(text, secondary, primary);
+                            secondary = ns;
+                            primary = np;
+                            out.text_changed = true;
                             cursor_dirty = true;
                         }
-                    } else {
-                        let (a, e) = (secondary.min(primary), secondary.max(primary));
-                        let needle = &text[a..e];
-                        if !needle.is_empty() {
-                            let found = text[e..]
-                                .find(needle)
-                                .map(|off| e + off)
-                                .or_else(|| text[..a].find(needle));
-                            if let Some(pos) = found {
-                                secondary = pos;
-                                primary = pos + needle.len();
+                        "script.move_line_up" | "script.move_line_down" => {
+                            let up = action == "script.move_line_up";
+                            let snap = text.clone();
+                            let (ns, np, moved) = move_lines(text, secondary, primary, up);
+                            if moved {
+                                push_undo(&mut state, &snap, secondary, primary);
+                                secondary = ns;
+                                primary = np;
+                                out.text_changed = true;
                                 cursor_dirty = true;
                             }
+                        }
+                        "script.duplicate_line_up" | "script.duplicate_line_down" => {
+                            let down = action == "script.duplicate_line_down";
+                            let snap = text.clone();
+                            push_undo(&mut state, &snap, secondary, primary);
+                            let (ns, np) = duplicate_lines(text, secondary, primary, down);
+                            secondary = ns;
+                            primary = np;
+                            out.text_changed = true;
+                            cursor_dirty = true;
+                        }
+                        "script.outdent" => {
+                            let snap = text.clone();
+                            let unit = file_indent.unit();
+                            let (ns, np, ch) = indent_lines(
+                                text,
+                                secondary,
+                                primary,
+                                &unit,
+                                file_indent.width,
+                                true,
+                            );
+                            if ch {
+                                push_undo(&mut state, &snap, secondary, primary);
+                                secondary = ns;
+                                primary = np;
+                                out.text_changed = true;
+                                cursor_dirty = true;
+                            }
+                        }
+                        "script.format_document" => {
+                            out.format_document = true;
+                        }
+                        "script.select_next_occurrence" => {
+                            let b = text.as_bytes();
+                            if secondary == primary {
+                                let mut s = primary.min(b.len());
+                                let mut e = s;
+                                while s > 0 && is_word_byte(b[s - 1]) {
+                                    s -= 1;
+                                }
+                                while e < b.len() && is_word_byte(b[e]) {
+                                    e += 1;
+                                }
+                                if e > s {
+                                    secondary = s;
+                                    primary = e;
+                                    cursor_dirty = true;
+                                }
+                            } else {
+                                let (a, e) = (secondary.min(primary), secondary.max(primary));
+                                let needle = &text[a..e];
+                                if !needle.is_empty() {
+                                    let found = text[e..]
+                                        .find(needle)
+                                        .map(|off| e + off)
+                                        .or_else(|| text[..a].find(needle));
+                                    if let Some(pos) = found {
+                                        secondary = pos;
+                                        primary = pos + needle.len();
+                                        cursor_dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            keep.push(ev);
+                            continue;
                         }
                     }
                     continue;
                 }
-                _ => keep.push(ev),
             }
+            keep.push(ev);
         }
         i.events = keep;
     });

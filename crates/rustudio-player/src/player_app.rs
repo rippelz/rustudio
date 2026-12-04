@@ -28,6 +28,7 @@ struct PlayerApp {
     run: RunHarness,
     last_frame: Instant,
     last_work_ms: f32,
+    applied_theme_rev: u64,
     /// Ctrl+F6: the profiler over the lower part of the window.
     profiler: Option<rustudio_profiler_ui::ProfilerWindow>,
 }
@@ -98,7 +99,7 @@ impl PlayerApp {
             && run.input.actions.is_empty() && run.shots.is_empty()
             && std::env::var_os("RUSTUDIO_NO_LAYOUT").is_none();
         game.show_core_gui = run.show_core_gui;
-        Self { game, host: PlayerHost::default(), run, last_frame: Instant::now(), last_work_ms: 0.0, profiler: None }
+        Self { game, host: PlayerHost::default(), run, last_frame: Instant::now(), last_work_ms: 0.0, applied_theme_rev: theme::rev(), profiler: None }
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -106,6 +107,11 @@ impl PlayerApp {
         let _frame_scope = rustudio_core::bench::scope("frame");
         rustudio_core::sim_clock::advance();
         let ctx = ui.ctx().clone();
+        let cur_theme_rev = theme::rev();
+        if cur_theme_rev != self.applied_theme_rev {
+            theme::apply(&ctx);
+            self.applied_theme_rev = cur_theme_rev;
+        }
         let frame_start = Instant::now();
         let dt = frame_start.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = frame_start;
@@ -141,7 +147,7 @@ impl PlayerApp {
         self.run.end_value = self.host.end_value.take().or(self.run.end_value.take());
         game.scene.sync(&mut game.doc);
         game.game_keys(&ctx, true);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::bg())).show(ui, |ui| {
             let _scope = rustudio_core::bench::scope("viewport");
             game.player_viewport(ui, self.run.started);
         });

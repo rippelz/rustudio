@@ -1495,12 +1495,19 @@ impl AdornPass {
         }
         if list.len() > self.inst_cap {
             self.inst_cap = list.len().next_power_of_two();
-            self.insts = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("adorn3d insts"),
-                size: (self.inst_cap * std::mem::size_of::<AdornInst>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let old = std::mem::replace(
+                &mut self.insts,
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("adorn3d insts"),
+                    size: (self.inst_cap * std::mem::size_of::<AdornInst>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            );
+            #[cfg(target_arch = "wasm32")]
+            old.destroy();
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(old);
         }
         let light = Vec3::new(0.4, 0.8, 0.5).normalize();
         let params = Params {

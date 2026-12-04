@@ -126,7 +126,7 @@ impl Game {
             let r = Rect::from_center_size(c, Vec2::splat(cell));
             let resp = ui.interact(r, ui.id().with(("emote", *slot)), egui::Sense::click());
             let hot = resp.hovered();
-            painter.rect_filled(r, cell * 0.22, if hot { theme::ACCENT.gamma_multiply(0.85) } else { Color32::from_rgba_unmultiplied(40, 42, 50, 230) });
+            painter.rect_filled(r, cell * 0.22, if hot { theme::accent().gamma_multiply(0.85) } else { Color32::from_rgba_unmultiplied(40, 42, 50, 230) });
             match id.and_then(|id| w.thumbs.get(&id)) {
                 Some(t) => {
                     painter.image(t.id(), r.shrink(cell * 0.1), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);

@@ -44,12 +44,12 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
     };
     let (passes, per_frame) = analysis::gpu_passes(cap, t0, t1);
     let bar = Rect::from_min_size(r.left_top(), Vec2::new(r.width(), SUBBAR_H));
-    hline(ui, bar.left(), bar.right(), bar.bottom() - 1.0, LINE2);
+    hline(ui, bar.left(), bar.right(), bar.bottom() - 1.0, crate::theme::line2());
     {
         let mut c = crate::region(ui, bar.shrink2(Vec2::new(10.0, 0.0)), "gpu-bar");
         c.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(egui::RichText::new(format!("GPU frame {:.1} ms", per_frame as f64 / 1e6)).font(strong(13.0, ui)).color(WHITE));
+            ui.label(egui::RichText::new(format!("GPU frame {:.1} ms", per_frame as f64 / 1e6)).font(strong(13.0, ui)).color(crate::theme::white()));
             let gpu = if cap.meta.gpu.is_empty() { "GPU unknown".to_string() } else { cap.meta.gpu.clone() };
             let frames = analysis::frames_in(cap, FrameKind::Gpu, t0, t1).count();
             let hint = "Results lag 2 frames (timestamp queries)";
@@ -60,11 +60,11 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
             let info_w = (room - if show_hint { hint_w } else { 0.0 }).max(40.0);
             ui.allocate_ui_with_layout(Vec2::new(info_w, 20.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(info_w);
-                ui.add(egui::Label::new(egui::RichText::new(info).font(body()).color(MUTED)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(info).font(body()).color(crate::theme::muted())).truncate());
             });
             if show_hint {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(hint).font(body()).color(MUTED));
+                    ui.label(egui::RichText::new(hint).font(body()).color(crate::theme::muted()));
                 });
             }
         });
@@ -76,7 +76,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
         } else {
             "GPU timing is off (Customize > Display)"
         };
-        ui.painter().text(body.center(), Align2::CENTER_CENTER, msg, self::body_font(), FAINT);
+        ui.painter().text(body.center(), Align2::CENTER_CENTER, msg, self::body_font(), crate::theme::faint());
         return;
     }
     // (the share column takes what the window can spare; history goes first)
@@ -86,8 +86,8 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
     let fixed: f32 = cols.iter().map(|c| c.1).sum();
     let name_w = (body.width() - fixed).max(240.0);
     let head = Rect::from_min_size(body.left_top(), Vec2::new(body.width(), 30.0));
-    fill(ui, head, PANEL);
-    hline(ui, head.left(), head.right(), head.bottom() - 1.0, LINE);
+    fill(ui, head, crate::theme::panel());
+    hline(ui, head.left(), head.right(), head.bottom() - 1.0, crate::theme::line());
     let hf = egui::FontId::proportional(11.5);
     let p = ui.painter();
     let mut x = head.left();
@@ -97,8 +97,8 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
             continue;
         }
         match i {
-            1 | 2 => p.text(Pos2::new(x + wd - 10.0, head.center().y), Align2::RIGHT_CENTER, *t, hf.clone(), MUTED),
-            _ => p.text(Pos2::new(x + 10.0, head.center().y), Align2::LEFT_CENTER, *t, hf.clone(), MUTED),
+            1 | 2 => p.text(Pos2::new(x + wd - 10.0, head.center().y), Align2::RIGHT_CENTER, *t, hf.clone(), crate::theme::muted()),
+            _ => p.text(Pos2::new(x + 10.0, head.center().y), Align2::LEFT_CENTER, *t, hf.clone(), crate::theme::muted()),
         };
         x += wd;
     }
@@ -109,24 +109,24 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
         for pass in &passes {
             let (rr, resp) = ui.allocate_exact_size(Vec2::new(body.width(), rh), Sense::hover());
             if resp.hovered() {
-                ui.painter().rect_filled(rr, 0.0, PANEL.gamma_multiply(0.6));
+                ui.painter().rect_filled(rr, 0.0, crate::theme::panel().gamma_multiply(0.6));
             }
-            hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, LINE2);
+            hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, crate::theme::line2());
             let p = ui.painter();
             let cy = rr.center().y;
             swatch(ui, Pos2::new(rr.left() + 10.0, cy - 5.0), color);
-            p.text(Pos2::new(rr.left() + 25.0, cy), Align2::LEFT_CENTER, pass_title(cap.name(pass.name)), body_font(), TEXT);
+            p.text(Pos2::new(rr.left() + 25.0, cy), Align2::LEFT_CENTER, pass_title(cap.name(pass.name)), body_font(), crate::theme::text());
             let mut x = rr.left() + name_w;
             let off = pass.frames_present == 0;
             let avg = if off { "off".to_string() } else { format!("{:.2}", pass.avg_ns as f64 / 1e6) };
-            p.text(Pos2::new(x + 110.0 - 10.0, cy), Align2::RIGHT_CENTER, avg, mono(), if off { FAINT } else { TEXT });
+            p.text(Pos2::new(x + 110.0 - 10.0, cy), Align2::RIGHT_CENTER, avg, mono(), if off { crate::theme::faint() } else { crate::theme::text() });
             x += 110.0;
-            p.text(Pos2::new(x + 150.0 - 10.0, cy), Align2::RIGHT_CENTER, format!("{:.2}", pass.max_ns as f64 / 1e6), mono(), TEXT);
+            p.text(Pos2::new(x + 150.0 - 10.0, cy), Align2::RIGHT_CENTER, format!("{:.2}", pass.max_ns as f64 / 1e6), mono(), crate::theme::text());
             x += 150.0;
             let share = pass.share as f32;
             let bw = share * (share_w - 80.0).max(40.0);
             p.rect_filled(Rect::from_min_size(Pos2::new(x + 10.0, cy - 3.0), Vec2::new(bw.max(2.0), 6.0)), 3.0, color);
-            p.text(Pos2::new(x + 16.0 + bw, cy), Align2::LEFT_CENTER, format!("{:.1} %", share * 100.0), mono(), TEXT);
+            p.text(Pos2::new(x + 16.0 + bw, cy), Align2::LEFT_CENTER, format!("{:.1} %", share * 100.0), mono(), crate::theme::text());
             x += share_w;
             // (the newest GPU frame is usually still incomplete: left out)
             let n = pass.history.len().saturating_sub(1).max(1).min(pass.history.len());

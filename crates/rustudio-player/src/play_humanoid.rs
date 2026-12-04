@@ -674,7 +674,13 @@ impl Game {
         // away 7–23 ms after a jump: measure/seat-jump.md; the jump predicate
         // still sees the seat).
         let had_seat = self.play.as_ref().and_then(|s| s.character.as_ref()).is_some_and(|c| c.seat.is_some());
-        out.seat_change = self.update_seat(humanoid, jump_req && seated_state, dt);
+        // A jump gets a seated character up only when it could jump: its
+        // Jumping state enabled and a jump height above 0. Studio 0.749
+        // keeps it seated otherwise (SetStateEnabled(Jumping, false), or
+        // JumpHeight 0, then Space or Humanoid.Jump: measured), which is how
+        // a game turns Space into a car's handbrake.
+        let seat_jump = jump_req && seated_state && !states_off.contains("Jumping") && jump_velocity > 0.0;
+        out.seat_change = self.update_seat(humanoid, seat_jump, dt);
         let seat_root = self.seat_root_xform();
         if out.seat_change.as_ref().is_some_and(|sc| sc.active) {
             if let (Some(xf), Some(ch)) = (seat_root, self.play.as_mut().and_then(|s| s.character.as_mut())) {

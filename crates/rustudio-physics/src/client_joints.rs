@@ -130,6 +130,18 @@ pub struct ClientJoints {
     /// of these (and no tree mark arrives), `solve_rest` is an O(1) no-op.
     rest_reads: HashSet<Ref>,
     rest_solved: bool,
+    /// The joined pieces `solve_rest` placed (parts joined to each other,
+    /// with their joints), by number: each joint and part read → its piece,
+    /// and each piece's joints. A mark on one piece places that piece
+    /// again, not every client-only joint (a game's display cars: ~430
+    /// joints redone twice a frame because one car's wheels turned).
+    rest_piece: HashMap<Ref, u32>,
+    rest_piece_joints: Vec<Vec<Ref>>,
+}
+
+/// Joint changes that can join or split `solve_rest`'s pieces.
+fn joins_pieces(name: &str) -> bool {
+    matches!(name, "Part0" | "Part1" | "Enabled" | "Attachment0" | "Attachment1")
 }
 
 #[derive(Clone, Copy)]
@@ -298,6 +310,7 @@ impl ClientJoints {
         };
         let wanted = |cd: &Document, r: Ref| !c2s.contains_key(&r) && is_joint(cd, r) && in_world(cd, r);
         let mut rest_dirty = !self.rest_solved;
+        let mut dirty_pieces: HashSet<u32> = HashSet::default();
         match marks {
             doc::Marks::Some(marks) if cd.id == self.doc_id => {
                 for m in marks {
@@ -312,9 +325,14 @@ impl ClientJoints {
                                 }
                             }
                         }
-                        doc::Mark::Prop(r, _) => {
+                        doc::Mark::Prop(r, name) => {
                             if !rest_dirty && self.rest_reads.contains(&r) {
-                                rest_dirty = true;
+                                match self.rest_piece.get(&r) {
+                                    Some(&piece) if !joins_pieces(name.as_str()) => {
+                                        dirty_pieces.insert(piece);
+                                    }
+                                    _ => rest_dirty = true,
+                                }
                             }
                         }
                     }
@@ -337,17 +355,29 @@ impl ClientJoints {
         }
         if self.joints.is_empty() {
             self.rest_reads.clear();
+            self.rest_piece.clear();
+            self.rest_piece_joints.clear();
             self.rest_solved = true;
             return;
         }
-        if !rest_dirty {
+        if !rest_dirty && dirty_pieces.is_empty() {
             return;
         }
-        self.rest_reads.clear();
-        // (joint, part0, part1, C0 · Transform, C1)
+        // Everything again, or only the pieces something they read changed in.
+        let joints: Vec<Ref> = if rest_dirty {
+            self.rest_reads.clear();
+            self.rest_piece.clear();
+            self.rest_piece_joints.clear();
+            self.joints.iter().copied().collect()
+        } else {
+            let mut pieces: Vec<u32> = dirty_pieces.into_iter().collect();
+            pieces.sort_unstable();
+            pieces.iter().flat_map(|p| self.rest_piece_joints[*p as usize].iter().copied()).collect()
+        };
+        // (part0, part1, C0 · Transform, C1), and each edge's joint
         let mut edges: Vec<(Ref, Ref, Xform, Xform)> = Vec::new();
+        let mut edge_joints: Vec<Ref> = Vec::new();
         let mut by_part: HashMap<Ref, Vec<usize>> = HashMap::default();
-        let joints: Vec<Ref> = self.joints.iter().copied().collect();
         rustudio_core::bench::add("cj_joints", 0.0, joints.len() as u64);
         for j in joints {
             self.rest_reads.insert(j);
@@ -369,10 +399,41 @@ impl ClientJoints {
             let t = joint_transform(joint, ident);
             let i = edges.len();
             edges.push((p0, p1, compose(&c0, &t), c1));
+            edge_joints.push(j);
             by_part.entry(p0).or_default().push(i);
             by_part.entry(p1).or_default().push(i);
         }
         self.rest_solved = true;
+        if rest_dirty {
+            // The pieces: parts joined to each other (whatever the seeds).
+            let mut stack: Vec<Ref> = Vec::new();
+            let parts: Vec<Ref> = by_part.keys().copied().collect();
+            for start in parts {
+                if self.rest_piece.contains_key(&start) {
+                    continue;
+                }
+                let piece = self.rest_piece_joints.len() as u32;
+                let mut piece_joints = Vec::new();
+                self.rest_piece.insert(start, piece);
+                stack.push(start);
+                while let Some(p) = stack.pop() {
+                    for &i in &by_part[&p] {
+                        let (p0, p1, ..) = edges[i];
+                        let j = edge_joints[i];
+                        if self.rest_piece.insert(j, piece).is_none() {
+                            piece_joints.push(j);
+                        }
+                        for other in [p0, p1] {
+                            if !self.rest_piece.contains_key(&other) {
+                                self.rest_piece.insert(other, piece);
+                                stack.push(other);
+                            }
+                        }
+                    }
+                }
+                self.rest_piece_joints.push(piece_joints);
+            }
+        }
         // Outward from each anchored part, and from each part the server
         // has (its place comes from the server's simulation and
         // replication; a client-only part welded to it rides along, as a
@@ -1008,6 +1069,69 @@ mod tests {
         d.mark_prop(limb, ustr("CFrame"));
         cj.solve(&mut d, &replicated);
         assert!((pos(&d, aura) - Vec3::new(25.0, 5.0, -4.0)).length() < 1e-4, "{:?}", pos(&d, aura));
+    }
+
+    /// Two client-made pieces (an anchored root and a part welded to it,
+    /// as a game's display cars): moving one root places that piece again
+    /// and leaves the other as it is; a joint's C0 places its own piece;
+    /// a weld that joins the two pieces is followed at once.
+    #[test]
+    fn only_the_changed_piece_is_placed_again() {
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        let piece = |d: &mut Document, x: f32| {
+            let root = d.dom.insert(ws, InstanceBuilder::new("Part").with_property("Anchored", true).with_property("CFrame", at(x, 0.0, 0.0)));
+            let body = d.dom.insert(ws, InstanceBuilder::new("Part").with_property("CFrame", at(0.0, 0.0, 0.0)));
+            let weld = d.dom.insert(
+                body,
+                InstanceBuilder::new("Weld")
+                    .with_property("Part0", root)
+                    .with_property("Part1", body)
+                    .with_property("C0", at(0.0, 2.0, 0.0))
+                    .with_property("C1", at(0.0, 0.0, 0.0)),
+            );
+            (root, body, weld)
+        };
+        let (a_root, a_body, _) = piece(&mut d, 0.0);
+        let (_, b_body, b_weld) = piece(&mut d, 100.0);
+        d.mark_all();
+        let mut cj = ClientJoints::default();
+        let none = rustudio_core::RefMap::default();
+        cj.solve(&mut d, &none);
+        let pos = |d: &Document, p| cframe(d, p, ukey!("CFrame")).unwrap().pos;
+        assert!((pos(&d, a_body) - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4);
+        assert!((pos(&d, b_body) - Vec3::new(100.0, 2.0, 0.0)).length() < 1e-4);
+        // B's body put somewhere else unseen: only a mark on B places it again.
+        d.dom.get_by_ref_mut(b_body).unwrap().properties.insert(ustr("CFrame"), Variant::CFrame(at(-1.0, -1.0, -1.0)));
+        d.dom.get_by_ref_mut(a_root).unwrap().properties.insert(ustr("CFrame"), Variant::CFrame(at(10.0, 0.0, 0.0)));
+        d.mark_prop(a_root, ustr("CFrame"));
+        cj.solve(&mut d, &none);
+        assert!((pos(&d, a_body) - Vec3::new(10.0, 2.0, 0.0)).length() < 1e-4);
+        assert!((pos(&d, b_body) - Vec3::new(-1.0, -1.0, -1.0)).length() < 1e-4, "B was placed again");
+        d.dom.get_by_ref_mut(b_weld).unwrap().properties.insert(ustr("C0"), Variant::CFrame(at(0.0, 3.0, 0.0)));
+        d.mark_prop(b_weld, ustr("C0"));
+        cj.solve(&mut d, &none);
+        assert!((pos(&d, b_body) - Vec3::new(100.0, 3.0, 0.0)).length() < 1e-4);
+        // A part welded on to B's body joins B's piece: B's next change
+        // carries it too.
+        let c = d.dom.insert(ws, InstanceBuilder::new("Part").with_property("CFrame", at(0.0, 0.0, 0.0)));
+        let c_weld = d.dom.insert(
+            c,
+            InstanceBuilder::new("Weld")
+                .with_property("Part0", b_body)
+                .with_property("Part1", c)
+                .with_property("C0", at(1.0, 0.0, 0.0))
+                .with_property("C1", at(0.0, 0.0, 0.0)),
+        );
+        d.mark_tree(c);
+        d.mark_tree(c_weld);
+        cj.solve(&mut d, &none);
+        assert!((pos(&d, c) - Vec3::new(101.0, 3.0, 0.0)).length() < 1e-4, "{:?}", pos(&d, c));
+        d.dom.get_by_ref_mut(b_weld).unwrap().properties.insert(ustr("C0"), Variant::CFrame(at(0.0, 4.0, 0.0)));
+        d.mark_prop(b_weld, ustr("C0"));
+        cj.solve(&mut d, &none);
+        assert!((pos(&d, c) - Vec3::new(101.0, 4.0, 0.0)).length() < 1e-4, "{:?}", pos(&d, c));
+        assert!((pos(&d, a_body) - Vec3::new(10.0, 2.0, 0.0)).length() < 1e-4);
     }
 
     /// An anchored root moved by script carries a client-made limb with it.

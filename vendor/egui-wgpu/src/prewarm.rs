@@ -115,6 +115,13 @@ pub fn drop_except(keep: &[Key]) {
         }
         keep
     });
+    #[cfg(target_arch = "wasm32")]
+    {
+        for t in gone {
+            t.destroy();
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     drop_later(gone);
 }
 

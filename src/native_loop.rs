@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use eframe::{egui, App, CreationContext, EframeWinitApplication, NativeOptions, UserEvent};
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::WindowId;
 
 use crate::app::RustudioApp;
@@ -79,6 +80,7 @@ pub fn run(
         pace_next: None,
         idle_since: None,
         redraw_wanted: None,
+        modifiers: ModifiersState::empty(),
     })?;
     // create_native logs its initialization error before exiting the loop.
     // Preserve a failing exit status even though it only exposes winit's result.
@@ -111,6 +113,10 @@ struct NativeLoop<'a> {
     /// The earliest root redraw asked for and not yet drawn (hidden-window
     /// detection: app.rs tick_between_frames).
     redraw_wanted: Option<Instant>,
+    /// Current keyboard modifiers, used to detect raw OS paste shortcuts
+    /// (`Ctrl+V` / `Cmd+V` / `Ctrl+Shift+V`) before `egui-winit` drops them
+    /// when the clipboard holds only custom binary MIME data.
+    modifiers: ModifiersState,
 }
 
 /// How long an asked-for redraw may stay undrawn before the window counts as hidden.
@@ -147,6 +153,30 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::Focused(true) => crate::os_clipboard::invalidate_probe_cache(),
+            WindowEvent::KeyboardInput { event: key_ev, is_synthetic, .. }
+                if !is_synthetic && key_ev.state == ElementState::Pressed =>
+            {
+                let command = if cfg!(target_os = "macos") {
+                    self.modifiers.super_key()
+                } else {
+                    self.modifiers.control_key()
+                };
+                let is_v = matches!(&key_ev.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+                    || matches!(key_ev.physical_key, PhysicalKey::Code(KeyCode::KeyV));
+                let is_paste = matches!(key_ev.logical_key, Key::Named(NamedKey::Paste))
+                    || (command && !self.modifiers.alt_key() && is_v)
+                    || (cfg!(target_os = "windows")
+                        && self.modifiers.shift_key()
+                        && matches!(key_ev.logical_key, Key::Named(NamedKey::Insert)));
+                if is_paste {
+                    crate::os_clipboard::note_paste_key(self.modifiers.shift_key());
+                }
+            }
+            _ => {}
+        }
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         if redraw && self.root_window.is_none() {
             self.root_window = Some(id);

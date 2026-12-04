@@ -301,6 +301,17 @@ struct PostFxDofTargets {
     bg_dof_resolve_q: [wgpu::BindGroup; 3],
     // ImageProcess bind groups for scene_idx 1 & 2 ([idx-1][bloom_slot][sr_on])
     bg_image_process: [[[wgpu::BindGroup; 2]; 3]; 2],
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    owned_textures: Vec<wgpu::Texture>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for PostFxDofTargets {
+    fn drop(&mut self) {
+        for t in &self.owned_textures {
+            t.destroy();
+        }
+    }
 }
 
 struct PostFxTargets {
@@ -334,6 +345,23 @@ struct PostFxTargets {
     bg_fx_comp: [[wgpu::BindGroup; 2]; 3],
     // ImageProcess bind groups for scene_idx == 0 ([bloom_slot 0..3][sr_on 0..2])
     bg_image_process_hdr: [[wgpu::BindGroup; 2]; 3],
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    owned_textures: Vec<wgpu::Texture>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for PostFxTargets {
+    fn drop(&mut self) {
+        for t in &self.bloom_textures {
+            t.destroy();
+        }
+        if let Some(t) = &self.bloom_bright_capture {
+            t.destroy();
+        }
+        for t in &self.owned_textures {
+            t.destroy();
+        }
+    }
 }
 
 impl PostFxTargets {
@@ -836,8 +864,12 @@ impl PostFx {
                 view_formats: &[],
             })
         };
-        let mk_view = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat| {
-            mk_tex(label, w, h, format, false).create_view(&Default::default())
+        let mut owned_textures: Vec<wgpu::Texture> = Vec::with_capacity(5);
+        let mut mk_view = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat| {
+            let t = mk_tex(label, w, h, format, false);
+            let v = t.create_view(&Default::default());
+            owned_textures.push(t);
+            v
         };
         let bg4 = |label: &str,
                    t0: &wgpu::TextureView,
@@ -1017,6 +1049,7 @@ impl PostFx {
             bg_blur_v,
             bg_fx_comp,
             bg_image_process_hdr,
+            owned_textures,
         });
     }
 
@@ -1032,8 +1065,9 @@ impl PostFx {
         }
         let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let val_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mk_view = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat| {
-            device
+        let mut owned_textures: Vec<wgpu::Texture> = Vec::with_capacity(15);
+        let mut mk_view = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat| {
+            let t = device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
@@ -1048,8 +1082,10 @@ impl PostFx {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
-                })
-                .create_view(&Default::default())
+                });
+            let v = t.create_view(&Default::default());
+            owned_textures.push(t);
+            v
         };
         let bg4 = |label: &str,
                    t0: &wgpu::TextureView,
@@ -1192,6 +1228,7 @@ impl PostFx {
             bg_dof_q_tent,
             bg_dof_resolve_q,
             bg_image_process,
+            owned_textures,
         });
         true
     }
@@ -1909,12 +1946,19 @@ impl PostFx {
         if needed_slots > self.ubo_capacity_slots {
             // Unreachable under current pass counts (< 40 slots), but safe-guard anyway.
             self.ubo_capacity_slots = needed_slots.next_power_of_two();
-            self.ubo = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("postfx ubo"),
-                size: (self.ubo_stride as u64) * (self.ubo_capacity_slots as u64),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let old = std::mem::replace(
+                &mut self.ubo,
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("postfx ubo"),
+                    size: (self.ubo_stride as u64) * (self.ubo_capacity_slots as u64),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            );
+            #[cfg(target_arch = "wasm32")]
+            old.destroy();
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(old);
         }
         queue.write_buffer(&self.ubo, 0, &self.ubo_scratch);
     }

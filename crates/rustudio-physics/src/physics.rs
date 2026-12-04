@@ -8067,6 +8067,64 @@ mod tests {
         );
     }
 
+    /// A body held up by a VectorForce, joined to a body a mover keeps awake
+    /// (a parked car with its driver seated), sleeps in the solver without
+    /// saving up the force it gets meanwhile: it stays still. The saved-up
+    /// force came out all at once when it woke, a kick up about once a second.
+    #[test]
+    fn an_asleep_body_does_not_save_up_its_vector_force() {
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let a = floating(&mut doc, Vec3::new(0.0, 20.0, 0.0));
+        let b = doc.dom.insert(ws, part("Rider", Vec3::new(0.0, 22.5, 0.0), false));
+        let att_a = doc.dom.insert(
+            a,
+            InstanceBuilder::new("Attachment").with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), CFrame::identity().orientation)),
+        );
+        let att_b = doc.dom.insert(
+            b,
+            InstanceBuilder::new("Attachment").with_property("CFrame", CFrame::new(Vector3::new(0.0, -1.5, 0.0), CFrame::identity().orientation)),
+        );
+        doc.dom.insert(
+            a,
+            InstanceBuilder::new("BallSocketConstraint").with_property("Attachment0", att_a).with_property("Attachment1", att_b),
+        );
+        let vf = doc.dom.insert(
+            a,
+            InstanceBuilder::new("VectorForce")
+                .with_property("Attachment0", att_a)
+                .with_property("RelativeTo", rbx_dom_weak::types::Enum::from_u32(2))
+                .with_property("ApplyAtCenterOfMass", true),
+        );
+        let mut p = Physics::new(&mut doc);
+        let mass = mech::PART_DENSITY * 8.0;
+        doc.set_prop_live(vf, ustr("Force"), Variant::Vector3(Vector3::new(0.0, mass * p.gravity, 0.0)));
+        // The rider stands in for a seated character: a Humanoid's level request
+        // (slot 3) keeps its body awake.
+        let keep_awake = |p: &mut Physics| {
+            let rider = p.body_of(b).unwrap();
+            if let Some(st) = p.studio.as_mut() {
+                st.set_level_request(rider, 3, 1);
+            }
+        };
+        if p.studio.is_none() {
+            return;
+        }
+        let mass_b = mech::PART_DENSITY * 8.0;
+        doc.set_prop_live(vf, ustr("Force"), Variant::Vector3(Vector3::new(0.0, (mass + mass_b) * p.gravity, 0.0)));
+        for _ in 0..240 {
+            keep_awake(&mut p);
+            run(&mut p, &mut doc, 1);
+        }
+        let mut worst = 0.0f32;
+        for _ in 0..900 {
+            keep_awake(&mut p);
+            run(&mut p, &mut doc, 1);
+            worst = worst.max(vel_of(&p, a).length());
+        }
+        assert!(worst < 0.5, "the held body kicked: {worst} studs/s");
+    }
+
     #[test]
     fn body_gyro_keeps_orientation() {
         let mut doc = Document::new_place();

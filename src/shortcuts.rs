@@ -22,6 +22,27 @@ use rustudio_engine::theme;
 #[cfg(target_arch = "wasm32")]
 const WEB_STORAGE_KEY: &str = "rustudio.shortcuts.v1";
 
+/// Scope in which a built-in shortcut is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShortcutScope {
+    /// Fires even while a text field or Script Editor has focus (Play / Run / Stop).
+    Global,
+    /// Fires in the Studio workspace / menus / viewport when no text input is focused.
+    Workspace,
+    /// Fires inside a focused Script Editor tab.
+    ScriptEditor,
+}
+
+impl ShortcutScope {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShortcutScope::Global => "Global",
+            ShortcutScope::Workspace => "Workspace",
+            ShortcutScope::ScriptEditor => "Script Editor",
+        }
+    }
+}
+
 /// One built-in action that can have a keyboard shortcut.
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltinAction {
@@ -32,6 +53,8 @@ pub struct BuiltinAction {
     pub default_shortcut: &'static str,
     /// Secondary default shortcuts active only while the action is NOT overridden.
     pub alt_defaults: &'static [&'static str],
+    /// Where this shortcut is active.
+    pub scope: ShortcutScope,
     /// True if the shortcut fires even while a text field / Script Editor has focus
     /// (Play / Run / Stop).
     pub global: bool,
@@ -39,6 +62,160 @@ pub struct BuiltinAction {
     /// than `Editor::ui_action` (menu/ribbon commands).
     pub editor_action: bool,
 }
+
+/// Built-in Script Editor actions (previously hardcoded in `script_editor/edit_ops.rs`).
+const SCRIPT_EDITOR_ACTIONS: &[BuiltinAction] = &[
+    BuiltinAction {
+        id: "script.find",
+        name: "Script: Find",
+        description: "Open Find bar in the active Script Editor tab",
+        default_shortcut: "Ctrl+F",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.find_in_all",
+        name: "Script: Find in All Scripts",
+        description: "Open Find in All Scripts window",
+        default_shortcut: "Ctrl+Shift+F",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.replace",
+        name: "Script: Find and Replace",
+        description: "Open Find and Replace bar in the active Script Editor tab",
+        default_shortcut: "Ctrl+H",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.goto_line",
+        name: "Script: Go to Line",
+        description: "Jump to a specific line number in the active script",
+        default_shortcut: "Ctrl+G",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.close_tab",
+        name: "Script: Close Tab",
+        description: "Close the active Script Editor tab",
+        default_shortcut: "Ctrl+W",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.next_tab",
+        name: "Script: Next Tab",
+        description: "Cycle to the next open Script Editor tab",
+        default_shortcut: "Ctrl+Tab",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.goto_definition",
+        name: "Script: Go to Definition",
+        description: "Jump to the definition of the symbol under the cursor",
+        default_shortcut: "F12",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.toggle_comment",
+        name: "Script: Toggle Line Comment",
+        description: "Toggle `--` line comments on the current line or selection",
+        default_shortcut: "Ctrl+/",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.move_line_up",
+        name: "Script: Move Line Up",
+        description: "Move the current line or selection up by one line",
+        default_shortcut: "Alt+Up",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.move_line_down",
+        name: "Script: Move Line Down",
+        description: "Move the current line or selection down by one line",
+        default_shortcut: "Alt+Down",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.duplicate_line_up",
+        name: "Script: Duplicate Line Up",
+        description: "Duplicate the current line or selection above",
+        default_shortcut: "Shift+Alt+Up",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.duplicate_line_down",
+        name: "Script: Duplicate Line Down",
+        description: "Duplicate the current line or selection below",
+        default_shortcut: "Shift+Alt+Down",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.outdent",
+        name: "Script: Outdent Lines",
+        description: "Remove one indentation level from the current line or selection",
+        default_shortcut: "Shift+Tab",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.select_next_occurrence",
+        name: "Script: Select Word / Next Occurrence",
+        description: "Select word under cursor or jump to the next matching occurrence",
+        default_shortcut: "Ctrl+D",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+    BuiltinAction {
+        id: "script.format_document",
+        name: "Script: Format Document",
+        description: "Format the active script using the highest-priority enabled formatter addon",
+        default_shortcut: "Shift+Alt+F",
+        alt_defaults: &[],
+        scope: ShortcutScope::ScriptEditor,
+        global: false,
+        editor_action: false,
+    },
+];
 
 /// Extra built-in editor/viewport/tool shortcuts not defined (or without their
 /// shortcut) in `studio_ui::MENUS`.
@@ -49,6 +226,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Switch to the Select tool",
         default_shortcut: "1",
         alt_defaults: &["Ctrl+1"],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -58,6 +236,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Switch to the Move tool",
         default_shortcut: "2",
         alt_defaults: &["Ctrl+2"],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -67,6 +246,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Switch to the Scale tool",
         default_shortcut: "3",
         alt_defaults: &["Ctrl+3"],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -76,6 +256,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Switch to the Rotate tool",
         default_shortcut: "4",
         alt_defaults: &["Ctrl+4"],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -85,6 +266,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Frame the camera on the selected objects (Zoom to)",
         default_shortcut: "F",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -94,6 +276,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Rename the selected instance in Explorer",
         default_shortcut: "F2",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -103,6 +286,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Switch between World and Local transform space",
         default_shortcut: "Ctrl+L",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -112,6 +296,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Rotate selected parts 90° around Y",
         default_shortcut: "Ctrl+R",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -121,6 +306,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Tilt selected parts 90°",
         default_shortcut: "Ctrl+T",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -130,6 +316,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Focus the Properties search filter",
         default_shortcut: "Ctrl+Shift+P",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: true,
     },
@@ -139,6 +326,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Combine selected parts into a UnionOperation",
         default_shortcut: "Ctrl+Shift+G",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: false,
     },
@@ -148,6 +336,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Keep only the overlapping volume of selected parts",
         default_shortcut: "Ctrl+Shift+I",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: false,
     },
@@ -157,6 +346,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Negate selected parts into cutters (or un-negate)",
         default_shortcut: "Ctrl+Shift+N",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: false,
     },
@@ -166,6 +356,7 @@ const EDITOR_ACTIONS: &[BuiltinAction] = &[
         description: "Separate selected unions or negative parts back into source parts",
         default_shortcut: "Ctrl+Shift+U",
         alt_defaults: &[],
+        scope: ShortcutScope::Workspace,
         global: false,
         editor_action: false,
     },
@@ -180,6 +371,7 @@ pub fn builtin_actions() -> &'static [BuiltinAction] {
 
 fn build_catalog() -> Vec<BuiltinAction> {
     let mut out: Vec<BuiltinAction> = EDITOR_ACTIONS.to_vec();
+    out.extend_from_slice(SCRIPT_EDITOR_ACTIONS);
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     out.push(BuiltinAction {
         id: "exit_viewport_fullscreen",
@@ -187,6 +379,7 @@ fn build_catalog() -> Vec<BuiltinAction> {
         description: "Restore the Studio layout (Escape in Edit mode; in Play mode Escape goes to the game)",
         default_shortcut: "Escape",
         alt_defaults: &[],
+        scope: ShortcutScope::Global,
         global: true,
         editor_action: false,
     });
@@ -208,6 +401,7 @@ fn build_catalog() -> Vec<BuiltinAction> {
                         "test" => ("F5", &[][..], true, false),
                         "run" => ("F8", &[][..], true, false),
                         "stop" => ("Shift+F5", &[][..], true, false),
+                        "command_palette" => ("F1", &["Ctrl+Shift+K"][..], true, false),
                         // Ctrl+S saves to Roblox when cloud-linked, else local file.
                         "save" => ("Ctrl+S", &[][..], false, true),
                         "insert_object" => ("Ctrl+I", &[][..], false, true),
@@ -225,6 +419,7 @@ fn build_catalog() -> Vec<BuiltinAction> {
                     let description = match *action {
                         "save" => "Save place (cloud when linked, else file)",
                         "insert_object" => "Open Insert Object popup",
+                        "command_palette" => "Open the Command Palette for Studio and addon commands",
                         _ => menu_description(menu_title, label),
                     };
                     out.push(BuiltinAction {
@@ -233,6 +428,11 @@ fn build_catalog() -> Vec<BuiltinAction> {
                         description,
                         default_shortcut,
                         alt_defaults,
+                        scope: if global {
+                            ShortcutScope::Global
+                        } else {
+                            ShortcutScope::Workspace
+                        },
                         global,
                         editor_action,
                     });
@@ -274,6 +474,10 @@ pub fn format_shortcut(m: Modifiers, k: Key) -> String {
     }
     let key_name = match k {
         Key::Delete => "Del",
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
         Key::Plus => "Plus",
         Key::Equals => "=",
         Key::Minus => "-",
@@ -312,6 +516,14 @@ pub fn parse_shortcut(s: &str) -> Option<KeyboardShortcut> {
     }
     let k = match key.trim() {
         "Del" | "Delete" => Key::Delete,
+        "Up" | "ArrowUp" => Key::ArrowUp,
+        "Down" | "ArrowDown" => Key::ArrowDown,
+        "Left" | "ArrowLeft" => Key::ArrowLeft,
+        "Right" | "ArrowRight" => Key::ArrowRight,
+        "Tab" => Key::Tab,
+        "Enter" | "Return" => Key::Enter,
+        "Esc" | "Escape" => Key::Escape,
+        "Space" => Key::Space,
         "Plus" => Key::Plus,
         "=" | "Equals" => Key::Equals,
         "-" | "Minus" => Key::Minus,
@@ -350,8 +562,14 @@ pub fn file() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditTarget {
     Builtin(&'static str),
-    #[cfg(not(target_arch = "wasm32"))]
+    Addon(String),
     Plugin(String),
+}
+
+const ADDON_OVERRIDE_PREFIX: &str = "addon:";
+
+fn addon_override_key(full_cmd_id: &str) -> String {
+    format!("{ADDON_OVERRIDE_PREFIX}{full_cmd_id}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -367,20 +585,24 @@ enum FilterMode {
 #[derive(Default)]
 pub struct ShortcutBindings {
     /// Action ID -> custom shortcut text (`""` = explicitly unbound).
-    /// Absent key means "use built-in default". Loaded lazily on first use.
+    /// Absent key means "use active addon keymap preset, else built-in default".
+    /// Loaded lazily on first use.
     overrides: Option<BTreeMap<String, String>>,
-    /// Cached sorted list of `(shortcut, action_id)` for non-global actions
-    /// (most modifiers first). Rebuilt whenever `overrides` changes.
+    /// Cached sorted list of `(shortcut, action_id)` for workspace actions
+    /// (most modifiers first). Rebuilt whenever `overrides` or active addon keymap changes.
     cached_non_global: Option<Vec<(KeyboardShortcut, &'static str)>>,
     /// Cached sorted list of `(shortcut, action_id)` for global actions
     /// (Play / Run / Stop).
     cached_global: Option<Vec<(KeyboardShortcut, &'static str)>>,
+    /// Cached sorted list of `(shortcut, action_id)` for Script Editor actions.
+    cached_script_editor: Option<Vec<(KeyboardShortcut, &'static str)>>,
+    /// Last `crate::addons::keymap_rev()` observed when building the caches.
+    cached_keymap_rev: u64,
     // --- Dialog state ---
     search: String,
     filter: FilterMode,
     editing: Option<EditTarget>,
     draft_builtin: Option<BTreeMap<String, String>>,
-    #[cfg(not(target_arch = "wasm32"))]
     draft_plugin: Option<BTreeMap<String, String>>,
     #[cfg(target_arch = "wasm32")]
     web_recording_sent: bool,
@@ -400,20 +622,51 @@ impl ShortcutBindings {
     fn invalidate_cache(&mut self) {
         self.cached_non_global = None;
         self.cached_global = None;
+        self.cached_script_editor = None;
+    }
+
+    fn check_keymap_rev(&mut self) {
+        let rev = crate::addons::keymap_rev();
+        if rev != self.cached_keymap_rev {
+            self.invalidate_cache();
+        }
     }
 
     fn rebuild_cache(&mut self) {
+        let rev = crate::addons::keymap_rev();
+        let addon_keymap = crate::addons::active_keymap_bindings();
+        self.rebuild_cache_with_addon_keymap(&addon_keymap);
+        self.cached_keymap_rev = rev;
+    }
+
+    /// Rebuilds shortcut caches using precedence:
+    /// `User overrides (shortcuts.json)` > `Active Addon Keymap` > `Built-in Defaults`.
+    fn rebuild_cache_with_addon_keymap(&mut self, addon_keymap: &BTreeMap<String, Vec<String>>) {
         let overrides = self.ensure_loaded().clone();
         let mut global = Vec::new();
         let mut non_global = Vec::new();
+        let mut script_editor = Vec::new();
 
         for a in builtin_actions() {
-            let target = if a.global { &mut global } else { &mut non_global };
+            let target = match a.scope {
+                ShortcutScope::Global => &mut global,
+                ShortcutScope::Workspace => &mut non_global,
+                ShortcutScope::ScriptEditor => &mut script_editor,
+            };
             if let Some(custom) = overrides.get(a.id) {
+                // 1. User override (empty string = explicitly unbound).
                 if let Some(ks) = parse_shortcut(custom) {
                     target.push((ks, a.id));
                 }
+            } else if let Some(preset_list) = addon_keymap.get(a.id) {
+                // 2. Active addon keymap preset (empty list = explicitly unbound).
+                for sc in preset_list {
+                    if let Some(ks) = parse_shortcut(sc) {
+                        target.push((ks, a.id));
+                    }
+                }
             } else {
+                // 3. Built-in defaults.
                 if let Some(ks) = parse_shortcut(a.default_shortcut) {
                     target.push((ks, a.id));
                 }
@@ -429,26 +682,39 @@ impl ShortcutBindings {
         let sort_key = |entry: &(KeyboardShortcut, &'static str)| std::cmp::Reverse(modifier_count(entry.0));
         global.sort_by_key(sort_key);
         non_global.sort_by_key(sort_key);
+        script_editor.sort_by_key(sort_key);
 
         self.cached_global = Some(global);
         self.cached_non_global = Some(non_global);
+        self.cached_script_editor = Some(script_editor);
     }
 
     /// Active global shortcuts (Play / Run / Stop), most modifiers first.
     pub fn global_bindings(&mut self) -> &[(KeyboardShortcut, &'static str)] {
+        self.check_keymap_rev();
         if self.cached_global.is_none() {
             self.rebuild_cache();
         }
         self.cached_global.as_deref().unwrap_or(&[])
     }
 
-    /// Active non-global built-in shortcuts (menus + editor/viewport/tools),
+    /// Active workspace built-in shortcuts (menus + editor/viewport/tools),
     /// most modifiers first.
     pub fn non_global_bindings(&mut self) -> &[(KeyboardShortcut, &'static str)] {
+        self.check_keymap_rev();
         if self.cached_non_global.is_none() {
             self.rebuild_cache();
         }
         self.cached_non_global.as_deref().unwrap_or(&[])
+    }
+
+    /// Active Script Editor shortcuts, most modifiers first.
+    pub fn script_editor_bindings(&mut self) -> &[(KeyboardShortcut, &'static str)] {
+        self.check_keymap_rev();
+        if self.cached_script_editor.is_none() {
+            self.rebuild_cache();
+        }
+        self.cached_script_editor.as_deref().unwrap_or(&[])
     }
 
     /// Returns true if `action_id` has been overridden by the user (either
@@ -457,23 +723,71 @@ impl ShortcutBindings {
         self.ensure_loaded().contains_key(action_id)
     }
 
-    /// Returns the effective primary shortcut text for `action_id` (empty if unbound).
+    /// Returns the effective primary shortcut text for `action_id` (empty if unbound),
+    /// following `User overrides > Active Addon Keymap > Built-in Defaults`.
     pub fn effective_shortcut(&mut self, action_id: &str) -> String {
         if let Some(custom) = self.ensure_loaded().get(action_id) {
             return custom.clone();
+        }
+        let addon_km = crate::addons::active_keymap_bindings();
+        if let Some(list) = addon_km.get(action_id) {
+            return list.first().cloned().unwrap_or_default();
         }
         lookup_builtin(action_id)
             .map(|a| a.default_shortcut.to_string())
             .unwrap_or_default()
     }
 
+    /// Returns the effective primary shortcut text for an addon command (`""` if unbound),
+    /// honoring `User override > Command default shortcut`.
+    pub fn effective_addon_command_shortcut(
+        &mut self,
+        full_cmd_id: &str,
+        default_shortcut: &str,
+    ) -> String {
+        let key = addon_override_key(full_cmd_id);
+        if let Some(custom) = self.ensure_loaded().get(&key) {
+            return custom.clone();
+        }
+        default_shortcut.to_string()
+    }
+
+    /// Active shortcuts for registered programmable addon commands, ordered
+    /// most-modifiers-first so multi-modifier combos match before simpler ones.
+    pub fn addon_command_bindings(
+        &mut self,
+        commands: &[crate::addons::host::RegisteredCommand],
+    ) -> Vec<(KeyboardShortcut, String)> {
+        if commands.is_empty() {
+            return Vec::new();
+        }
+        let overrides = self.ensure_loaded().clone();
+        let mut out = Vec::new();
+        for cmd in commands {
+            let key = addon_override_key(&cmd.full_id);
+            let sc_text = overrides
+                .get(&key)
+                .map(String::as_str)
+                .unwrap_or(cmd.shortcut.as_str());
+            if let Some(ks) = parse_shortcut(sc_text) {
+                out.push((ks, cmd.full_id.clone()));
+            }
+        }
+        out.sort_by_key(|(ks, _)| std::cmp::Reverse(modifier_count(*ks)));
+        out
+    }
+
     /// Returns the shortcut text to display in menus/context menus.
-    /// When the user has overridden `action_id`, returns their custom binding
-    /// (or `""` if unbound); otherwise returns `menu_default` unchanged so
-    /// unmodified menus keep their exact Studio labels.
+    /// When the user or active addon keymap has overridden `action_id`, returns
+    /// that binding (or `""` if unbound); otherwise returns `menu_default`
+    /// unchanged so unmodified menus keep their exact Studio labels.
     pub fn menu_display_shortcut(&mut self, action_id: &str, menu_default: &str) -> String {
         if let Some(custom) = self.ensure_loaded().get(action_id) {
             return custom.clone();
+        }
+        let addon_km = crate::addons::active_keymap_bindings();
+        if let Some(list) = addon_km.get(action_id) {
+            return list.first().cloned().unwrap_or_default();
         }
         menu_default.to_string()
     }
@@ -702,7 +1016,8 @@ struct DialogRow {
     default_shortcut: String,
     alt_hint: String,
     description: String,
-    is_plugin: bool,
+    scope: ShortcutScope,
+    badge: Option<&'static str>,
     modified: bool,
     /// False for unimplemented menu stubs so they don't raise false conflict
     /// badges against active shortcuts (e.g. unimplemented Reload Script Ctrl+R
@@ -714,19 +1029,26 @@ impl Editor {
     fn build_shortcut_rows(
         &self,
         draft_builtin: &BTreeMap<String, String>,
-        #[cfg(not(target_arch = "wasm32"))] draft_plugin: &BTreeMap<String, String>,
+        draft_plugin: &BTreeMap<String, String>,
     ) -> Vec<DialogRow> {
+        let addon_km = crate::addons::active_keymap_bindings();
         let mut rows = Vec::new();
         for a in builtin_actions() {
+            let preset_default = addon_km
+                .get(a.id)
+                .map(|list| list.first().cloned().unwrap_or_default());
+            let base_sc = preset_default
+                .as_deref()
+                .unwrap_or(a.default_shortcut);
             let (shortcut, modified) = match draft_builtin.get(a.id) {
                 Some(custom) => {
-                    let def_norm = normalize_shortcut(a.default_shortcut).unwrap_or_default();
+                    let def_norm = normalize_shortcut(base_sc).unwrap_or_default();
                     let cur_norm = normalize_shortcut(custom).unwrap_or_default();
                     (custom.clone(), cur_norm != def_norm)
                 }
-                None => (a.default_shortcut.to_string(), false),
+                None => (base_sc.to_string(), false),
             };
-            let alt_hint = if !modified && !a.alt_defaults.is_empty() {
+            let alt_hint = if !modified && preset_default.is_none() && !a.alt_defaults.is_empty() {
                 let joined: Vec<String> = a
                     .alt_defaults
                     .iter()
@@ -736,25 +1058,47 @@ impl Editor {
             } else {
                 String::new()
             };
-            // Unimplemented menu stubs (not editor actions, not global, and
-            // disabled with unmodified default) shouldn't cause false conflict
-            // warnings out of the box.
             let conflict_active =
-                modified || a.editor_action || a.global || a.id != "reload_script";
+                modified || a.editor_action || a.global || a.scope == ShortcutScope::ScriptEditor || a.id != "reload_script";
             rows.push(DialogRow {
                 target: EditTarget::Builtin(a.id),
                 name: a.name.to_string(),
                 shortcut,
-                default_shortcut: a.default_shortcut.to_string(),
+                default_shortcut: base_sc.to_string(),
                 alt_hint,
                 description: a.description.to_string(),
-                is_plugin: false,
+                scope: a.scope,
+                badge: None,
                 modified,
                 conflict_active,
             });
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
+        // Programmable addon commands (Desktop & Web).
+        for cmd in self.ui.addon_host.commands() {
+            let key = addon_override_key(&cmd.full_id);
+            let (shortcut, modified) = match draft_builtin.get(&key) {
+                Some(custom) => {
+                    let def_norm = normalize_shortcut(&cmd.shortcut).unwrap_or_default();
+                    let cur_norm = normalize_shortcut(custom).unwrap_or_default();
+                    (custom.clone(), cur_norm != def_norm)
+                }
+                None => (cmd.shortcut.clone(), false),
+            };
+            rows.push(DialogRow {
+                target: EditTarget::Addon(cmd.full_id.clone()),
+                name: format!("{}: {}", cmd.category, cmd.title),
+                shortcut,
+                default_shortcut: cmd.shortcut.clone(),
+                alt_hint: String::new(),
+                description: cmd.description.clone(),
+                scope: ShortcutScope::Workspace,
+                badge: Some("Addon"),
+                modified,
+                conflict_active: true,
+            });
+        }
+
         {
             for a in &self.plugin_bar.model.actions {
                 let sc = draft_plugin.get(&a.key).cloned().unwrap_or_default();
@@ -766,7 +1110,8 @@ impl Editor {
                     default_shortcut: String::new(),
                     alt_hint: String::new(),
                     description: a.status_tip.clone(),
-                    is_plugin: true,
+                    scope: ShortcutScope::Workspace,
+                    badge: Some("Plugin"),
                     modified,
                     conflict_active: true,
                 });
@@ -785,7 +1130,8 @@ impl Editor {
                         default_shortcut: String::new(),
                         alt_hint: String::new(),
                         description: b.tooltip.clone(),
-                        is_plugin: true,
+                        scope: ShortcutScope::Workspace,
+                        badge: Some("Plugin"),
                         modified,
                         conflict_active: true,
                     });
@@ -808,14 +1154,12 @@ impl Editor {
             let snap = self.ui.shortcuts.snapshot();
             self.ui.shortcuts.draft_builtin = Some(snap);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.ui.shortcuts.draft_plugin.is_none() {
             let snap = self.plugin_bar.shortcuts.snapshot();
             self.ui.shortcuts.draft_plugin = Some(snap);
         }
 
         let mut draft_builtin = self.ui.shortcuts.draft_builtin.clone().unwrap_or_default();
-        #[cfg(not(target_arch = "wasm32"))]
         let mut draft_plugin = self.ui.shortcuts.draft_plugin.clone().unwrap_or_default();
 
         let search_id = egui::Id::new("customize_shortcuts_search");
@@ -842,7 +1186,10 @@ impl Editor {
                     }
                     Key::Backspace if !mods.any() => match &target {
                         EditTarget::Builtin(id) => apply_override_entry(&mut draft_builtin, id, ""),
-                        #[cfg(not(target_arch = "wasm32"))]
+                        EditTarget::Addon(cmd_id) => {
+                            let key = addon_override_key(cmd_id);
+                            draft_builtin.insert(key, String::new());
+                        }
                         EditTarget::Plugin(k) => {
                             draft_plugin.insert(k.clone(), String::new());
                         }
@@ -851,7 +1198,10 @@ impl Editor {
                         let text = format_shortcut(mods, key);
                         match &target {
                             EditTarget::Builtin(id) => apply_override_entry(&mut draft_builtin, id, &text),
-                            #[cfg(not(target_arch = "wasm32"))]
+                            EditTarget::Addon(cmd_id) => {
+                                let key = addon_override_key(cmd_id);
+                                draft_builtin.insert(key, text);
+                            }
                             EditTarget::Plugin(k) => {
                                 draft_plugin.insert(k.clone(), text);
                             }
@@ -863,20 +1213,23 @@ impl Editor {
             }
         }
 
-        let rows = self.build_shortcut_rows(
-            &draft_builtin,
-            #[cfg(not(target_arch = "wasm32"))]
-            &draft_plugin,
-        );
+        let rows = self.build_shortcut_rows(&draft_builtin, &draft_plugin);
 
-        // Compute normalized shortcut -> list of conflicting action names.
-        let mut by_norm: HashMap<String, Vec<String>> = HashMap::new();
+        // Compute (scope, normalized shortcut) -> list of conflicting action names.
+        // Global shortcuts conflict with every scope; Workspace and ScriptEditor only conflict within themselves (or Global).
+        let mut by_scope_norm: HashMap<(ShortcutScope, String), Vec<String>> = HashMap::new();
         for r in &rows {
             if !r.conflict_active {
                 continue;
             }
             if let Some(norm) = normalize_shortcut(&r.shortcut) {
-                by_norm.entry(norm).or_default().push(r.name.clone());
+                if r.scope == ShortcutScope::Global {
+                    for sc in [ShortcutScope::Global, ShortcutScope::Workspace, ShortcutScope::ScriptEditor] {
+                        by_scope_norm.entry((sc, norm.clone())).or_default().push(r.name.clone());
+                    }
+                } else {
+                    by_scope_norm.entry((r.scope, norm)).or_default().push(r.name.clone());
+                }
             }
         }
         let modified_count = rows.iter().filter(|r| r.modified).count();
@@ -901,7 +1254,7 @@ impl Editor {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Keyboard Shortcuts").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Keyboard Shortcuts").color(theme::text_dim()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mod_label = if modified_count > 0 {
                             format!("Modified ({modified_count})")
@@ -929,7 +1282,7 @@ impl Editor {
                     ui.label(
                         RichText::new("Press any key combination…  (Backspace to unbind, Esc to cancel)")
                             .small()
-                            .color(theme::ACCENT),
+                            .color(theme::accent()),
                     );
                 }
 
@@ -977,8 +1330,8 @@ impl Editor {
                                         RichText::new(&r.name)
                                     };
                                     ui.label(name_text);
-                                    if r.is_plugin {
-                                        ui.label(RichText::new("Plugin").small().color(theme::TEXT_DIM));
+                                    if let Some(badge) = r.badge {
+                                        ui.label(RichText::new(badge).small().color(theme::text_dim()));
                                     }
                                 });
 
@@ -986,7 +1339,7 @@ impl Editor {
                                 let editing = self.ui.shortcuts.editing.as_ref() == Some(&r.target);
                                 let conflicts: Vec<&String> = if r.conflict_active {
                                     normalize_shortcut(&r.shortcut)
-                                        .and_then(|n| by_norm.get(&n))
+                                        .and_then(|n| by_scope_norm.get(&(r.scope, n)))
                                         .map(|names| names.iter().filter(|n| **n != r.name).collect())
                                         .unwrap_or_default()
                                 } else {
@@ -996,9 +1349,9 @@ impl Editor {
 
                                 ui.horizontal(|ui| {
                                     let display = if editing {
-                                        RichText::new("Press keys…").color(theme::ACCENT)
+                                        RichText::new("Press keys…").color(theme::accent())
                                     } else if r.shortcut.is_empty() {
-                                        RichText::new("—").color(theme::TEXT_DIM)
+                                        RichText::new("—").color(theme::text_dim())
                                     } else if has_conflict {
                                         RichText::new(shortcut_label(&r.shortcut).into_owned())
                                             .color(Color32::from_rgb(235, 175, 55))
@@ -1053,7 +1406,7 @@ impl Editor {
                                     ui.horizontal(|ui| {
                                         ui.label(&r.description);
                                         if !r.alt_hint.is_empty() {
-                                            ui.label(RichText::new(&r.alt_hint).small().color(theme::TEXT_DIM));
+                                            ui.label(RichText::new(&r.alt_hint).small().color(theme::text_dim()));
                                         } else if r.modified && !r.default_shortcut.is_empty() {
                                             ui.label(
                                                 RichText::new(format!(
@@ -1061,7 +1414,7 @@ impl Editor {
                                                     shortcut_label(&r.default_shortcut)
                                                 ))
                                                 .small()
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                             );
                                         }
                                     });
@@ -1091,7 +1444,9 @@ impl Editor {
         if let Some(target) = pending_clear {
             match target {
                 EditTarget::Builtin(id) => apply_override_entry(&mut draft_builtin, id, ""),
-                #[cfg(not(target_arch = "wasm32"))]
+                EditTarget::Addon(cmd_id) => {
+                    draft_builtin.insert(addon_override_key(&cmd_id), String::new());
+                }
                 EditTarget::Plugin(k) => {
                     draft_plugin.insert(k, String::new());
                 }
@@ -1104,7 +1459,9 @@ impl Editor {
                 EditTarget::Builtin(id) => {
                     draft_builtin.remove(id);
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                EditTarget::Addon(cmd_id) => {
+                    draft_builtin.remove(&addon_override_key(&cmd_id));
+                }
                 EditTarget::Plugin(k) => {
                     draft_plugin.insert(k, String::new());
                 }
@@ -1114,7 +1471,6 @@ impl Editor {
 
         if restore {
             draft_builtin.clear();
-            #[cfg(not(target_arch = "wasm32"))]
             for v in draft_plugin.values_mut() {
                 v.clear();
             }
@@ -1122,16 +1478,12 @@ impl Editor {
         }
 
         self.ui.shortcuts.draft_builtin = Some(draft_builtin.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.ui.shortcuts.draft_plugin = Some(draft_plugin.clone());
-        }
+        self.ui.shortcuts.draft_plugin = Some(draft_plugin.clone());
 
         if ok {
             if let Err(e) = self.ui.shortcuts.replace_all(draft_builtin) {
                 self.warn(format!("Shortcuts could not be saved: {e}"));
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if let Err(e) = self.plugin_bar.shortcuts.apply_and_save(draft_plugin) {
                 self.warn(format!("Plugin shortcuts could not be saved: {e}"));
             }
@@ -1140,10 +1492,7 @@ impl Editor {
         if ok || cancel || !open {
             self.plugin_bar.shortcuts.open = false;
             self.ui.shortcuts.draft_builtin = None;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.ui.shortcuts.draft_plugin = None;
-            }
+            self.ui.shortcuts.draft_plugin = None;
             self.ui.shortcuts.editing = None;
             self.ui.shortcuts.set_web_recording(false);
         }
@@ -1245,6 +1594,7 @@ mod tests {
             "separate",
             "insert_object",
             "customize_shortcuts",
+            "command_palette",
         ] {
             assert!(
                 lookup_builtin(required).is_some(),
@@ -1302,5 +1652,91 @@ mod tests {
         assert!(!sb.uses_os_clipboard_event("copy"));
         sb.overrides.as_mut().unwrap().insert("copy".into(), String::new());
         assert!(!sb.uses_os_clipboard_event("copy"));
+    }
+
+    #[test]
+    fn keymap_precedence_user_overrides_beat_addon_keymap_beat_defaults() {
+        let mut addon_km = BTreeMap::new();
+        // Addon keymap remaps script.find -> Ctrl+K, unbinds script.close_tab, remaps tool_move -> W
+        addon_km.insert("script.find".into(), vec!["Ctrl+K".into()]);
+        addon_km.insert("script.close_tab".into(), Vec::new());
+        addon_km.insert("tool_move".into(), vec!["W".into()]);
+
+        // User override remaps script.find -> Ctrl+Shift+K (must beat addon keymap's Ctrl+K)
+        let mut user_overrides = BTreeMap::new();
+        user_overrides.insert("script.find".into(), "Ctrl+Shift+K".into());
+
+        let mut sb = ShortcutBindings {
+            overrides: Some(user_overrides),
+            ..Default::default()
+        };
+        sb.rebuild_cache_with_addon_keymap(&addon_km);
+
+        let se = sb.cached_script_editor.as_ref().unwrap();
+        let find_keys: Vec<_> = se.iter().filter(|(_, id)| *id == "script.find").collect();
+        assert_eq!(find_keys.len(), 1);
+        assert_eq!(find_keys[0].0, parse_shortcut("Ctrl+Shift+K").unwrap());
+
+        // Addon keymap explicitly unbound script.close_tab -> no entry.
+        assert!(!se.iter().any(|(_, id)| *id == "script.close_tab"));
+
+        // Unmentioned script action keeps built-in default (script.goto_line -> Ctrl+G).
+        let goto_keys: Vec<_> = se.iter().filter(|(_, id)| *id == "script.goto_line").collect();
+        assert_eq!(goto_keys.len(), 1);
+        assert_eq!(goto_keys[0].0, parse_shortcut("Ctrl+G").unwrap());
+
+        // Workspace action remapped by addon keymap (tool_move -> W, dropping default 2 / Ctrl+2).
+        let ng = sb.cached_non_global.as_ref().unwrap();
+        let move_keys: Vec<_> = ng.iter().filter(|(_, id)| *id == "tool_move").collect();
+        assert_eq!(move_keys.len(), 1);
+        assert_eq!(move_keys[0].0, parse_shortcut("W").unwrap());
+
+        // ScriptEditor actions must NOT leak into Workspace bindings.
+        assert!(!ng.iter().any(|(_, id)| id.starts_with("script.")));
+    }
+
+    #[test]
+    fn command_palette_and_addon_command_shortcuts_do_not_conflict_with_filter_properties() {
+        let palette = lookup_builtin("command_palette").expect("command_palette registered");
+        assert_eq!(palette.scope, ShortcutScope::Global);
+        assert_eq!(palette.default_shortcut, "F1");
+        assert!(palette.alt_defaults.contains(&"Ctrl+Shift+K"));
+
+        let filter_props = lookup_builtin("focus_props_filter").unwrap();
+        assert_eq!(filter_props.default_shortcut, "Ctrl+Shift+P");
+        assert_ne!(palette.default_shortcut, filter_props.default_shortcut);
+
+        let cmds = vec![crate::addons::host::RegisteredCommand {
+            full_id: "acme.kit:run".into(),
+            local_id: "run".into(),
+            addon_id: "acme.kit".into(),
+            addon_name: "Acme Kit".into(),
+            title: "Run Tool".into(),
+            category: "Acme Kit".into(),
+            shortcut: "Alt+Shift+R".into(),
+            description: String::new(),
+        }];
+        let mut sb = ShortcutBindings {
+            overrides: Some(BTreeMap::new()),
+            ..Default::default()
+        };
+        let list = sb.addon_command_bindings(&cmds);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, parse_shortcut("Alt+Shift+R").unwrap());
+        assert_eq!(list[0].1, "acme.kit:run");
+
+        // User override replaces addon command shortcut; empty string unbinds it.
+        sb.overrides
+            .as_mut()
+            .unwrap()
+            .insert(addon_override_key("acme.kit:run"), "Ctrl+Alt+R".into());
+        let list2 = sb.addon_command_bindings(&cmds);
+        assert_eq!(list2[0].0, parse_shortcut("Ctrl+Alt+R").unwrap());
+
+        sb.overrides
+            .as_mut()
+            .unwrap()
+            .insert(addon_override_key("acme.kit:run"), String::new());
+        assert!(sb.addon_command_bindings(&cmds).is_empty());
     }
 }

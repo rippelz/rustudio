@@ -126,6 +126,20 @@ struct Target {
     /// What it was last drawn from (request, layer generation).
     drawn: Option<(Request, u64)>,
     used: Instant,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    owned_textures: Vec<wgpu::Texture>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Target {
+    fn drop(&mut self) {
+        self.out.destroy();
+        for t in &self.owned_textures {
+            t.destroy();
+        }
+        self.globals_buf.destroy();
+        self.inst_buf.destroy();
+    }
 }
 
 struct Blit {
@@ -188,6 +202,9 @@ impl Renderer {
         let all: Vec<Ref> = self.vf.layer_of.keys().copied().collect();
         for r in all {
             self.set_layer(r, None);
+            for slot in crate::skin::forget_part(r) {
+                self.free_skin_slot(slot);
+            }
         }
     }
 
@@ -396,13 +413,20 @@ impl Renderer {
         // The sample count of the pipelines it is drawn with (1 on OpenGL);
         // at one sample the scene is drawn straight into `resolve`.
         let samples = self.probe_samples;
-        let depth = tex("viewport frame depth", DEPTH_FORMAT, samples, att).create_view(&Default::default());
-        let resolve = tex("viewport frame resolve", HDR_FORMAT, 1, att | wgpu::TextureUsages::TEXTURE_BINDING)
-            .create_view(&Default::default());
+        let mut owned_textures = Vec::with_capacity(3);
+        let depth_tex = tex("viewport frame depth", DEPTH_FORMAT, samples, att);
+        let depth = depth_tex.create_view(&Default::default());
+        owned_textures.push(depth_tex);
+        let resolve_tex = tex("viewport frame resolve", HDR_FORMAT, 1, att | wgpu::TextureUsages::TEXTURE_BINDING);
+        let resolve = resolve_tex.create_view(&Default::default());
+        owned_textures.push(resolve_tex);
         let msaa = if samples == 1 {
             resolve.clone()
         } else {
-            tex("viewport frame msaa", HDR_FORMAT, samples, att).create_view(&Default::default())
+            let t = tex("viewport frame msaa", HDR_FORMAT, samples, att);
+            let v = t.create_view(&Default::default());
+            owned_textures.push(t);
+            v
         };
         let out = tex(
             "viewport frame",
@@ -441,6 +465,7 @@ impl Renderer {
             inst_cap: 64,
             drawn: None,
             used: Instant::now(),
+            owned_textures,
         }
     }
 
@@ -525,7 +550,14 @@ impl Renderer {
         let t = self.vf.targets.get_mut(&vf).unwrap();
         if raw.len() > t.inst_cap {
             t.inst_cap = raw.len().next_power_of_two();
-            t.inst_buf = Self::make_buf(device, "viewport frame instances", t.inst_cap * std::mem::size_of::<InstanceRaw>());
+            let old = std::mem::replace(
+                &mut t.inst_buf,
+                Self::make_buf(device, "viewport frame instances", t.inst_cap * std::mem::size_of::<InstanceRaw>()),
+            );
+            #[cfg(target_arch = "wasm32")]
+            old.destroy();
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(old);
         }
         if !raw.is_empty() {
             queue.write_buffer(&t.inst_buf, 0, bytemuck::cast_slice(&raw));

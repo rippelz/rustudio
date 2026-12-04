@@ -91,7 +91,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
         })(),
         ("File", "GetBinaryContents") => (|| {
             let path = files(lua).0.get(&this).cloned().ok_or_else(|| rt_err("File is no longer available"))?;
-            let bytes = std::fs::read(&path).map_err(|e| rt_err(format!("Could not read {}: {e}", path.display())))?;
+            let bytes = read_file_bytes(&path).map_err(|e| rt_err(format!("Could not read {}: {e}", path.display())))?;
             ret1(Value::String(lua.create_string(&bytes)?))
         })(),
         ("File", "GetTemporaryId") => (|| {
@@ -99,7 +99,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
             // The file's bytes are served under the temporary id (images
             // and meshes a plugin previews with it).
             let id = format!("rbxtemp://{}", this_id(this));
-            if let Ok(b) = std::fs::read(&path) {
+            if let Ok(b) = read_file_bytes(&path) {
                 rustudio_core::assets::register_generated(&id, b);
             }
             ret1(lstr(lua, &id)?)
@@ -158,6 +158,24 @@ fn this_id(r: Ref) -> u64 {
     h.finish() & 0xffff_ffff
 }
 
+fn read_file_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::plugin_store::web_fs::read(path).ok_or_else(|| "file not found".to_string());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+
+fn file_byte_len(path: &std::path::Path) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::plugin_store::web_fs::len(path).unwrap_or(0);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
 pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Option<Value>> {
     if class != "File" {
         return Ok(None);
@@ -165,7 +183,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
     Ok(match key {
         "Size" => {
             let path = files(lua).0.get(&r).cloned();
-            let n = path.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+            let n = path.as_deref().map(file_byte_len).unwrap_or(0);
             Some(Value::Number(n as f64))
         }
         _ => None,
@@ -279,12 +297,15 @@ fn prompt_poll(lua: &Lua, (id, kind, a_arg, extra): (u64, String, Value, Value))
             vec![Value::Number(n)]
         }
         "SaveSelection" => {
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(p) = paths.into_iter().next() {
                 let sel: Vec<Ref> = world(lua)?.d().selection.clone();
                 if let Err(e) = world(lua)?.d().save_selection_to(&sel, &p) {
                     world(lua)?.output.push((rustudio_core::log::Level::Error, format!("Save failed: {e}")));
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            let _ = paths;
             vec![Value::Boolean(true)]
         }
         _ => vec![Value::Nil],
@@ -307,7 +328,7 @@ fn import_anim(lua: &Lua, path: &std::path::Path, rig: &Value, is_r15: &Value) -
         return Err("A Model rig must be passed as the first argument".into());
     }
     let r15 = !matches!(is_r15, Value::Boolean(false));
-    let bytes = std::fs::read(path).map_err(|_| rustudio_core::fbx_anim::IMPORT_FAILED.to_string())?;
+    let bytes = read_file_bytes(path).map_err(|_| rustudio_core::fbx_anim::IMPORT_FAILED.to_string())?;
     let clip = rustudio_core::fbx_anim::read(&bytes, r15)?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let r = super::fbx_anim::build(lua, &clip, &stem, r15)?;
@@ -325,7 +346,7 @@ fn import_anim(lua: &Lua, path: &std::path::Path, rig: &Value, is_r15: &Value) -
 /// ImportFbxRig: the file's meshes as a parentless Model (rustudio's FBX
 /// importer, crates/rustudio-core/src/fbx.rs).
 fn import_3d(lua: &Lua, path: &std::path::Path, rig: bool, _extra: &Value) -> Result<Value, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let bytes = read_file_bytes(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     if !rustudio_core::fbx::is_fbx(&bytes) {
         return Err("Unsupported file format".into());
     }

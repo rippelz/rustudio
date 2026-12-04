@@ -506,6 +506,17 @@ impl Aff {
     pub(super) fn is_id(&self) -> bool {
         self.m == [1.0, 0.0, 0.0, 1.0] && self.t == [0.0, 0.0]
     }
+    pub(super) fn inverse(&self) -> Option<Aff> {
+        let det = self.m[0] * self.m[3] - self.m[1] * self.m[2];
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let m = [self.m[3] * inv, -self.m[1] * inv, -self.m[2] * inv, self.m[0] * inv];
+        let tx = -(m[0] * self.t[0] + m[1] * self.t[1]);
+        let ty = -(m[2] * self.t[0] + m[3] * self.t[1]);
+        Some(Aff { m, t: [tx, ty] })
+    }
 }
 
 /// One shape in canvas space with its clip, turn and draw order.
@@ -3194,11 +3205,36 @@ impl Walk<'_, '_> {
                 .unwrap_or(100.0)
                 .min(100.0)
                 * me.scale.max(1.0);
+            #[cfg(target_arch = "wasm32")]
+            let max = if rustudio_core::rustudio_settings::mobile_ui() {
+                max.min(64.0)
+            } else {
+                max
+            };
             fitted = self.gui.text_fit.size(ctx, rect.size(), max, simple, line_height, has_custom_size, &build);
             if let Some(fitted) = fitted {
                 size = fitted;
                 if let Some(c) = tsc {
                     size = size.max(num(d, c, "MinTextSize", 1.0) * me.scale);
+                }
+                // On mobile browsers, quantize dynamic TextScaled sizes so
+                // moving BillboardGuis / floating damage numbers don't thrash
+                // the font atlas with dozens of distinct rasterized sizes.
+                #[cfg(target_arch = "wasm32")]
+                if rustudio_core::rustudio_settings::mobile_ui() {
+                    size = if self.screen.is_none() {
+                        if size > 32.0 {
+                            (size * 0.25).floor() * 4.0
+                        } else if size > 16.0 {
+                            (size * 0.5).floor() * 2.0
+                        } else {
+                            size.floor()
+                        }
+                    } else if size > 24.0 {
+                        (size * 0.5).floor() * 2.0
+                    } else {
+                        size.floor()
+                    };
                 }
             }
         }
@@ -3275,10 +3311,11 @@ impl Walk<'_, '_> {
         } else {
             Rect::NOTHING
         };
-        // Horizontal scrolling for non-wrapped, non-scaled TextBoxes when text overflows.
+        // Horizontal scrolling for non-wrapped, non-scaled TextBoxes (or focused inline-edited
+        // text labels/buttons) when text overflows.
         let mut scroll_x = 0.0f32;
         let mut text_down = *me;
-        if is_textbox && !wrapped && !scaled && rect.width() > 0.0 {
+        if (is_textbox || focused) && !wrapped && !scaled && rect.width() > 0.0 {
             let view_w = rect.width();
             let content_w = galley.rect.width();
             if focused && !is_placeholder && content_w > view_w {
@@ -3303,7 +3340,7 @@ impl Walk<'_, '_> {
             }
         }
         let pos = Pos2::new(x - scroll_x, y);
-        if is_textbox {
+        if is_textbox || focused {
             self.gui.tb_layouts.insert(
                 r,
                 TextBoxLayout {

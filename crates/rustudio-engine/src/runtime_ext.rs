@@ -2162,10 +2162,18 @@ fn cast_swept_once(
         // hit it). MeshParts: their mesh's triangles, when the mesh is here.
         let mut normal: Option<Vec3> = None;
         let mut touch: Option<Vec3> = None;
+        // The filter is asked once the part's box is met and before its
+        // exact shape is: an excluded part (a car's own body, under its
+        // wheels' casts) cost a convex sweep for nothing. None: not asked yet.
+        let mut passes: Option<bool> = None;
+        let mut filtered = |r: Ref| !*passes.get_or_insert_with(|| filter.passes(d, r));
         let t = if p.cvx != 0 {
             // Studio's collision pieces: the grown box only narrows down (a
             // probe may start inside the box yet outside every piece).
             if ray.hit_obb(&p.xf, p.size + grow * 2.0).is_none_or(|t| best.is_some_and(|(bt, ..)| t >= bt)) {
+                return;
+            }
+            if filtered(p.r) {
                 return;
             }
             let scale = rustudio_physics::physics_mesh::scale(p.initial, p.size);
@@ -2205,7 +2213,7 @@ fn cast_swept_once(
             };
             match probe {
                 Some((kind, size, rot)) => {
-                    if best.is_some_and(|(bt, ..)| t >= bt) {
+                    if best.is_some_and(|(bt, ..)| t >= bt) || filtered(p.r) {
                         return;
                     }
                     let start = rustudio_core::math::Xform { pos: ray.origin, rot };
@@ -2231,6 +2239,9 @@ fn cast_swept_once(
             let Some(_) = ray.hit_obb(&p.xf, p.size) else {
                 return;
             };
+            if filtered(p.r) {
+                return;
+            }
             // Borrowed when stored as MeshId; else the canonical lookup
             // (MeshContent and other stored names).
             let owned;
@@ -2285,7 +2296,7 @@ fn cast_swept_once(
         if t < 0.0 || t > len || best.is_some_and(|(bt, ..)| t >= bt) {
             return;
         }
-        if filter.passes(d, p.r) {
+        if !filtered(p.r) {
             *best = Some((t, *p, normal, touch));
         }
     };
@@ -4448,6 +4459,10 @@ pub(crate) fn seed_unlaid(w: &mut World, r: Ref) {
     if class == "ScrollingFrame" {
         w.scroll_seen.entry(r).or_insert(([0.0; 2], [0.0; 2]));
     }
+    // Undrawn text has no TextBounds yet: its first layout is a change.
+    if matches!(class.as_str(), "TextLabel" | "TextButton" | "TextBox") {
+        w.text_seen.entry(r).or_insert([0.0; 2]);
+    }
 }
 
 /// Computes a ScrollingFrame's `(AbsoluteCanvasSize, AbsoluteWindowSize)` to
@@ -4761,6 +4776,31 @@ pub(crate) fn abs_now(w: &mut World, r: Ref) -> AbsBox {
 thread_local! {
     /// Box reads `abs_now` worked out rather than kept.
     static ABS_WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// TextBounds as a script reads it: the drawn text while it is current,
+/// else measured now in the object's box (Studio lays it out on the read),
+/// else (not measurable yet) estimated from the text length and TextSize.
+pub(crate) fn text_bounds_read(w: &mut World, r: Ref) -> [f32; 2] {
+    let drawn = w.input.gui_layout.get(&r).and_then(|b| b.text);
+    let measured = match drawn {
+        Some(t) if !text_dirty(w, r) => Some(t),
+        _ => {
+            let b = abs_now(w, r);
+            text_bounds_kept(w, r, b.size).or(drawn)
+        }
+    };
+    if let Some(t) = measured {
+        return t;
+    }
+    let d = w.d();
+    let text = match d.prop(r, "Text") {
+        Some(Variant::String(s)) => s,
+        _ => String::new(),
+    };
+    let size = rustudio_render::scene::f32_of(d.prop(r, "TextSize")).unwrap_or(14.0);
+    let width = text.chars().count() as f32 * size * mech::TEXT_WIDTH_PER_SIZE;
+    [width, if text.is_empty() { 0.0 } else { size }]
 }
 
 /// `gui::text_bounds_now` for a read in a box of `size` (right after
@@ -5571,6 +5611,9 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
 
         let listen_new = std::mem::take(&mut w.listen_new);
         let mut boxes = Vec::new();
+        // Listened text objects whose TextBounds may have changed: the drawn
+        // ones, and the undrawn ones whose box is checked below.
+        let mut texts = Vec::new();
         let mut laid = std::mem::take(&mut w.abs_laid);
         // Undrawn listened GUIs (a game's hidden menus and stored templates:
         // ~3,000 GUIs listened in a large game) are checked against the
@@ -5591,6 +5634,9 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
                 if w.abs_seen.get(&r) != Some(&now) {
                     boxes.push((r, Some(now)));
                 }
+                if w.text_listening.contains(&r) {
+                    texts.push(r);
+                }
             } else {
                 let was_laid = laid.remove(&r);
                 if all
@@ -5602,6 +5648,9 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
                     }
                 {
                     boxes.push((r, None));
+                    if w.text_listening.contains(&r) {
+                        texts.push(r);
+                    }
                 }
             }
         }
@@ -5630,6 +5679,19 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
                 }
             } else {
                 changed_boxes.insert(r);
+            }
+        }
+        // TextBounds: Roblox fires its Changed / GetPropertyChangedSignal when
+        // the text, font or box re-measures it (a pill sized from TextBounds
+        // after a Text change stayed at its first width).
+        for r in texts {
+            // (as the boxes: a seeded zero waits until it is inside a LayerCollector)
+            if w.text_seen.get(&r) == Some(&[0.0; 2]) && layer_collector(&w, r).is_none() {
+                continue;
+            }
+            let now = text_bounds_read(&mut w, r);
+            if w.text_seen.insert(r, now).is_some_and(|old| old != now) {
+                fires.push((r, "TextBounds"));
             }
         }
 
@@ -5712,6 +5774,10 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
         if w.scroll_seen.len() > w.listening.len() {
             let World { scroll_seen, listening, .. } = &mut *w;
             scroll_seen.retain(|r, _| listening.contains(r));
+        }
+        if w.text_seen.len() > w.listening.len() {
+            let World { text_seen, listening, .. } = &mut *w;
+            text_seen.retain(|r, _| listening.contains(r));
         }
         // Camera.ViewportSize, then GuiService.TopbarInset, then the boxes
         // (Studio's order when the view resizes or a device is switched).
@@ -6321,36 +6387,16 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
         }
     }
     if key == "TextBounds" && matches!(class, "TextLabel" | "TextButton" | "TextBox") {
-        let measured = {
+        let t = {
             let mut w = world(lua)?;
-            let drawn = w.input.gui_layout.get(&r).and_then(|b| b.text);
-            match drawn {
-                Some(t) if !text_dirty(&mut w, r) => Some(t),
-                _ => {
-                    // Not drawn with this text / box yet: measured now, as
-                    // Studio does on the read.
-                    let b = abs_now(&mut w, r);
-                    text_bounds_kept(&mut w, r, b.size).or(drawn)
-                }
+            let t = text_bounds_read(&mut w, r);
+            // (what the script saw: a later layout that differs fires Changed)
+            if w.text_listening.contains(&r) {
+                w.text_seen.insert(r, t);
             }
+            t
         };
-        if let Some(t) = measured {
-            return Ok(Some(Value::UserData(
-                lua.create_userdata(LVector2(glam::Vec2::new(t[0], t[1])))?,
-            )));
-        }
-        // Not drawn yet: estimate from the text length and TextSize.
-        let w = world(lua)?;
-        let d = w.d();
-        let text = match d.prop(r, "Text") {
-            Some(Variant::String(s)) => s,
-            _ => String::new(),
-        };
-        let size = rustudio_render::scene::f32_of(d.prop(r, "TextSize")).unwrap_or(14.0);
-        let width = text.chars().count() as f32 * size * mech::TEXT_WIDTH_PER_SIZE;
-        return Ok(Some(Value::UserData(lua.create_userdata(LVector2(
-            glam::Vec2::new(width, if text.is_empty() { 0.0 } else { size }),
-        ))?)));
+        return Ok(Some(Value::UserData(lua.create_userdata(LVector2(glam::Vec2::new(t[0], t[1])))?)));
     }
     if key == "LocalTransparencyModifier" && doc::is_a(class, "BasePart") {
         // Client-only (never saved): 0 until a script sets it.
@@ -7598,12 +7644,33 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             none()
         }
         "Activate" | "Deactivate" => {
+            if name == "Activate" {
+                let w = world(lua)?;
+                let d = w.d();
+                let equipped = d.dom.get_by_ref(this)
+                    .and_then(|i| d.dom.get_by_ref(i.parent()))
+                    .is_some_and(|i| {
+                        rustudio_core::doc::is_a(&i.class, "Model")
+                            && i.children().iter().any(|c| d.class_of(*c).is_some_and(|k| k == "Humanoid"))
+                    });
+                if !equipped || matches!(d.prop(this, "Enabled"), Some(Variant::Bool(false))) {
+                    return none();
+                }
+            }
             let ev = if name == "Activate" {
                 "Activated"
             } else {
                 "Deactivated"
             };
-            world(lua)?.fire(this, ev, vec![]);
+            let mut w = world(lua)?;
+            w.fire(this, ev, vec![]);
+            if w.side == Side::Client && w.has_peer {
+                w.outbox.push(RemoteMsg {
+                    inst: this,
+                    kind: RemoteKind::ToolEvent(ev),
+                    args: Vec::new(),
+                });
+            }
             none()
         }
         "AddTag" | "RemoveTag" | "HasTag" | "GetTags" => {
@@ -8918,6 +8985,51 @@ mod tests {
         "#).exec().unwrap();
     }
 
+    /// A pill sized from TextBounds (`Size = TextBounds.X + padding` on
+    /// GetPropertyChangedSignal("TextBounds")) follows a later Text change,
+    /// as in Roblox; resizing the box in the handler does not fire again.
+    #[test]
+    fn text_bounds_change_fires_after_text_change() {
+        crate::gui::prime_text_measure();
+        let rt = Runtime::new().unwrap();
+        let mut w = World::new(Document::new_place(), RunMode::Play);
+        w.side = crate::runtime::Side::Client;
+        w.input.view_size = [1280.0, 800.0];
+        rt.enter(w);
+        rt.bind_globals().unwrap();
+        let lua = &rt.lua;
+        lua.load(r#"
+            screen = Instance.new("ScreenGui", workspace)
+            label = Instance.new("TextLabel", screen)
+            label.Size = UDim2.fromOffset(260, 30)
+            label.TextSize = 20
+            fires, changed = {}, 0
+            local function fit() label.Size = UDim2.fromOffset(label.TextBounds.X + 28, 30) end
+            label:GetPropertyChangedSignal("TextBounds"):Connect(function()
+                table.insert(fires, label.TextBounds.X)
+                fit()
+            end)
+            label.Changed:Connect(function(p) if p == "TextBounds" then changed += 1 end end)
+            fit()
+            first = label.TextBounds.X
+        "#).exec().unwrap();
+        fire_layout_changes(lua).unwrap();
+        rt.dispatch();
+        lua.load(r#"
+            assert(#fires == 0, "fired with no change: " .. #fires)
+            label.Text = "Meadow  ·  8 m"
+        "#).exec().unwrap();
+        for _ in 0..2 {
+            fire_layout_changes(lua).unwrap();
+            rt.dispatch();
+        }
+        lua.load(r#"
+            assert(#fires == 1 and changed == 1, "fires " .. #fires .. " changed " .. changed)
+            assert(fires[1] > first, fires[1] .. " vs " .. first)
+            assert(math.abs(label.AbsoluteSize.X - (fires[1] + 28)) < 0.5, "pill " .. label.AbsoluteSize.X)
+        "#).exec().unwrap();
+    }
+
     /// Studio's ProximityPrompt sizes its BillboardGui from an AutomaticSize
     /// X frame's AbsoluteSize two RenderSteppeds after building it. With the
     /// Play worker the walk's boxes reach scripts a step later: an undrawn
@@ -9308,6 +9420,44 @@ mod tests {
             print(table.concat(s, " "))
         "#);
         assert!(out.iter().any(|l| l.starts_with("A B C nilBC BCD  ")), "{out:?}");
+    }
+
+    /// A cast asks its filter before a part's exact shape: excluded parts
+    /// of every shape (a ball, a wedge, a cylinder and a block, in a model
+    /// under the cast, as a car's body sits over its wheels' casts) are
+    /// passed over by rays, sphere, block and part casts, and an unfiltered
+    /// cast still meets the nearest of them.
+    #[test]
+    fn casts_pass_over_excluded_parts_of_every_shape() {
+        let (out, _) = run(r#"
+            local function part(name, shape, y, parent)
+                local p = Instance.new("Part") p.Name = name p.Anchored = true p.Shape = shape
+                p.Size = Vector3.new(6, 2, 6) p.Position = Vector3.new(800, y, 0) p.Parent = parent
+                return p
+            end
+            local floor = part("Floor", Enum.PartType.Block, 0, workspace)
+            local body = Instance.new("Model") body.Parent = workspace
+            local inner = Instance.new("Folder") inner.Parent = body
+            part("Ball", Enum.PartType.Ball, 4, inner)
+            part("Wedge", Enum.PartType.Wedge, 7, body)
+            part("Cylinder", Enum.PartType.Cylinder, 10, inner)
+            part("Block", Enum.PartType.Block, 13, body)
+            local probe = Instance.new("Part") probe.Shape = Enum.PartType.Ball probe.Size = Vector3.new(1, 1, 1)
+            probe.Anchored = true probe.Position = Vector3.new(800, 20, 0) probe.Parent = workspace
+            local ex = RaycastParams.new() ex.FilterDescendantsInstances = { body, probe }
+            local all = RaycastParams.new() all.FilterDescendantsInstances = { probe }
+            local o, d = Vector3.new(800, 20, 0), Vector3.new(0, -30, 0)
+            local function name(r) return r and r.Instance.Name or "nil" end
+            local s = {}
+            for _, params in { ex, all } do
+                table.insert(s, name(workspace:Raycast(o, d, params)))
+                table.insert(s, name(workspace:Spherecast(o, 0.5, d, params)))
+                table.insert(s, name(workspace:Blockcast(CFrame.new(o), Vector3.new(1, 1, 1), d, params)))
+                table.insert(s, name(workspace:Shapecast(probe, d, params)))
+            end
+            print(table.concat(s, " "))
+        "#);
+        assert!(out.iter().any(|l| l.starts_with("Floor Floor Floor Floor Block Block Block Block  ")), "{out:?}");
     }
 
     /// A part far out saturates its cell indices; the width must not wrap

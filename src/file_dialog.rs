@@ -25,6 +25,8 @@ pub enum Purpose {
     ExportGltf { selection: Vec<Ref>, document: u64 },
     /// Plugins > Save as Local Plugin: the selection when the dialog opened.
     SaveLocalPlugin(Vec<Ref>),
+    /// Plugins > Import Local Plugin(s) on Web: `.lua`/`.luau`/`.rbxm`/`.rbxmx`.
+    ImportLocalPlugins,
     /// Save as Project Folder: the "Create in" folder.
     ProjectParent,
     /// Terrain Editor > Import: a heightmap (true) or colormap image.
@@ -86,6 +88,11 @@ impl Dialogs {
             return true;
         }
         self.pending.is_some() || self.pending_multi.is_some()
+    }
+
+    /// Returns true if a single-file dialog is currently pending for `purpose`.
+    pub fn pending_is(&self, purpose: &Purpose) -> bool {
+        self.pending.as_ref().is_some_and(|(p, _)| p == purpose)
     }
 
     /// Opens `dialog`; false (and nothing happens) while another is open.
@@ -304,10 +311,10 @@ mod tests {
         let mut d = Dialogs::default();
         let (tx, rx) = channel();
         d.pending = Some((Purpose::SaveAs, rx));
-        assert!(d.busy() && d.poll().is_none(), "still open");
+        assert!(d.busy() && d.pending_is(&Purpose::SaveAs) && !d.pending_is(&Purpose::OpenPlace) && d.poll().is_none(), "still open");
         tx.send(Some(PathBuf::from("/tmp/x.rbxl"))).unwrap();
         assert_eq!(d.poll(), Some((Purpose::SaveAs, Some(PathBuf::from("/tmp/x.rbxl")))));
-        assert!(!d.busy() && d.poll().is_none());
+        assert!(!d.busy() && !d.pending_is(&Purpose::SaveAs) && d.poll().is_none());
         // A worker that died counts as cancelled.
         let (tx, rx) = channel::<Option<PathBuf>>();
         d.pending = Some((Purpose::OpenPlace, rx));

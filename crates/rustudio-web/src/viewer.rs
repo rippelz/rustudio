@@ -578,7 +578,6 @@ impl PlaceViewer {
                     shadows,
                     immediate_shadows: false,
                     sun_cascades: cascades,
-                    overlay: &[],
                     lines: &lines,
                     sky: true,
                     water: water::WaterLook {

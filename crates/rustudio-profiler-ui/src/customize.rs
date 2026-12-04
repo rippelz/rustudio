@@ -17,13 +17,13 @@ fn rgb(c: Color32) -> u32 {
 fn combo_row(ui: &mut Ui, label: &str, id: &str, current: String, options: &[String]) -> Option<usize> {
     let mut picked = None;
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
-    ui.painter().text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, label, body(), MUTED);
+    ui.painter().text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, label, body(), crate::theme::muted());
     let text = format!("{current}  ▾");
     let w = text_width(ui, &text, &mono()) + 18.0;
     let br = Rect::from_min_size(Pos2::new(r.right() - w.max(70.0), r.center().y - 11.0), Vec2::new(w.max(70.0), 22.0));
     let resp = ui.interact(br, ui.id().with(("combo", id)), Sense::click());
-    ui.painter().rect(br, 3.0, DEEP, Stroke::new(1.0, if resp.hovered() { PRIMARY_LINE } else { LINE }), StrokeKind::Inside);
-    ui.painter().text(Pos2::new(br.right() - 8.0, br.center().y), Align2::RIGHT_CENTER, text, mono(), TEXT);
+    ui.painter().rect(br, 3.0, crate::theme::deep(), Stroke::new(1.0, if resp.hovered() { crate::theme::primary_line() } else { crate::theme::line() }), StrokeKind::Inside);
+    ui.painter().text(Pos2::new(br.right() - 8.0, br.center().y), Align2::RIGHT_CENTER, text, mono(), crate::theme::text());
     let popup_id = ui.id().with(("combo-pop", id));
     let open_key = egui::Id::new("profiler-open-combo");
     let open_now: Option<egui::Id> = ui.data(|d| d.get_temp(open_key));
@@ -41,14 +41,14 @@ fn combo_row(ui: &mut Ui, label: &str, id: &str, current: String, options: &[Str
     let open_now: Option<egui::Id> = ui.data(|d| d.get_temp(open_key));
     if open_now == Some(popup_id) {
         let area = egui::Area::new(popup_id).fade_in(false).order(egui::Order::Tooltip).fixed_pos(br.left_bottom() + Vec2::new(0.0, 2.0)).show(ui.ctx(), |ui| {
-            egui::Frame::new().fill(POP_BG).stroke(Stroke::new(1.0, POP_LINE)).corner_radius(4).inner_margin(4).show(ui, |ui| {
+            egui::Frame::new().fill(crate::theme::pop_bg()).stroke(Stroke::new(1.0, crate::theme::pop_line())).corner_radius(4).inner_margin(4).show(ui, |ui| {
                 ui.set_min_width(br.width());
                 for (i, o) in options.iter().enumerate() {
                     let (rr, r2) = ui.allocate_exact_size(Vec2::new(br.width().max(140.0), 24.0), Sense::click());
                     if r2.hovered() || *o == current {
-                        ui.painter().rect_filled(rr, 3.0, if *o == current { SEG_ON } else { PANEL2 });
+                        ui.painter().rect_filled(rr, 3.0, if *o == current { crate::theme::seg_on() } else { crate::theme::panel2() });
                     }
-                    ui.painter().text(Pos2::new(rr.left() + 8.0, rr.center().y), Align2::LEFT_CENTER, o, mono(), TEXT);
+                    ui.painter().text(Pos2::new(rr.left() + 8.0, rr.center().y), Align2::LEFT_CENTER, o, mono(), crate::theme::text());
                     if r2.clicked() {
                         picked = Some(i);
                     }
@@ -68,8 +68,8 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, top_right: Pos2, cap: &C
     let mut close = false;
     let area = egui::Area::new(ui.id().with("customize")).fade_in(false).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
         egui::Frame::new()
-            .fill(POP_BG)
-            .stroke(Stroke::new(1.0, POP_LINE))
+            .fill(crate::theme::pop_bg())
+            .stroke(Stroke::new(1.0, crate::theme::pop_line()))
             .corner_radius(5)
             .inner_margin(egui::Margin::symmetric(16, 14))
             .shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(128) })
@@ -178,7 +178,7 @@ fn threads(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
                 let (hr, hresp) = ui.allocate_exact_size(Vec2::new(16.0, 20.0), Sense::drag());
                 // Drag grip: two columns of three dots (the bundled fonts have no ⋮).
                 for (dx, dy) in [(-2.5, -4.0), (-2.5, 0.0), (-2.5, 4.0), (2.5, -4.0), (2.5, 0.0), (2.5, 4.0)] {
-                    ui.painter().circle_filled(hr.center() + Vec2::new(dx, dy), 1.1, FAINT);
+                    ui.painter().circle_filled(hr.center() + Vec2::new(dx, dy), 1.1, crate::theme::faint());
                 }
                 if hresp.drag_started() {
                     dragging = Some(i);
@@ -190,7 +190,7 @@ fn threads(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
         });
         if dragging.is_some() && row.response.rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) {
             let r = row.response.rect;
-            ui.painter().hline(r.x_range(), r.top(), Stroke::new(2.0, ACCENT));
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(2.0, crate::theme::accent()));
             drop_at = Some(i);
         }
     }

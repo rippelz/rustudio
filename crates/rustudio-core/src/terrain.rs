@@ -187,63 +187,210 @@ fn local_index(v: [i32; 3]) -> usize {
     )
 }
 
+/// Voxels in one Y layer of a chunk (X fastest, then Z).
+const LAYER: usize = CS * CS;
+
+/// One Y layer of a chunk. Most layers of a real place are all one thing
+/// (air above the ground, water under the sea level, ground under it), and
+/// those are kept as one value: a ~25 000-stud map's 53 550 chunks were
+/// 1.75 GB of material bytes, 1.75 GB of occupancy and 1.6 GB of shoreline
+/// water stored voxel by voxel, though 95 % of its layers were uniform.
+#[derive(Clone)]
+enum Layer {
+    /// Every voxel the same: material, raw occupancy byte, shoreline water.
+    Same(u8, u8, u16),
+    Mixed(Box<Mixed>),
+}
+
+#[derive(Clone)]
+struct Mixed {
+    mat: [u8; LAYER],
+    occ: [u8; LAYER],
+    water: Option<Box<[u16; LAYER]>>,
+}
+
+/// A uniform layer's bytes as a slice (one shared table per value).
+fn same_bytes(v: u8) -> &'static [u8] {
+    static T: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| (0..=255u8).flat_map(|b| std::iter::repeat_n(b, LAYER)).collect());
+    &t[v as usize * LAYER..(v as usize + 1) * LAYER]
+}
+
+/// A uniform layer's shoreline water as a slice (none for 0).
+fn same_water(v: u16) -> Option<&'static [u16]> {
+    static T: std::sync::OnceLock<Box<[u16]>> = std::sync::OnceLock::new();
+    if v == 0 {
+        return None;
+    }
+    let t = T.get_or_init(|| (0..=256u16).flat_map(|w| std::iter::repeat_n(w, LAYER)).collect());
+    Some(&t[v as usize * LAYER..(v as usize + 1) * LAYER])
+}
+
+/// Shoreline water slices, a missing one being all zero.
+fn same_water_slices(a: Option<&[u16]>, b: Option<&[u16]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a == b,
+        (Some(w), None) | (None, Some(w)) => w.iter().all(|&x| x == 0),
+    }
+}
+
 struct Chunk {
-    mat: Box<[u8]>,
-    /// Raw occupancy byte (meaningless where mat == 0).
-    occ: Box<[u8]>,
-    /// Shoreline water byte + 1 (0 = none); only allocated if the chunk has any.
-    water: Option<Box<[u16]>>,
+    /// The 32 Y layers, bottom first.
+    layers: Box<[Layer]>,
     /// Bitmask of SmoothGrid material indices (0..32) present in `mat`.
     /// Maintained on write and exact after `recompute_meta` (`finish` / `edit`).
     mat_mask: u32,
+    /// Whether any voxel holds shoreline water (exact after `recompute_meta`).
+    water_bytes: bool,
 }
 
 impl Chunk {
     fn new() -> Self {
         Chunk {
-            mat: vec![0; CV].into_boxed_slice(),
-            occ: vec![0; CV].into_boxed_slice(),
-            water: None,
+            layers: (0..CS).map(|_| Layer::Same(0, 0, 0)).collect(),
             mat_mask: 0,
+            water_bytes: false,
         }
     }
 
-    fn write(&mut self, i: usize, n: usize, mat: u8, occ: u8, water: u16) {
-        self.mat[i..i + n].fill(mat);
-        self.occ[i..i + n].fill(occ);
+    /// Layer `y`'s material bytes, raw occupancy bytes (meaningless where the
+    /// material is 0) and shoreline water (byte + 1, 0 = none; None: none at all).
+    #[inline]
+    fn layer(&self, y: usize) -> (&[u8], &[u8], Option<&[u16]>) {
+        match &self.layers[y] {
+            Layer::Same(m, o, w) => (same_bytes(*m), same_bytes(*o), same_water(*w)),
+            Layer::Mixed(l) => (&l.mat[..], &l.occ[..], l.water.as_deref().map(|w| &w[..])),
+        }
+    }
+
+    /// `layer` from voxel index `i` to the end of its layer (a row and the
+    /// rest of the layer after it).
+    #[inline]
+    fn from(&self, i: usize) -> (&[u8], &[u8], Option<&[u16]>) {
+        let (m, o, w) = self.layer(i / LAYER);
+        let s = i % LAYER;
+        (&m[s..], &o[s..], w.map(|w| &w[s..]))
+    }
+
+    /// Voxel `i`'s material, raw occupancy byte and shoreline water.
+    #[inline]
+    fn at(&self, i: usize) -> (u8, u8, u16) {
+        match &self.layers[i / LAYER] {
+            Layer::Same(m, o, w) => (*m, *o, *w),
+            Layer::Mixed(l) => {
+                let j = i % LAYER;
+                (l.mat[j], l.occ[j], l.water.as_ref().map_or(0, |w| w[j]))
+            }
+        }
+    }
+
+    #[inline]
+    fn mat(&self, i: usize) -> u8 {
+        self.at(i).0
+    }
+
+    fn write(&mut self, mut i: usize, mut n: usize, mat: u8, occ: u8, water: u16) {
         if mat != 0 && (mat as u32) < 32 {
             self.mat_mask |= 1u32 << mat;
         }
-        if water != 0 || self.water.is_some() {
-            let w = self
-                .water
-                .get_or_insert_with(|| vec![0; CV].into_boxed_slice());
-            w[i..i + n].fill(water);
+        self.water_bytes |= water != 0;
+        while n > 0 {
+            let (y, s) = (i / LAYER, i % LAYER);
+            let len = n.min(LAYER - s);
+            let layer = &mut self.layers[y];
+            match layer {
+                Layer::Same(m, o, w) if (*m, *o, *w) == (mat, occ, water) => {}
+                _ if len == LAYER => *layer = Layer::Same(mat, occ, water),
+                Layer::Same(m, o, w) => {
+                    let mut l = Box::new(Mixed {
+                        mat: [*m; LAYER],
+                        occ: [*o; LAYER],
+                        water: (*w != 0 || water != 0).then(|| Box::new([*w; LAYER])),
+                    });
+                    l.mat[s..s + len].fill(mat);
+                    l.occ[s..s + len].fill(occ);
+                    if let Some(lw) = &mut l.water {
+                        lw[s..s + len].fill(water);
+                    }
+                    *layer = Layer::Mixed(l);
+                }
+                Layer::Mixed(l) => {
+                    l.mat[s..s + len].fill(mat);
+                    l.occ[s..s + len].fill(occ);
+                    if water != 0 || l.water.is_some() {
+                        l.water.get_or_insert_with(|| Box::new([0; LAYER]))[s..s + len].fill(water);
+                    }
+                }
+            }
+            i += len;
+            n -= len;
         }
     }
 
-    /// Recomputes `mat_mask` and returns the number of non-Air voxels.
+    /// Recomputes `mat_mask` and `water_bytes`, folds layers that became
+    /// uniform back into one value, and returns the number of non-Air voxels.
     fn recompute_meta(&mut self) -> usize {
         let mut mask = 0u32;
         let mut count = 0usize;
-        for &m in self.mat.iter() {
-            if m != 0 {
-                count += 1;
-                if (m as u32) < 32 {
-                    mask |= 1u32 << m;
+        let mut water = false;
+        for layer in self.layers.iter_mut() {
+            if let Layer::Mixed(l) = layer {
+                if l.water.as_ref().is_some_and(|w| w.iter().all(|&x| x == 0)) {
+                    l.water = None;
+                }
+                let (m, o) = (l.mat[0], l.occ[0]);
+                let w = l.water.as_ref().map_or(0, |w| w[0]);
+                if l.mat.iter().all(|&x| x == m)
+                    && l.occ.iter().all(|&x| x == o)
+                    && l.water.as_ref().is_none_or(|lw| lw.iter().all(|&x| x == w))
+                {
+                    *layer = Layer::Same(m, o, w);
+                }
+            }
+            match layer {
+                Layer::Same(m, _, w) => {
+                    if *m != 0 {
+                        count += LAYER;
+                        if (*m as u32) < 32 {
+                            mask |= 1u32 << *m;
+                        }
+                    }
+                    water |= *w != 0;
+                }
+                Layer::Mixed(l) => {
+                    for &m in l.mat.iter() {
+                        if m != 0 {
+                            count += 1;
+                            if (m as u32) < 32 {
+                                mask |= 1u32 << m;
+                            }
+                        }
+                    }
+                    water |= l.water.is_some();
                 }
             }
         }
         self.mat_mask = mask;
-        if self.water.as_ref().is_some_and(|w| w.iter().all(|&x| x == 0)) {
-            self.water = None;
-        }
+        self.water_bytes = water;
         count
+    }
+
+    /// Whether two chunks hold the same materials and occupancies (water
+    /// too with `with_water`).
+    fn same_as(&self, other: &Chunk, with_water: bool) -> bool {
+        (0..CS).all(|y| match (&self.layers[y], &other.layers[y]) {
+            (Layer::Same(m, o, w), Layer::Same(m2, o2, w2)) => m == m2 && o == o2 && (!with_water || w == w2),
+            _ => {
+                let (a, b) = (self.layer(y), other.layer(y));
+                a.0 == b.0 && a.1 == b.1 && (!with_water || same_water_slices(a.2, b.2))
+            }
+        })
     }
 
     #[inline]
     fn has_water(&self) -> bool {
-        (self.mat_mask & (1u32 << WATER)) != 0 || self.water.is_some()
+        (self.mat_mask & (1u32 << WATER)) != 0 || self.water_bytes
     }
 
     #[inline]
@@ -275,9 +422,9 @@ impl Sampler<'_> {
             None => (0, 0.0),
             Some(c) => {
                 let i = local_index(v);
-                match c.mat[i] {
-                    0 => (0, 0.0),
-                    m => (m, occupancy_from_byte(c.occ[i])),
+                match c.at(i) {
+                    (0, ..) => (0, 0.0),
+                    (m, o, _) => (m, occupancy_from_byte(o)),
                 }
             }
         }
@@ -508,9 +655,9 @@ impl Voxels {
             None => (0, 0.0),
             Some(c) => {
                 let i = local_index(v);
-                match c.mat[i] {
-                    0 => (0, 0.0),
-                    m => (m, occupancy_from_byte(c.occ[i])),
+                match c.at(i) {
+                    (0, ..) => (0, 0.0),
+                    (m, o, _) => (m, occupancy_from_byte(o)),
                 }
             }
         }
@@ -524,30 +671,24 @@ impl Voxels {
             return false;
         };
         let i = local_index(v);
-        c.mat[i] == WATER || c.water.as_ref().is_some_and(|w| w[i] != 0)
+        let (m, _, w) = c.at(i);
+        m == WATER || w != 0
     }
 
     /// Whether two grids hold the same solid (non-water) voxels, which is all
     /// collision is made of: a water fill (Place B's start) leaves it as it was.
     pub fn same_solid(&self, other: &Voxels) -> bool {
-        let solid = |c: Option<&Chunk>, i: usize| match c {
-            Some(c) if c.mat[i] != 0 && c.mat[i] != WATER => (c.mat[i], c.occ[i]),
-            _ => (0, 0),
-        };
         let keys: std::collections::HashSet<&[i32; 3]> =
             self.chunks.keys().chain(other.chunks.keys()).collect();
-        keys.into_iter().all(|k| {
-            let (a, b) = (self.chunks.get(k), other.chunks.get(k));
-            (0..CV).all(|i| solid(a, i) == solid(b, i))
-        })
+        keys.into_iter().all(|k| !solid_differs(self.chunks.get(k), other.chunks.get(k)))
     }
 
     /// World-space (studs) box enclosing every voxel whose solid material or
     /// occupancy differs between `self` and `other` (what `same_solid` compares);
     /// None when they are the same.
     pub fn solid_diff_world_bounds(&self, other: &Voxels) -> Option<([f32; 3], [f32; 3])> {
-        let solid = |c: Option<&Chunk>, i: usize| match c {
-            Some(c) if c.mat[i] != 0 && c.mat[i] != WATER => (c.mat[i], c.occ[i]),
+        let solid = |c: Option<&Chunk>, i: usize| match c.map(|c| c.at(i)) {
+            Some((m, o, _)) if m != 0 && m != WATER => (m, o),
             _ => (0, 0),
         };
         let mut lo = [i32::MAX; 3];
@@ -555,6 +696,9 @@ impl Voxels {
         let keys: std::collections::HashSet<&[i32; 3]> = self.chunks.keys().chain(other.chunks.keys()).collect();
         for k in keys {
             let (a, b) = (self.chunks.get(k), other.chunks.get(k));
+            if !solid_differs(a, b) {
+                continue;
+            }
             let base = k.map(|c| c << CHUNK_SHIFT);
             for y in 0..CS {
                 for z in 0..CS {
@@ -606,22 +750,22 @@ impl Voxels {
         let Some(c) = self.chunks.get(&chunk_key(v)) else {
             return 0.0;
         };
-        let i = local_index(v);
-        if c.mat[i] == WATER {
-            return occupancy_from_byte(c.occ[i]);
-        }
-        match &c.water {
-            Some(w) if w[i] != 0 => w[i] as f32 / 256.0,
+        match c.at(local_index(v)) {
+            (WATER, o, _) => occupancy_from_byte(o),
+            (_, _, w) if w != 0 => w as f32 / 256.0,
             _ => 0.0,
         }
     }
 
     /// Whether the 32³ storage chunk holding voxel `v` exists (it may still
     /// be all Air).
-    /// A stored chunk's material and raw occupancy bytes (32³: X fastest,
-    /// then Z, then Y), by chunk key (voxel coordinates >> 5).
-    pub fn chunk_bytes(&self, key: [i32; 3]) -> Option<(&[u8], &[u8])> {
-        self.chunks.get(&key).map(|c| (&c.mat[..], &c.occ[..]))
+    /// A stored chunk's material and raw occupancy bytes in its Y layer `y`
+    /// (0..32; 32² each, X fastest, then Z), by chunk key (voxel coordinates >> 5).
+    pub fn chunk_layer_bytes(&self, key: [i32; 3], y: usize) -> Option<(&[u8], &[u8])> {
+        self.chunks.get(&key).map(|c| {
+            let (m, o, _) = c.layer(y);
+            (m, o)
+        })
     }
 
     pub fn chunk_has_voxels(&self, v: [i32; 3]) -> bool {
@@ -652,8 +796,7 @@ impl Voxels {
             let base = k.map(|c| c << CHUNK_SHIFT);
             for y in 0..CS {
                 for z in 0..CS {
-                    let s = lidx(0, y, z);
-                    let row = &c.mat[s..s + CS];
+                    let row = &c.from(lidx(0, y, z)).0[..CS];
                     let Some(x0) = row.iter().position(|&m| m != 0) else {
                         continue;
                     };
@@ -822,10 +965,11 @@ impl Voxels {
                     out.push((v >> (24 - 8 * k)) as u8);
                 }
             }
-            let water = |i: usize| c.water.as_ref().map_or(0, |w| w[i]);
+            let water = |i: usize| c.at(i).2;
             let mut i = 0usize;
             while i < CV {
-                let (mat, occ) = (c.mat[i], if c.mat[i] == 0 { 255 } else { c.occ[i] });
+                let (m, o, _) = c.at(i);
+                let (mat, occ) = (m, if m == 0 { 255 } else { o });
                 let w = if mat != 0 && mat != WATER && occ != 255 { water(i) } else { 0 };
                 let mut flag = mat;
                 if occ != 255 {
@@ -843,8 +987,8 @@ impl Voxels {
                 let mut n = 1usize;
                 while i + n < CV
                     && n < 256
-                    && c.mat[i + n] == mat
-                    && (mat == 0 || c.occ[i + n] == occ)
+                    && c.mat(i + n) == mat
+                    && (mat == 0 || c.at(i + n).1 == occ)
                     && (mat == 0 || mat == WATER || occ == 255 || water(i + n) == 0)
                 {
                     n += 1;
@@ -1079,9 +1223,9 @@ impl Voxels {
             None => (0, 0, 0),
             Some(c) => {
                 let i = local_index(v);
-                match c.mat[i] {
-                    0 => (0, 0, 0),
-                    m => (m, c.occ[i], c.water.as_ref().map_or(0, |w| w[i])),
+                match c.at(i) {
+                    (0, ..) => (0, 0, 0),
+                    raw => raw,
                 }
             }
         }
@@ -1240,14 +1384,14 @@ impl Grid {
                     let (rx, ry, rz) = (copy_range(dx), copy_range(dy), copy_range(dz));
                     for z in 0..rz.2 {
                         for y in 0..ry.2 {
-                            let s = lidx(rx.0, ry.0 + y, rz.0 + z);
+                            let (rm, ro, rw) = ch.from(lidx(rx.0, ry.0 + y, rz.0 + z));
                             let d = pidx(rx.1, ry.1 + y, rz.1 + z);
                             for x in 0..rx.2 {
-                                let m = ch.mat[s + x];
+                                let m = rm[x];
                                 if m == 0 {
                                     continue;
                                 }
-                                let o = self.occ[ch.occ[s + x] as usize];
+                                let o = self.occ[ro[x] as usize];
                                 self.mat[d + x] = m;
                                 if m == WATER {
                                     // Water as solid (round 21): any water
@@ -1265,9 +1409,9 @@ impl Grid {
                                     // (terrain_probe.luau, round 21).
                                     self.solid[d + x] = 0.5 + 0.5 * o;
                                     if need_water {
-                                        if let Some(w) = &ch.water {
-                                            if w[s + x] != 0 {
-                                                self.water[d + x] = 0.5 + 0.5 * w[s + x] as f32 / 256.0;
+                                        if let Some(w) = rw {
+                                            if w[x] != 0 {
+                                                self.water[d + x] = 0.5 + 0.5 * w[x] as f32 / 256.0;
                                             }
                                         }
                                     }
@@ -1299,30 +1443,29 @@ impl Grid {
                             continue;
                         };
                         let (rx, ry, rz) = (copy_range_q(dx), copy_range_q(dy), copy_range_q(dz));
-                        let water_slice = ch.water.as_deref();
                         for z in 0..rz.2 {
                             for y in 0..ry.2 {
-                                let s = lidx(rx.0, ry.0 + y, rz.0 + z);
+                                let (rm, ro, water_slice) = ch.from(lidx(rx.0, ry.0 + y, rz.0 + z));
                                 let d = qi(rx.1, ry.1 + y, rz.1 + z);
                                 for x in 0..rx.2 {
-                                    let m = ch.mat[s + x];
+                                    let m = rm[x];
                                     if m == 0 {
                                         if let Some(w) = water_slice {
-                                            let wb = w[s + x];
+                                            let wb = w[x];
                                             if wb != 0 {
                                                 self.water_raw[d + x] = (1, wb as f32 / 256.0, false);
                                             }
                                         }
                                         continue;
                                     }
-                                    let o = self.occ[ch.occ[s + x] as usize];
+                                    let o = self.occ[ro[x] as usize];
                                     if m == WATER {
                                         if o > 0.0 {
                                             self.water_raw[d + x] = (1, o, false);
                                         }
                                     } else {
                                         let liquid = match water_slice {
-                                            Some(w) if w[s + x] != 0 => w[s + x] as f32 / 256.0,
+                                            Some(w) if w[x] != 0 => w[x] as f32 / 256.0,
                                             _ => 0.0,
                                         };
                                         if liquid > 0.0 {
@@ -2691,6 +2834,24 @@ pub fn chunk_has_grass_top(verts: &[TerrainVertex]) -> bool {
 /// past its border), or every one when there was no old grid.
 /// The render chunks to re-mesh after an edit inside the voxel box
 /// `lo..=hi`: the chunks it touches (one voxel out) and their neighbours.
+/// Whether two chunks (a missing one being all Air) differ in their solid
+/// (non-water) voxels: material and occupancy, layer by layer.
+fn solid_differs(a: Option<&Chunk>, b: Option<&Chunk>) -> bool {
+    let air = Chunk::new();
+    let (a, b) = (a.unwrap_or(&air), b.unwrap_or(&air));
+    if !a.has_solid() && !b.has_solid() {
+        return false;
+    }
+    (0..CS).any(|y| {
+        let ((am, ao, _), (bm, bo, _)) = (a.layer(y), b.layer(y));
+        if am == bm && ao == bo {
+            return false;
+        }
+        let solid = |m: u8, o: u8| if m != 0 && m != WATER { (m, o) } else { (0, 0) };
+        (0..LAYER).any(|i| solid(am[i], ao[i]) != solid(bm[i], bo[i]))
+    })
+}
+
 pub fn dirty_box(lo: [i32; 3], hi: [i32; 3]) -> Vec<[i32; 3]> {
     let a = chunk_key(lo.map(|c| c - 1));
     let b = chunk_key(hi.map(|c| c + 1));
@@ -2712,7 +2873,7 @@ pub fn dirty_chunks(old: Option<&Voxels>, new: &Voxels) -> Vec<[i32; 3]> {
         Some(o) => {
             for (k, c) in &new.chunks {
                 match o.chunks.get(k) {
-                    Some(oc) if oc.mat == c.mat && oc.occ == c.occ => {}
+                    Some(oc) if oc.same_as(c, false) => {}
                     _ => changed.push(*k),
                 }
             }
@@ -2746,14 +2907,7 @@ pub fn dirty_solid_chunks(old: &Voxels, new: &Voxels) -> Vec<[i32; 3]> {
                 if !a.has_solid() && !b.has_solid() {
                     return false;
                 }
-                if a.mat == b.mat && a.occ == b.occ {
-                    return false;
-                }
-                (0..CV).any(|i| {
-                    let sa = if a.mat[i] != 0 && a.mat[i] != WATER { (a.mat[i], a.occ[i]) } else { (0, 0) };
-                    let sb = if b.mat[i] != 0 && b.mat[i] != WATER { (b.mat[i], b.occ[i]) } else { (0, 0) };
-                    sa != sb
-                })
+                solid_differs(Some(a), Some(b))
             }
         }
     };
@@ -2793,7 +2947,7 @@ pub fn dirty_water_chunks(old: &Voxels, new: &Voxels) -> Vec<[i32; 3]> {
         match (a, b) {
             (None, None) => false,
             (Some(_), None) | (None, Some(_)) => true,
-            (Some(a), Some(b)) => a.mat != b.mat || a.occ != b.occ || a.water != b.water,
+            (Some(a), Some(b)) => !a.same_as(b, true),
         }
     };
     let mut changed: Vec<[i32; 3]> = Vec::new();
@@ -2862,16 +3016,10 @@ pub fn water_changed(old: Option<&Voxels>, new: &Voxels) -> bool {
     // Native liquid extraction also depends on the solid bank samples.
     if !o.same_solid(new) { return true; }
     let water = |c: &Chunk| -> Vec<u16> {
-        c.mat
-            .iter()
-            .zip(c.occ.iter())
-            .enumerate()
-            .map(|(i, (&m, &b))| {
-                if m == WATER {
-                    b as u16 + 1
-                } else {
-                    c.water.as_ref().map_or(0, |w| w[i])
-                }
+        (0..CV)
+            .map(|i| match c.at(i) {
+                (WATER, b, _) => b as u16 + 1,
+                (_, _, w) => w,
             })
             .collect()
     };
@@ -2903,6 +3051,43 @@ pub fn collision_mesh(meshes: &[MaterialMesh]) -> (Vec<[f32; 3]>, Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
+    // A big flat map's chunks are mostly whole layers of one thing: those
+    // are kept as one value, and every voxel still reads back exactly.
+    #[test]
+    fn uniform_layers_are_stored_once_and_read_back_exactly() {
+        let mut v = Voxels::empty();
+        let mut cells = Vec::new();
+        for x in 0..32 {
+            for z in 0..32 {
+                for y in 0..10 {
+                    let m = if y < 6 { 2 } else { WATER };
+                    cells.push(([x, y, z], (m, 255, 0)));
+                }
+            }
+        }
+        // One part-filled ground voxel with shoreline water in the sea layer.
+        cells.push(([3, 6, 4], (2, 100, 57)));
+        v.set_raw_many(cells);
+        let mixed = |v: &Voxels| v.chunks[&[0, 0, 0]].layers.iter().filter(|l| matches!(l, Layer::Mixed(_))).count();
+        assert_eq!(mixed(&v), 1, "only the layer with the odd voxel is stored voxel by voxel");
+        assert_eq!(v.count(), 32 * 32 * 10);
+        assert_eq!(v.get_raw([3, 6, 4]), (2, 100, 57));
+        assert_eq!(v.get_raw([4, 6, 4]), (WATER, 255, 0));
+        assert_eq!(v.get_raw([4, 5, 4]), (2, 255, 0));
+        assert_eq!(v.get_raw([0, 12, 0]), (0, 0, 0));
+        assert!(v.water(3, 6, 4) > 0.0 && v.water_at(voxel_center([3, 6, 4])));
+        // The SmoothGrid round trip keeps every byte.
+        let back = Voxels::decode(&v.encode()).unwrap();
+        assert!(back.chunks[&[0, 0, 0]].same_as(&v.chunks[&[0, 0, 0]], true));
+        assert_eq!(back.encode(), v.encode());
+        assert_eq!(back.count(), v.count());
+        // Made uniform again, the layer folds back into one value.
+        v.set_raw_many([([3, 6, 4], (WATER, 255, 0))]);
+        assert_eq!(mixed(&v), 0);
+        assert!(!v.same_solid(&back), "the ground voxel became water");
+        assert_eq!(dirty_solid_chunks(&back, &v).len(), 27);
+    }
+
     // The water mesh skips dry chunks without changing a byte of it.
     #[test]
     fn water_mesh_skips_dry_chunks_exactly() {

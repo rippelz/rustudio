@@ -303,11 +303,35 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
                 spawn(ctx, id, d, Pick::File, None);
             }
             PromptKind::SaveSelection { name } => {
-                let mut d = rfd::AsyncFileDialog::new().set_title("Save As").add_filter("Roblox Model", &["rbxm", "rbxmx"]);
-                if !name.is_empty() {
-                    d = d.set_file_name(format!("{name}.rbxm"));
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let base = if name.trim().is_empty() { "model" } else { name.trim() };
+                    let filename = if base.ends_with(".rbxm") || base.ends_with(".rbxmx") {
+                        base.to_string()
+                    } else {
+                        format!("{base}.rbxm")
+                    };
+                    let xml = filename.ends_with(".rbxmx");
+                    let sel = doc.top_level(&doc.selection);
+                    match doc.encode(&sel, xml) {
+                        Ok(bytes) => {
+                            crate::file_dialog::download_bytes(&filename, &bytes);
+                            answer(id, Answer::Paths(vec![PathBuf::from(filename)]));
+                        }
+                        Err(_) => {
+                            answer(id, Answer::Cancel);
+                        }
+                    }
+                    ctx.request_repaint();
                 }
-                spawn(ctx, id, d, Pick::Save, None);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mut d = rfd::AsyncFileDialog::new().set_title("Save As").add_filter("Roblox Model", &["rbxm", "rbxmx"]);
+                    if !name.is_empty() {
+                        d = d.set_file_name(format!("{name}.rbxm"));
+                    }
+                    spawn(ctx, id, d, Pick::Save, None);
+                }
             }
             PromptKind::Export { selection } => {
                 let title = if selection { "Export Selection" } else { "Export Place" };
@@ -376,23 +400,69 @@ enum Pick {
 struct ObjJob(String);
 
 fn spawn(ctx: &egui::Context, id: u64, d: rfd::AsyncFileDialog, pick: Pick, job: Option<ObjJob>) {
-    type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>> + Send>>;
-    let fut: Fut = match pick {
-        Pick::File => Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default() }),
-        Pick::Files => Box::pin(async move {
-            d.pick_files().await.map(|v| v.iter().map(|h| h.path().to_path_buf()).collect()).unwrap_or_default()
-        }),
-        Pick::Save => Box::pin(async move { d.save_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default() }),
-    };
-    let ctx = ctx.clone();
-    let _ = std::thread::Builder::new().name("plugin-dialog".into()).spawn(move || {
-        let paths = pollster::block_on(fut);
-        if let (Some(ObjJob(text)), Some(p)) = (&job, paths.first()) {
-            let _ = std::fs::write(p, text);
-        }
-        answer(id, if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) });
-        ctx.request_repaint();
-    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match pick {
+                Pick::File => {
+                    if let Some(h) = d.pick_file().await {
+                        let name = h.file_name();
+                        let bytes = h.read().await;
+                        let p = PathBuf::from(format!("/tmp/plugin-prompt/{id}/{name}"));
+                        crate::plugin_store::web_fs::write(&p, bytes, false);
+                        answer(id, Answer::Paths(vec![p]));
+                    } else {
+                        answer(id, Answer::Cancel);
+                    }
+                }
+                Pick::Files => {
+                    if let Some(handles) = d.pick_files().await {
+                        let mut paths = Vec::new();
+                        for h in handles {
+                            let name = h.file_name();
+                            let bytes = h.read().await;
+                            let p = PathBuf::from(format!("/tmp/plugin-prompt/{id}/{name}"));
+                            crate::plugin_store::web_fs::write(&p, bytes, false);
+                            paths.push(p);
+                        }
+                        answer(id, if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) });
+                    } else {
+                        answer(id, Answer::Cancel);
+                    }
+                }
+                Pick::Save => {
+                    if let Some(ObjJob(text)) = job {
+                        crate::file_dialog::download_bytes("export.obj", text.as_bytes());
+                        answer(id, Answer::Paths(vec![PathBuf::from("export.obj")]));
+                    } else {
+                        answer(id, Answer::Cancel);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>> + Send>>;
+        let fut: Fut = match pick {
+            Pick::File => Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default() }),
+            Pick::Files => Box::pin(async move {
+                d.pick_files().await.map(|v| v.iter().map(|h| h.path().to_path_buf()).collect()).unwrap_or_default()
+            }),
+            Pick::Save => Box::pin(async move { d.save_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default() }),
+        };
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("plugin-dialog".into()).spawn(move || {
+            let paths = pollster::block_on(fut);
+            if let (Some(ObjJob(text)), Some(p)) = (&job, paths.first()) {
+                let _ = std::fs::write(p, text);
+            }
+            answer(id, if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) });
+            ctx.request_repaint();
+        });
+    }
 }
 
 /// Wavefront OBJ of the parts under `refs` (each part as its box; a

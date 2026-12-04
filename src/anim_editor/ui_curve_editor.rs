@@ -417,7 +417,7 @@ pub fn show_curve_editor(
     }
 
     // Pointer interaction: dragging tangents, dragging keyframes, marquee selection, context menus.
-    let modified = handle_canvas_pointer_interactions(
+    let mut modified = handle_canvas_pointer_interactions(
         ui,
         state,
         &xform,
@@ -459,6 +459,8 @@ pub fn show_curve_editor(
 
     // Context menus (KeyframeActions / TangentActions).
     let ctx_menu_id = ui.id().with("curve_context_menu");
+    let ctx_anchor_id = ui.id().with("curve_context_anchor");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), ctx_menu_id);
     if canvas_resp.secondary_clicked() {
         if let Some(pos) = canvas_resp.interact_pointer_pos() {
             if let Some(thit) = find_tangent_hit(&hit_tangents, pos) {
@@ -498,13 +500,19 @@ pub fn show_curve_editor(
                 }
                 state.menus.show_timeline_menu = true;
             }
+            // Freeze the popup anchor at the original right-click position so
+            // subsequent taps outside never move the menu under the pointer.
+            ui.ctx().data_mut(|d| d.insert_temp(ctx_anchor_id, pos));
             egui::Popup::open_id(ui.ctx(), ctx_menu_id);
         }
+    } else if !was_open {
+        state.menus.show_tangent_menu = false;
+        state.menus.show_timeline_menu = false;
     }
 
     let anchor_pos = ui
         .ctx()
-        .pointer_latest_pos()
+        .data(|d| d.get_temp::<Pos2>(ctx_anchor_id))
         .unwrap_or(canvas_rect.center());
     egui::Popup::new(
         ctx_menu_id,
@@ -516,9 +524,11 @@ pub fn show_curve_editor(
     .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
     .show(|ui| {
         if state.menus.show_tangent_menu {
-            show_tangent_actions_menu(ui, state);
-        } else {
-            show_keyframe_actions_menu(ui, state);
+            if show_tangent_actions_menu(ui, state) {
+                modified = true;
+            }
+        } else if show_keyframe_actions_menu(ui, state) {
+            modified = true;
         }
     });
 
@@ -1206,15 +1216,35 @@ fn build_keyframe_tooltip(path: &[String], track: &Track, tick: Tick) -> String 
 // ============================================================================
 
 fn find_keyframe_hit<'a>(hits: &'a [KeyframeHit], pos: Pos2) -> Option<&'a KeyframeHit> {
-    let radius = (KEYFRAME_WIDTH + 4.0).max(8.0);
-    hits.iter().rev().find(|h| h.pos.distance(pos) <= radius)
+    let radius = if rustudio_core::rustudio_settings::mobile_ui() {
+        24.0
+    } else {
+        (KEYFRAME_WIDTH + 6.0).max(12.0)
+    };
+    hits.iter()
+        .rev()
+        .filter_map(|h| {
+            let d = h.pos.distance(pos);
+            (d <= radius).then_some((d, h))
+        })
+        .min_by(|(da, _), (db, _)| da.total_cmp(db))
+        .map(|(_, h)| h)
 }
 
 fn find_tangent_hit<'a>(hits: &'a [TangentHit], pos: Pos2) -> Option<&'a TangentHit> {
-    let radius = TANGENT_CONTROL_SIZE * 0.75 + 2.0;
+    let radius = if rustudio_core::rustudio_settings::mobile_ui() {
+        20.0
+    } else {
+        (TANGENT_CONTROL_SIZE * 0.75 + 4.0).max(10.0)
+    };
     hits.iter()
         .rev()
-        .find(|h| h.handle_pos.distance(pos) <= radius)
+        .filter_map(|h| {
+            let d = h.handle_pos.distance(pos);
+            (d <= radius).then_some((d, h))
+        })
+        .min_by(|(da, _), (db, _)| da.total_cmp(db))
+        .map(|(_, h)| h)
 }
 
 fn handle_wheel_zoom(
@@ -1316,8 +1346,15 @@ fn handle_canvas_pointer_interactions(
     let multi_select = modifiers.shift || modifiers.ctrl || modifiers.command;
 
     // 1. Primary press / drag start.
+    // Use `press_origin()` so a quick finger/mouse swipe hits the keyframe or
+    // tangent where the press actually landed instead of where the pointer had
+    // already moved past the drag threshold.
     if canvas_resp.drag_started_by(egui::PointerButton::Primary) {
-        if let Some(pos) = canvas_resp.interact_pointer_pos() {
+        let start_pos = ui
+            .ctx()
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| canvas_resp.interact_pointer_pos());
+        if let Some(pos) = start_pos {
             if let Some(thit) = find_tangent_hit(hit_tangents, pos) {
                 state.drag_context = Some(DragContext::new_tangent(
                     thit.instance_name.clone(),
@@ -1632,28 +1669,31 @@ fn apply_drag_recursive(
 // Context Menus (`KeyframeActions` & `TangentActions`)
 // ============================================================================
 
-fn show_tangent_actions_menu(ui: &mut Ui, state: &mut EditorState) {
+fn show_tangent_actions_menu(ui: &mut Ui, state: &mut EditorState) -> bool {
+    let mut modified = false;
     let Some(inst) = state.right_click_context.instance_name.clone() else {
-        return;
+        return false;
     };
     let Some(path) = state.right_click_context.path.clone() else {
-        return;
+        return false;
     };
     let Some(tick) = state.right_click_context.tick else {
-        return;
+        return false;
     };
     let Some(side) = state.right_click_context.tangent_side else {
-        return;
+        return false;
     };
 
     if ui.button("Clear Tangent (Auto)").clicked() {
         state.add_waypoint();
         set_keyframe_tangent(state, &inst, &path, tick, side, None);
+        modified = true;
         ui.close();
     }
     if ui.button("Zero Tangent").clicked() {
         state.add_waypoint();
         set_keyframe_tangent(state, &inst, &path, tick, side, Some(0.0));
+        modified = true;
         ui.close();
     }
     ui.separator();
@@ -1661,11 +1701,14 @@ fn show_tangent_actions_menu(ui: &mut Ui, state: &mut EditorState) {
         state.add_waypoint();
         set_keyframe_tangent(state, &inst, &path, tick, TangentSide::Left, None);
         set_keyframe_tangent(state, &inst, &path, tick, TangentSide::Right, None);
+        modified = true;
         ui.close();
     }
+    modified
 }
 
-fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
+fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) -> bool {
+    let mut modified = false;
     let has_sel = !is_selection_empty(&state.selected_keyframes);
 
     if ui
@@ -1673,12 +1716,14 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
         .clicked()
     {
         crate::anim_editor::ops::delete_selected_keyframes(state);
+        modified = true;
         ui.close();
     }
     ui.separator();
     if ui.add_enabled(has_sel, egui::Button::new("Cut")).clicked() {
         crate::anim_editor::ops::copy_selected_keyframes(state);
         crate::anim_editor::ops::delete_selected_keyframes(state);
+        modified = true;
         ui.close();
     }
     if ui.add_enabled(has_sel, egui::Button::new("Copy")).clicked() {
@@ -1690,11 +1735,8 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
         .add_enabled(can_paste, egui::Button::new("Paste"))
         .clicked()
     {
-        let target_tick = state
-            .right_click_context
-            .tick
-            .unwrap_or(state.playback.playhead);
-        crate::anim_editor::ops::paste_keyframes(state, target_tick);
+        crate::anim_editor::ops::paste_keyframes(state, state.playback.playhead);
+        modified = true;
         ui.close();
     }
 
@@ -1702,6 +1744,7 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
         ui.separator();
         if ui.button("Reset Selected").clicked() {
             reset_selected_curve_keyframes(state);
+            modified = true;
             ui.close();
         }
         ui.separator();
@@ -1722,6 +1765,7 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
                 };
                 if ui.button(label).clicked() {
                     set_selected_interpolation_mode(state, mode);
+                    modified = true;
                     ui.close();
                 }
             }
@@ -1729,6 +1773,7 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
 
         if ui.button("Clear Both Tangents").clicked() {
             clear_selected_tangents(state);
+            modified = true;
             ui.close();
         }
 
@@ -1739,6 +1784,7 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
                         for &dir in EASING_DIRECTION_ORDER {
                             if ui.button(dir.as_str()).clicked() {
                                 generate_curve_from_easing(state, style, dir);
+                                modified = true;
                                 ui.close();
                             }
                         }
@@ -1753,6 +1799,7 @@ fn show_keyframe_actions_menu(ui: &mut Ui, state: &mut EditorState) {
         fit_curve_view(state);
         ui.close();
     }
+    modified
 }
 
 // ============================================================================

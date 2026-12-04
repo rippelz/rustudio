@@ -3,8 +3,8 @@
   "short_name": "Rustudio",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#19191b",
-  "theme_color": "#19191b",
+  "background_color": "#191a1f",
+  "theme_color": "#191a1f",
   "icons": [
     {
       "src": "./apple-touch-icon.png",

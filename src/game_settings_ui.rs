@@ -1391,9 +1391,9 @@ impl Editor {
             .collapsible(false)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::ZERO)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER)),
+                    .stroke(Stroke::new(1.0, theme::divider())),
             )
             .show(ctx, |ui| {
                 let full = ui.available_rect_before_wrap();
@@ -1424,11 +1424,11 @@ impl Editor {
 
                 // Backgrounds & crisp 1px Studio dividers
                 let p = ui.painter();
-                p.rect_filled(sidebar_rect, 0.0, theme::PANEL_DARK);
-                p.rect_filled(content_outer, 0.0, theme::PANEL);
-                p.rect_filled(footer_rect, 0.0, theme::PANEL_DARK);
-                p.rect_filled(vsep_rect, 0.0, theme::DIVIDER);
-                p.rect_filled(hsep_rect, 0.0, theme::DIVIDER);
+                p.rect_filled(sidebar_rect, 0.0, theme::panel_dark());
+                p.rect_filled(content_outer, 0.0, theme::panel());
+                p.rect_filled(footer_rect, 0.0, theme::panel_dark());
+                p.rect_filled(vsep_rect, 0.0, theme::divider());
+                p.rect_filled(hsep_rect, 0.0, theme::divider());
 
                 // ---- Left Sidebar (MenuBar) ----
                 let sidebar_inner = Rect::from_min_max(
@@ -1636,7 +1636,7 @@ impl Editor {
             .inner_margin(egui::Margin { left: 14, right: 12, top: 4, bottom: 10 })
             .show(ui, |ui| {
                 ui.add(
-                    egui::Label::new(RichText::new(title).strong().size(13.0).color(theme::TEXT)).truncate(),
+                    egui::Label::new(RichText::new(title).strong().size(13.0).color(theme::text())).truncate(),
                 );
                 ui.add_space(3.0);
                 let pill_bg = if is_cloud {
@@ -1644,7 +1644,7 @@ impl Editor {
                 } else {
                     Color32::from_rgba_unmultiplied(240, 200, 90, 28)
                 };
-                let pill_fg = if is_cloud { STUDIO_BLUE } else { theme::WARN };
+                let pill_fg = if is_cloud { STUDIO_BLUE } else { theme::warn() };
                 egui::Frame::NONE
                     .fill(pill_bg)
                     .corner_radius(CornerRadius::same(3))
@@ -1655,7 +1655,7 @@ impl Editor {
             });
 
         let (div_r, _) = ui.allocate_exact_size(Vec2::new(SIDEBAR_WIDTH, 1.0), Sense::hover());
-        ui.painter().rect_filled(div_r, 0.0, theme::DIVIDER);
+        ui.painter().rect_filled(div_r, 0.0, theme::divider());
         ui.add_space(6.0);
 
         // Studio MenuEntry list
@@ -1668,24 +1668,24 @@ impl Editor {
             let p = ui.painter();
 
             if selected {
-                p.rect_filled(r, 0.0, theme::ACTIVE_TAB);
+                p.rect_filled(r, 0.0, theme::active_tab());
                 let bar = Rect::from_min_size(r.min, Vec2::new(3.0, r.height()));
                 p.rect_filled(bar, 0.0, STUDIO_BLUE);
             } else if resp.hovered() {
-                p.rect_filled(r, 0.0, theme::HOVER_BG);
+                p.rect_filled(r, 0.0, theme::hover_bg());
             }
 
             let icon_col = if selected {
                 STUDIO_BLUE
             } else if resp.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             let icon_r = Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(16.0));
             rustudio_engine::ti::paint(p, icon_r, page.icon(), icon_col);
 
-            let text_col = if selected { Color32::WHITE } else { theme::TEXT };
+            let text_col = if selected { Color32::WHITE } else { theme::text() };
             p.text(
                 Pos2::new(r.min.x + 38.0, r.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -1695,7 +1695,7 @@ impl Editor {
             );
 
             if has_err {
-                p.circle_filled(Pos2::new(r.max.x - 14.0, r.center().y), 4.0, theme::ERROR);
+                p.circle_filled(Pos2::new(r.max.x - 14.0, r.center().y), 4.0, theme::error());
             } else if dirty {
                 p.circle_filled(Pos2::new(r.max.x - 14.0, r.center().y), 3.5, STUDIO_BLUE);
             }
@@ -1727,7 +1727,7 @@ impl Editor {
 
             if self.game_settings.saving {
                 ui.spinner();
-                ui.label(RichText::new("Saving changes…").size(12.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Saving changes…").size(12.0).color(theme::text_dim()));
             } else if let Some(status) = &self.game_settings.save_status {
                 match status {
                     Ok(msg) => {
@@ -1735,12 +1735,12 @@ impl Editor {
                     }
                     Err(err) => {
                         ui.add(
-                            egui::Label::new(RichText::new(err).size(12.0).color(theme::ERROR)).truncate(),
+                            egui::Label::new(RichText::new(err).size(12.0).color(theme::error())).truncate(),
                         );
                     }
                 }
             } else if self.game_settings.is_dirty() {
-                ui.label(RichText::new("● Unsaved changes").size(12.0).color(theme::WARN));
+                ui.label(RichText::new("● Unsaved changes").size(12.0).color(theme::warn()));
             }
 
             // Right: Cancel + Primary Save buttons (Studio ButtonBar)
@@ -1754,7 +1754,7 @@ impl Editor {
                 } else {
                     Color32::from_rgb(48, 66, 86)
                 };
-                let save_text = if can_save { Color32::WHITE } else { theme::TEXT_DIM };
+                let save_text = if can_save { Color32::WHITE } else { theme::text_dim() };
                 let save_btn = egui::Button::new(RichText::new("Save").strong().size(13.0).color(save_text))
                     .fill(save_fill)
                     .corner_radius(CornerRadius::same(4))
@@ -1764,9 +1764,9 @@ impl Editor {
                 }
 
                 ui.add_space(8.0);
-                let cancel_btn = egui::Button::new(RichText::new("Cancel").size(13.0).color(theme::TEXT))
-                    .fill(theme::PANEL_ALT)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                let cancel_btn = egui::Button::new(RichText::new("Cancel").size(13.0).color(theme::text()))
+                    .fill(theme::panel_alt())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(CornerRadius::same(4))
                     .min_size(Vec2::new(84.0, 30.0));
                 if ui.add_enabled(!self.game_settings.saving, cancel_btn).clicked() {
@@ -1804,7 +1804,7 @@ impl Editor {
                         .add_enabled(
                             !self.game_settings.loading && !self.game_settings.saving,
                             egui::Button::new(RichText::new("Refresh").size(11.5))
-                                .fill(theme::PANEL_ALT)
+                                .fill(theme::panel_alt())
                                 .corner_radius(CornerRadius::same(3)),
                         )
                         .on_hover_text("Reload settings from Roblox");
@@ -1847,7 +1847,7 @@ impl Editor {
 
     fn draw_unpublished_banner(&self, ui: &mut egui::Ui, trigger_publish_save: &mut bool, local_note: Option<&str>) {
         egui::Frame::NONE
-            .fill(theme::PANEL_DARK)
+            .fill(theme::panel_dark())
             .stroke(Stroke::new(1.0, Color32::from_rgb(56, 86, 128)))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::same(16))
@@ -1861,7 +1861,7 @@ impl Editor {
                 );
                 if let Some(note) = local_note {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(note).size(12.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(note).size(12.0).color(theme::text_dim()));
                 }
                 ui.add_space(10.0);
                 let btn = egui::Button::new(RichText::new("  Save to Roblox  ").strong().size(12.5).color(Color32::WHITE))
@@ -1888,7 +1888,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.add_space(6.0);
-                ui.label(RichText::new("Loading experience settings from Roblox…").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loading experience settings from Roblox…").color(theme::text_dim()));
             });
             return false;
         }
@@ -1896,13 +1896,13 @@ impl Editor {
             if self.game_settings.cloud_draft.is_none() {
                 egui::Frame::NONE
                     .fill(Color32::from_rgba_unmultiplied(240, 96, 86, 24))
-                    .stroke(Stroke::new(1.0, theme::ERROR))
+                    .stroke(Stroke::new(1.0, theme::error()))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Failed to load experience settings").strong().color(theme::ERROR));
+                        ui.label(RichText::new("Failed to load experience settings").strong().color(theme::error()));
                         ui.add_space(4.0);
-                        ui.label(RichText::new(err).size(12.0).color(theme::TEXT));
+                        ui.label(RichText::new(err).size(12.0).color(theme::text()));
                         ui.add_space(8.0);
                         if ui.button("Retry").clicked() {
                             *trigger_retry = true;
@@ -1933,9 +1933,9 @@ impl Editor {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    rustudio_engine::ti::paint(ui.painter(), ir, "alert-triangle", theme::WARN);
+                    rustudio_engine::ti::paint(ui.painter(), ir, "alert-triangle", theme::warn());
                     ui.add_space(4.0);
-                    ui.label(RichText::new(text).size(12.0).color(theme::WARN));
+                    ui.label(RichText::new(text).size(12.0).color(theme::warn()));
                 });
             });
     }
@@ -1995,14 +1995,14 @@ impl Editor {
                     self.game_settings.name_moderated_err = false;
                 }
                 ui.horizontal(|ui| {
-                    let count_col = if len == 0 || len > NAME_LIMIT { theme::ERROR } else { theme::TEXT_DIM };
+                    let count_col = if len == 0 || len > NAME_LIMIT { theme::error() } else { theme::text_dim() };
                     ui.label(RichText::new(format!("{len}/{NAME_LIMIT}")).size(11.0).color(count_col));
                     if len == 0 {
-                        ui.label(RichText::new("Name cannot be empty.").size(11.0).color(theme::ERROR));
+                        ui.label(RichText::new("Name cannot be empty.").size(11.0).color(theme::error()));
                     } else if len > NAME_LIMIT {
-                        ui.label(RichText::new("Name is too long.").size(11.0).color(theme::ERROR));
+                        ui.label(RichText::new("Name is too long.").size(11.0).color(theme::error()));
                     } else if name_mod {
-                        ui.label(RichText::new("Name was moderated by Roblox.").size(11.0).color(theme::ERROR));
+                        ui.label(RichText::new("Name was moderated by Roblox.").size(11.0).color(theme::error()));
                     }
                 });
             });
@@ -2022,15 +2022,15 @@ impl Editor {
                     self.game_settings.desc_moderated_err = false;
                 }
                 ui.horizontal(|ui| {
-                    let count_col = if len > DESC_LIMIT { theme::ERROR } else { theme::TEXT_DIM };
+                    let count_col = if len > DESC_LIMIT { theme::error() } else { theme::text_dim() };
                     ui.label(RichText::new(format!("{len}/{DESC_LIMIT}")).size(11.0).color(count_col));
                     if len > DESC_LIMIT {
-                        ui.label(RichText::new("Description is too long.").size(11.0).color(theme::ERROR));
+                        ui.label(RichText::new("Description is too long.").size(11.0).color(theme::error()));
                     } else if desc_mod {
                         ui.label(
                             RichText::new("Description was moderated by Roblox.")
                                 .size(11.0)
-                                .color(theme::ERROR),
+                                .color(theme::error()),
                         );
                     }
                 });
@@ -2043,15 +2043,15 @@ impl Editor {
                 ui.horizontal(|ui| {
                     let tex = pending_icon_tex.as_ref().or(remote_icon_tex.as_ref());
                     egui::Frame::NONE
-                        .fill(theme::PANEL_DARK)
-                        .stroke(Stroke::new(1.0, theme::DIVIDER))
+                        .fill(theme::panel_dark())
+                        .stroke(Stroke::new(1.0, theme::divider()))
                         .corner_radius(CornerRadius::same(6))
                         .show(ui, |ui| {
                             if let Some(t) = tex {
                                 ui.image(egui::load::SizedTexture::new(t.id(), Vec2::splat(96.0)));
                             } else {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
-                                rustudio_engine::ti::paint(ui.painter(), r.shrink(30.0), "photo", theme::TEXT_DIM);
+                                rustudio_engine::ti::paint(ui.painter(), r.shrink(30.0), "photo", theme::text_dim());
                             }
                         });
                     ui.add_space(10.0);
@@ -2059,7 +2059,7 @@ impl Editor {
                         ui.label(
                             RichText::new("Square 512×512 PNG or JPEG recommended.")
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         if let Some(fname) = &pending_icon_name {
                             ui.label(
@@ -2071,18 +2071,18 @@ impl Editor {
                             let st = if snap.icon.is_approved {
                                 ("Approved", STUDIO_GREEN)
                             } else {
-                                ("Pending review", theme::WARN)
+                                ("Pending review", theme::warn())
                             };
                             ui.label(RichText::new(format!("Asset {img_id} · {}", st.0)).size(11.5).color(st.1));
                         } else {
-                            ui.label(RichText::new("Using default placeholder icon.").size(11.5).color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Using default placeholder icon.").size(11.5).color(theme::text_dim()));
                         }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if ui
                                 .add(
                                     egui::Button::new("Upload Image…")
-                                        .fill(theme::PANEL_ALT)
+                                        .fill(theme::panel_alt())
                                         .corner_radius(CornerRadius::same(4)),
                                 )
                                 .clicked()
@@ -2105,7 +2105,7 @@ impl Editor {
                 ui.label(
                     RichText::new("1920×1080 PNG or JPEG (16:9). Reorder, edit alt text, or remove existing thumbnails.")
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(6.0);
 
@@ -2114,8 +2114,8 @@ impl Editor {
                 let n = d.thumbnails.len();
                 for (i, t) in d.thumbnails.iter_mut().enumerate() {
                     egui::Frame::NONE
-                        .fill(theme::PANEL_DARK)
-                        .stroke(Stroke::new(1.0, theme::DIVIDER))
+                        .fill(theme::panel_dark())
+                        .stroke(Stroke::new(1.0, theme::divider()))
                         .corner_radius(CornerRadius::same(5))
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
@@ -2126,15 +2126,15 @@ impl Editor {
                                     ui.image(egui::load::SizedTexture::new(tex.id(), preview_size));
                                 } else {
                                     let (r, _) = ui.allocate_exact_size(preview_size, Sense::hover());
-                                    ui.painter().rect_filled(r, 3.0, theme::PANEL);
-                                    rustudio_engine::ti::paint(ui.painter(), r.shrink(18.0), "photo", theme::TEXT_DIM);
+                                    ui.painter().rect_filled(r, 3.0, theme::panel());
+                                    rustudio_engine::ti::paint(ui.painter(), r.shrink(18.0), "photo", theme::text_dim());
                                 }
                                 ui.add_space(6.0);
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
                                         let kind = if t.asset_type.is_empty() { "Image" } else { &t.asset_type };
                                         ui.label(RichText::new(format!("#{} · {kind} ({})", i + 1, t.id)).size(11.5).strong());
-                                        let badge = if t.approved { ("Approved", STUDIO_GREEN) } else { ("Pending", theme::WARN) };
+                                        let badge = if t.approved { ("Approved", STUDIO_GREEN) } else { ("Pending", theme::warn()) };
                                         ui.label(RichText::new(badge.0).size(10.5).color(badge.1));
                                     });
                                     ui.add(
@@ -2150,7 +2150,7 @@ impl Editor {
                                             move_swap = Some((i, i + 1));
                                         }
                                         if ui
-                                            .add(egui::Button::new(RichText::new("Remove").color(theme::ERROR)).small())
+                                            .add(egui::Button::new(RichText::new("Remove").color(theme::error())).small())
                                             .clicked()
                                         {
                                             delete_idx = Some(i);
@@ -2196,7 +2196,7 @@ impl Editor {
                     .add_enabled(
                         total_thumbs < MAX_THUMBNAILS,
                         egui::Button::new("+ Add Screenshot…")
-                            .fill(theme::PANEL_ALT)
+                            .fill(theme::panel_alt())
                             .corner_radius(CornerRadius::same(4)),
                     )
                     .clicked()
@@ -2210,14 +2210,14 @@ impl Editor {
             // Genre & Content Maturity Guidelines (Studio 0.748 `BasicInfo.lua`)
             setting_row(ui, "Genre & Maturity", |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL_DARK)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel_dark())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Experience Genre:").size(12.0).color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Experience Genre:").size(12.0).color(theme::text_dim()));
                             let raw_genre = snap
                                 .experience_genre
                                 .as_deref()
@@ -2225,12 +2225,12 @@ impl Editor {
                                 .map(format_genre_slug);
                             match raw_genre.filter(|s| !s.is_empty()) {
                                 Some(label) => ui.label(RichText::new(label).size(12.0).strong()),
-                                None => ui.label(RichText::new("Not set").size(12.0).color(theme::TEXT_DIM)),
+                                None => ui.label(RichText::new("Not set").size(12.0).color(theme::text_dim())),
                             };
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Legacy Genre:").size(12.0).color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Legacy Genre:").size(12.0).color(theme::text_dim()));
                             egui::ComboBox::from_id_salt("gs_legacy_genre")
                                 .selected_text(&d.genre)
                                 .width(160.0)
@@ -2242,7 +2242,7 @@ impl Editor {
                         });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Content Maturity:").size(12.0).color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Content Maturity:").size(12.0).color(theme::text_dim()));
                             let maturity = snap
                                 .guidelines
                                 .as_ref()
@@ -2256,7 +2256,7 @@ impl Editor {
                                 .filter(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "unknown" | "unrated" | "na"))
                                 .unwrap_or_else(|| "Unrated".into());
                             let col = if maturity.eq_ignore_ascii_case("unrated") {
-                                theme::WARN
+                                theme::warn()
                             } else {
                                 STUDIO_GREEN
                             };
@@ -2281,7 +2281,7 @@ impl Editor {
                 ui.label(
                     RichText::new("Select the devices that players can use to join this experience.")
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(4.0);
                 for &dev in PLAYABLE_DEVICES.iter() {
@@ -2297,7 +2297,7 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut checked, "");
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                        rustudio_engine::ti::paint(ui.painter(), ir, icon, theme::TEXT_DIM);
+                        rustudio_engine::ti::paint(ui.painter(), ir, icon, theme::text_dim());
                         ui.label(dev);
                     });
                     if checked != was {
@@ -2317,7 +2317,7 @@ impl Editor {
                     ui.label(
                         RichText::new("At least one playable device must be selected.")
                             .size(11.5)
-                            .color(theme::ERROR),
+                            .color(theme::error()),
                     );
                 }
             });
@@ -2329,15 +2329,15 @@ impl Editor {
             // Place & Team Create Details
             setting_row(ui, "Place & Collaboration", |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL_DARK)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel_dark())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         egui::Grid::new("gs_place_details").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
                             let mut kv = |k: &str, v: String| {
-                                ui.label(RichText::new(k).size(12.0).color(theme::TEXT_DIM));
+                                ui.label(RichText::new(k).size(12.0).color(theme::text_dim()));
                                 ui.label(RichText::new(v).size(12.0));
                                 ui.end_row();
                             };
@@ -2377,7 +2377,7 @@ impl Editor {
                         ui.label(
                             RichText::new(snap.team_create.describe())
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
             });
@@ -2423,11 +2423,11 @@ impl Editor {
                 ];
                 for (val, title, desc) in choices {
                     let active = d.playability == val;
-                    let stroke = if active { STUDIO_BLUE } else { theme::DIVIDER };
+                    let stroke = if active { STUDIO_BLUE } else { theme::divider() };
                     let fill = if active {
                         Color32::from_rgba_unmultiplied(0, 162, 255, 20)
                     } else {
-                        theme::PANEL_DARK
+                        theme::panel_dark()
                     };
                     let mut radio_clicked = false;
                     let resp = egui::Frame::NONE
@@ -2443,7 +2443,7 @@ impl Editor {
                                 }
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(title).strong().size(13.0));
-                                    ui.label(RichText::new(desc).size(11.5).color(theme::TEXT_DIM));
+                                    ui.label(RichText::new(desc).size(11.5).color(theme::text_dim()));
                                 });
                             });
                         })
@@ -2470,8 +2470,8 @@ impl Editor {
 
             setting_row(ui, "Collaborators", |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL_DARK)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel_dark())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
@@ -2495,7 +2495,7 @@ impl Editor {
                                 yn(snap.team_create.can_collaborate),
                             ))
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                         ui.add_space(10.0);
                         ui.separator();
@@ -2506,7 +2506,7 @@ impl Editor {
                                 &mut collab_editing,
                                 RichText::new("Enable Collaborative Editing (Script Drafts)")
                                     .size(12.5)
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
                             .changed()
                         {
@@ -2515,7 +2515,7 @@ impl Editor {
                         ui.label(
                             RichText::new("When enabled, script edits stay as private drafts until committed. Turn off for real-time Live Scripting (Roblox Studio default).")
                                 .size(11.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -2524,7 +2524,7 @@ impl Editor {
                                     egui::Button::new(
                                         RichText::new("Open Collaborate…").color(Color32::WHITE),
                                     )
-                                    .fill(theme::ACCENT),
+                                    .fill(theme::accent()),
                                 )
                                 .clicked()
                             {
@@ -2604,11 +2604,11 @@ impl Editor {
             ui.separator();
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Communication features must comply with:").size(11.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Communication features must comply with:").size(11.5).color(theme::text_dim()));
                 if link_button(ui, "Terms of Use ↗") {
                     open_url = Some("https://help.roblox.com/hc/articles/115004647846-Roblox-Terms-of-Use");
                 }
-                ui.label(RichText::new("·").color(theme::TEXT_DIM));
+                ui.label(RichText::new("·").color(theme::text_dim()));
                 if link_button(ui, "Community Standards ↗") {
                     open_url = Some("https://help.roblox.com/hc/articles/203313410-Roblox-Community-Standards");
                 }
@@ -2669,7 +2669,7 @@ impl Editor {
                 ui.label(
                     RichText::new("You are responsible for assets inserted in your experience complying with Roblox Terms of Use.")
                         .size(11.0)
-                        .color(theme::WARN),
+                        .color(theme::warn()),
                 );
             }
         });
@@ -2736,7 +2736,7 @@ impl Editor {
                                 ui.label(
                                     RichText::new("Requires 13+ ID verification.")
                                         .size(11.5)
-                                        .color(theme::WARN),
+                                        .color(theme::warn()),
                                 );
                                 if link_button(ui, "Verify your age ↗") {
                                     open_url = Some("https://www.roblox.com/my/account#!/info".into());
@@ -2747,7 +2747,7 @@ impl Editor {
                             ui.label(
                                 RichText::new("You must be 13+ ID verified to access this API.")
                                     .size(11.5)
-                                    .color(theme::ERROR),
+                                    .color(theme::error()),
                             );
                         }
                         _ => {}
@@ -2784,8 +2784,8 @@ impl Editor {
         let mut add_new = false;
 
         egui::Frame::NONE
-            .fill(theme::PANEL_DARK)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+            .fill(theme::panel_dark())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .corner_radius(CornerRadius::same(5))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
@@ -2794,7 +2794,7 @@ impl Editor {
                     ui.label(
                         RichText::new("No local secrets configured. Click \"+ Add Secret\" to create one.")
                             .size(12.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 } else {
                     egui::Grid::new("gs_secrets_table")
@@ -2811,7 +2811,7 @@ impl Editor {
                             for (i, row) in self.game_settings.secrets_draft.iter().enumerate() {
                                 ui.label(RichText::new(&row.name).monospace().size(12.0));
                                 let masked = if row.updated { "<updated>" } else { "<hidden>" };
-                                let mask_col = if row.updated { STUDIO_BLUE } else { theme::TEXT_DIM };
+                                let mask_col = if row.updated { STUDIO_BLUE } else { theme::text_dim() };
                                 ui.label(RichText::new(masked).size(12.0).color(mask_col));
                                 ui.label(RichText::new(&row.domain).monospace().size(12.0));
                                 ui.horizontal(|ui| {
@@ -2819,7 +2819,7 @@ impl Editor {
                                         edit_row = Some(i);
                                     }
                                     if ui
-                                        .add(egui::Button::new(RichText::new("Delete").color(theme::ERROR)).small())
+                                        .add(egui::Button::new(RichText::new("Delete").color(theme::error())).small())
                                         .clicked()
                                     {
                                         delete_row = Some(i);
@@ -2833,7 +2833,7 @@ impl Editor {
                 if ui
                     .add(
                         egui::Button::new("+ Add Secret")
-                            .fill(theme::PANEL_ALT)
+                            .fill(theme::panel_alt())
                             .corner_radius(CornerRadius::same(4)),
                     )
                     .clicked()
@@ -2877,7 +2877,7 @@ impl Editor {
             if ui
                 .add(
                     egui::Button::new("← Back")
-                        .fill(theme::PANEL_ALT)
+                        .fill(theme::panel_alt())
                         .corner_radius(CornerRadius::same(4)),
                 )
                 .clicked()
@@ -2900,7 +2900,7 @@ impl Editor {
         ui.label(
             RichText::new("You are editing a draft. Your changes won't be saved until you click Apply, then Save.")
                 .size(12.0)
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         ui.add_space(12.0);
 
@@ -2924,7 +2924,7 @@ impl Editor {
                     ui.label(
                         RichText::new("Leave empty to keep the current value. Enter \"<blank>\" without quotes to save an empty value.")
                             .size(11.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 }
             });
@@ -2939,7 +2939,7 @@ impl Editor {
 
             if let Some(err) = &ed.error {
                 ui.add_space(8.0);
-                ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                ui.label(RichText::new(err).size(12.0).color(theme::error()));
             }
 
             ui.add_space(14.0);
@@ -3051,7 +3051,7 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.label("Price (Robux):");
                         ui.add(egui::TextEdit::singleline(&mut d.price_text).desired_width(90.0));
-                        ui.label(RichText::new("(25 – 1,000)").size(11.5).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("(25 – 1,000)").size(11.5).color(theme::text_dim()));
                     });
                     if let Some(price) = d.parsed_price().filter(|&p| (25..=1000).contains(&p)) {
                         let fee = ((price as f64 * tax_rate).round() as u64).max(min_fee);
@@ -3062,13 +3062,13 @@ impl Editor {
                                 tax_rate * 100.0
                             ))
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                     } else {
                         ui.label(
                             RichText::new("Enter a valid Robux price between 25 and 1,000.")
                                 .size(11.5)
-                                .color(theme::ERROR),
+                                .color(theme::error()),
                         );
                     }
                 }
@@ -3088,7 +3088,7 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.label("Monthly Price (Robux):");
                         ui.add(egui::TextEdit::singleline(&mut d.private_server_price_text).desired_width(90.0));
-                        ui.label(RichText::new("(0 = Free, or ≥ 10)").size(11.5).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("(0 = Free, or ≥ 10)").size(11.5).color(theme::text_dim()));
                     });
                     if let Some(price) = d.parsed_private_server_price() {
                         if price == 0 {
@@ -3102,20 +3102,20 @@ impl Editor {
                                     tax_rate * 100.0
                                 ))
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                             );
                         } else {
                             ui.label(
                                 RichText::new("Price must be 0 (Free) or at least 10 Robux.")
                                     .size(11.5)
-                                    .color(theme::ERROR),
+                                    .color(theme::error()),
                             );
                         }
                     } else {
                         ui.label(
                             RichText::new("Enter a valid number (0 for Free, or ≥ 10).")
                                 .size(11.5)
-                                .color(theme::ERROR),
+                                .color(theme::error()),
                         );
                     }
                 }
@@ -3127,11 +3127,11 @@ impl Editor {
                             snap.monetization.active_vip_servers, snap.monetization.active_vip_subscriptions
                         ))
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                 }
                 if let Some(cool) = &vip_cooldown {
-                    ui.label(RichText::new(cool).size(11.5).color(theme::ERROR));
+                    ui.label(RichText::new(cool).size(11.5).color(theme::error()));
                 }
             });
 
@@ -3151,7 +3151,7 @@ impl Editor {
                     ui.label(
                         RichText::new("This experience does not currently meet Roblox's rewarded ads eligibility criteria.")
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 }
             });
@@ -3168,14 +3168,14 @@ impl Editor {
         let mut new_dp = false;
 
         egui::Frame::NONE
-            .fill(theme::PANEL_DARK)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+            .fill(theme::panel_dark())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .corner_radius(CornerRadius::same(5))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if snap.monetization.dev_products.is_empty() {
-                    ui.label(RichText::new("No developer products yet.").size(12.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("No developer products yet.").size(12.0).color(theme::text_dim()));
                 } else {
                     egui::Grid::new("gs_dev_products")
                         .num_columns(4)
@@ -3203,7 +3203,7 @@ impl Editor {
                     if ui
                         .add(
                             egui::Button::new("+ Create Developer Product")
-                                .fill(theme::PANEL_ALT)
+                                .fill(theme::panel_alt())
                                 .corner_radius(CornerRadius::same(4)),
                         )
                         .clicked()
@@ -3240,7 +3240,7 @@ impl Editor {
             ui.add_space(8.0);
             let mut close_dp = false;
             egui::Frame::NONE
-                .fill(theme::PANEL_DARK)
+                .fill(theme::panel_dark())
                 .stroke(Stroke::new(1.0, STUDIO_BLUE))
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(egui::Margin::same(12))
@@ -3265,7 +3265,7 @@ impl Editor {
                         ui.add(egui::TextEdit::singleline(&mut dp.description).desired_width(340.0));
                     });
                     if let Some(e) = &dp.error {
-                        ui.label(RichText::new(e).size(11.5).color(theme::ERROR));
+                        ui.label(RichText::new(e).size(11.5).color(theme::error()));
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -3300,14 +3300,14 @@ impl Editor {
         section_heading(ui, "Badges", "Read-only overview — create & edit badges on Creator Hub");
         ui.add_space(6.0);
         egui::Frame::NONE
-            .fill(theme::PANEL_DARK)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+            .fill(theme::panel_dark())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .corner_radius(CornerRadius::same(5))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if snap.monetization.badges.is_empty() {
-                    ui.label(RichText::new("No badges found for this experience.").size(12.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("No badges found for this experience.").size(12.0).color(theme::text_dim()));
                 } else {
                     egui::Grid::new("gs_badges_table")
                         .num_columns(3)
@@ -3324,7 +3324,7 @@ impl Editor {
                                 let (lbl, col) = if b.enabled {
                                     ("Enabled", STUDIO_GREEN)
                                 } else {
-                                    ("Disabled", theme::TEXT_DIM)
+                                    ("Disabled", theme::text_dim())
                                 };
                                 ui.label(RichText::new(lbl).size(11.5).color(col));
                                 ui.end_row();
@@ -3367,7 +3367,7 @@ impl Editor {
                 for (name, val) in [("Classic", 196.2f32), ("Action", 75.0), ("Realistic", 35.0)] {
                     let active = (d.gravity - val).abs() < 0.05;
                     let btn = egui::Button::new(RichText::new(name).size(11.5))
-                        .fill(if active { theme::SELECT_BG } else { theme::PANEL_ALT })
+                        .fill(if active { theme::select_bg() } else { theme::panel_alt() })
                         .corner_radius(CornerRadius::same(3));
                     if ui.add(btn).clicked() {
                         d.gravity = val;
@@ -3377,7 +3377,7 @@ impl Editor {
             ui.label(
                 RichText::new("Sets `Workspace.Gravity` (default 196.2 studs/s²).")
                     .size(11.5)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
 
@@ -3394,7 +3394,7 @@ impl Editor {
             ui.label(
                 RichText::new("Sets `StarterPlayer.CharacterWalkSpeed` (default 16).")
                     .size(11.5)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
 
@@ -3417,7 +3417,7 @@ impl Editor {
                 ui.label(
                     RichText::new("Sets `StarterPlayer.CharacterJumpPower` (default 50).")
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             } else {
                 ui.add(
@@ -3429,7 +3429,7 @@ impl Editor {
                 ui.label(
                     RichText::new("Sets `StarterPlayer.CharacterJumpHeight` (default 7.2 studs).")
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
         });
@@ -3447,7 +3447,7 @@ impl Editor {
             ui.label(
                 RichText::new("Sets `StarterPlayer.CharacterMaxSlopeAngle` (default 89°).")
                     .size(11.5)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
 
@@ -3478,7 +3478,7 @@ impl Editor {
             ui.label(
                 RichText::new("Updates `StarterPlayer.GameSettingsAvatar` and syncs to Roblox on Publish.")
                     .size(11.5)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
     }
@@ -3496,7 +3496,7 @@ impl Editor {
         ui.label(
             RichText::new("Additional settings can be found on Creator Hub")
                 .size(12.5)
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         ui.add_space(14.0);
 
@@ -3522,8 +3522,8 @@ impl Editor {
 
         for (title, desc, url) in links {
             let resp = egui::Frame::NONE
-                .fill(theme::PANEL_DARK)
-                .stroke(Stroke::new(1.0, theme::DIVIDER))
+                .fill(theme::panel_dark())
+                .stroke(Stroke::new(1.0, theme::divider()))
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
@@ -3531,11 +3531,11 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(RichText::new(title).strong().size(13.0).color(STUDIO_BLUE));
-                            ui.label(RichText::new(desc).size(12.0).color(theme::TEXT_DIM));
+                            ui.label(RichText::new(desc).size(12.0).color(theme::text_dim()));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                            rustudio_engine::ti::paint(ui.painter(), ir, "external-link", theme::TEXT_DIM);
+                            rustudio_engine::ti::paint(ui.painter(), ir, "external-link", theme::text_dim());
                         });
                     });
                 })
@@ -3564,7 +3564,7 @@ impl Editor {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("Discard").strong().color(Color32::WHITE))
-                                .fill(theme::ERROR)
+                                .fill(theme::error())
                                 .corner_radius(CornerRadius::same(4)),
                         )
                         .clicked()
@@ -3638,7 +3638,7 @@ impl Editor {
 
 fn section_heading(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.label(RichText::new(title).size(14.5).strong().color(Color32::WHITE));
-    ui.label(RichText::new(subtitle).size(11.5).color(theme::TEXT_DIM));
+    ui.label(RichText::new(subtitle).size(11.5).color(theme::text_dim()));
 }
 
 fn setting_row(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -3651,7 +3651,7 @@ fn setting_row(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui))
                 ui.set_max_width(LABEL_COL_WIDTH);
                 ui.add_space(2.0);
                 ui.add(
-                    egui::Label::new(RichText::new(label).size(13.0).color(theme::TEXT)).wrap(),
+                    egui::Label::new(RichText::new(label).size(13.0).color(theme::text())).wrap(),
                 );
             },
         );
@@ -3670,12 +3670,12 @@ fn toggle_row(ui: &mut egui::Ui, value: &mut bool, description: &str) {
             RichText::new(if *value { "On" } else { "Off" })
                 .size(12.0)
                 .strong()
-                .color(if *value { STUDIO_BLUE } else { theme::TEXT_DIM }),
+                .color(if *value { STUDIO_BLUE } else { theme::text_dim() }),
         );
     });
     ui.add_space(3.0);
     ui.add(
-        egui::Label::new(RichText::new(description).size(11.5).color(theme::TEXT_DIM)).wrap(),
+        egui::Label::new(RichText::new(description).size(11.5).color(theme::text_dim())).wrap(),
     );
 }
 

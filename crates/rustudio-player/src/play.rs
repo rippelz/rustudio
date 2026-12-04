@@ -902,6 +902,7 @@ impl Game {
             sh.saved_quality = None;
         }
         rustudio_core::load_trace::mark("play: start asked");
+        rustudio_core::log::reset_play_log_mirror();
         // A play-testing teleport plays its destination instead of the edit
         // document, and its player arrives with the teleport's data.
         let teleport = self.teleport_to.take();
@@ -2010,6 +2011,7 @@ impl Game {
                             RemoteKind::Invoke(id) => {
                                 rt.serve_invoke(remote, player, id, &msg.args, &c2s)
                             }
+                            RemoteKind::ToolEvent(ev) => rt.fire(remote, ev, vec![]),
                             RemoteKind::Reply(..) => {}
                         }
                     }
@@ -2054,6 +2056,7 @@ impl Game {
                                 rt.serve_client_invoke(remote, id, &msg.args, &s2c);
                             }
                         }
+                        RemoteKind::ToolEvent(..) => {}
                     }
                 }
                 rt.dispatch();
@@ -2815,6 +2818,101 @@ impl Game {
                 "{} died (CharacterAutoLoads is off: a script must call LoadCharacter)",
                 self.player_name()
             ));
+        }
+    }
+
+    /// NPC Humanoid death: emits `StateChanged(_, Dead)`, records `Dead` for
+    /// `GetState()`, and breaks the model's joints when `BreakJointsOnDeath`
+    /// is enabled (Roblox default: `true`).
+    pub(super) fn kill_npc(&mut self, humanoid: Ref) {
+        if !self.doc.exists(humanoid) {
+            return;
+        }
+        let Some(model) = self.doc.dom.get_by_ref(humanoid).map(|i| i.parent()) else {
+            return;
+        };
+        if !self.doc.exists(model) {
+            return;
+        }
+        let is_player_char = self
+            .play
+            .as_ref()
+            .and_then(|s| s.character.as_ref())
+            .is_some_and(|c| c.humanoid == humanoid || c.model == model);
+        if is_player_char {
+            return;
+        }
+        let already_dead = {
+            let Some(s) = self.play.as_mut() else { return };
+            if !s.npcs.dead.insert(humanoid) {
+                true
+            } else {
+                let prev = s
+                    .npcs
+                    .state_of(model)
+                    .unwrap_or(State::Running);
+                if prev != State::Dead {
+                    s.npcs.events.push(npc::NpcEvent::State(humanoid, prev, State::Dead));
+                }
+                false
+            }
+        };
+        if already_dead {
+            return;
+        }
+        let break_joints = !matches!(
+            self.doc.prop(humanoid, "BreakJointsOnDeath"),
+            Some(Variant::Bool(false))
+        );
+        if !break_joints {
+            self.npc_remove(model);
+            return;
+        }
+        let parts: Vec<Ref> = self
+            .doc
+            .dom
+            .descendants_of(model)
+            .filter(|i| doc::is_a(&i.class, "BasePart"))
+            .map(|i| i.referent())
+            .collect();
+        let motors: Vec<Ref> = self
+            .doc
+            .dom
+            .descendants_of(model)
+            .filter(|i| rustudio_engine::rig::is_animated_joint(&i.class))
+            .map(|i| i.referent())
+            .collect();
+        for m in &motors {
+            self.doc.dom.transfer_within(*m, Ref::none());
+            self.doc.mark_tree(*m);
+        }
+        for b in rustudio_engine::rig::ball_sockets(&self.doc, model) {
+            if let Some(inst) = self.doc.dom.get_by_ref_mut(b) {
+                inst.properties.insert(ustr("Enabled"), Variant::Bool(false));
+            }
+            self.doc.mark_prop(b, ustr("Enabled"));
+            self.record(RepOp::Prop(b, "Enabled".into()));
+        }
+        for r in &parts {
+            if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
+                inst.properties.insert(ustr("CanCollide"), Variant::Bool(true));
+            }
+            self.doc.mark_prop(*r, ustr("CanCollide"));
+            self.record(RepOp::Prop(*r, "CanCollide".into()));
+        }
+        self.npc_remove(model);
+        if let Some(s) = self.play.as_mut() {
+            s.physics.dead_parts.extend(parts.iter().copied());
+            if s.physics.studio.is_some() && s.client.is_some() {
+                for r in &parts {
+                    s.handover.insert(*r, Default::default());
+                    s.map.buffered.insert(*r);
+                }
+            }
+            s.physics.refresh(parts.iter().copied());
+        }
+        for m in motors {
+            self.record(RepOp::Parent(m));
         }
     }
 
@@ -4756,11 +4854,15 @@ impl Game {
             .as_ref()
             .and_then(|s| s.character.as_ref())
             .map(|c| c.humanoid);
-        if my_humanoid.is_some_and(|h| died.contains(&h)) {
-            if let Some(s) = self.play.as_mut() {
-                s.state_log.push("Dead".into());
+        for h in died {
+            if my_humanoid == Some(h) {
+                if let Some(s) = self.play.as_mut() {
+                    s.state_log.push("Dead".into());
+                }
+                self.kill_character();
+            } else {
+                self.kill_npc(h);
             }
-            self.kill_character();
         }
         let due = self
             .play
@@ -4950,6 +5052,15 @@ impl Game {
             .as_ref()
             .and_then(|c| c.world.as_ref())
             .map_or((true, None), |w| (!w.core_gui_off.contains("Chat"), w.topbar_inset))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn queue_play_side(
+        &mut self,
+        side: Side,
+        run: impl FnOnce(&Runtime, Option<&Document>, &mut RepMap) + Send + 'static,
+    ) {
+        self.with_play_side(side, run);
     }
 
     /// `with_side` from outside the Play tick (the editor's UI, the plugin
@@ -6859,6 +6970,96 @@ mod respawn_gui_tests {
             "#),
             None
         );
+    }
+
+    /// A seated character stays in its seat when it jumps with its Jumping
+    /// state disabled or with a JumpHeight of 0, and gets up once it can
+    /// jump again (Studio 0.749: a car game's Space as a handbrake).
+    #[test]
+    fn seated_jump_needs_jumping_enabled_and_height() {
+        let mut game = Game::new(None);
+        let ws = game.doc.workspace().unwrap();
+        game.doc.dom.insert(
+            ws,
+            InstanceBuilder::new("Seat")
+                .with_name("Seat")
+                .with_property("Size", Variant::Vector3(rbx_types::Vector3::new(2.0, 1.0, 2.0)))
+                .with_property("CFrame", Variant::CFrame(rbx_types::CFrame::new(
+                    rbx_types::Vector3::new(20.0, 1.5, 0.0),
+                    rbx_types::Matrix3::identity(),
+                )))
+                .with_property("Anchored", Variant::Bool(true)),
+        );
+        game.doc.dom.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("Floor")
+                .with_property("Size", Variant::Vector3(rbx_types::Vector3::new(200.0, 2.0, 200.0)))
+                .with_property("CFrame", Variant::CFrame(rbx_types::CFrame::new(
+                    rbx_types::Vector3::new(0.0, 0.0, 0.0),
+                    rbx_types::Matrix3::identity(),
+                )))
+                .with_property("Anchored", Variant::Bool(true)),
+        );
+        game.start_play_joined();
+        let ctx = egui::Context::default();
+        let tick = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        tick(&mut game, 30);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local hum = game:GetService("Players"):GetPlayers()[1].Character:WaitForChild("Humanoid")
+                workspace.Seat:Sit(hum)
+                hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
+            "#),
+            None
+        );
+        tick(&mut game, 15);
+        let jump = |game: &mut Game, setup: &str| {
+            assert_eq!(
+                game.run_luau(Side::Client, &format!(
+                    "local hum = game.Players.LocalPlayer.Character.Humanoid
+                    {setup}
+                    hum.Jump = true"
+                )),
+                None
+            );
+            tick(game, 20);
+        };
+        let seated = |game: &mut Game| {
+            game.run_luau(Side::Server, r#"
+                local hum = game:GetService("Players"):GetPlayers()[1].Character.Humanoid
+                assert(hum.SeatPart == workspace.Seat, "got up: SeatPart " .. tostring(hum.SeatPart))
+            "#)
+        };
+        // Jumping disabled: stays seated.
+        jump(&mut game, "hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)");
+        assert_eq!(seated(&mut game), None);
+        // Jumping enabled, but no jump height: stays seated.
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local hum = game:GetService("Players"):GetPlayers()[1].Character.Humanoid
+                hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+                hum.UseJumpPower = false
+                hum.JumpHeight = 0
+            "#),
+            None
+        );
+        jump(
+            &mut game,
+            "hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) hum.UseJumpPower = false hum.JumpHeight = 0",
+        );
+        assert_eq!(seated(&mut game), None);
+        // Able to jump: gets up.
+        assert_eq!(
+            game.run_luau(Side::Server, "game:GetService('Players'):GetPlayers()[1].Character.Humanoid.JumpHeight = 7.2"),
+            None
+        );
+        jump(&mut game, "hum.JumpHeight = 7.2");
+        assert!(seated(&mut game).is_some(), "a jump that can happen gets the character up");
     }
 
     /// Custom StarterPlayer.StarterCharacter models keep their authored Motor6D

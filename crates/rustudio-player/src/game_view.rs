@@ -71,6 +71,8 @@ impl Game {
                 fill: [fill[0], fill[1], fill[2], fa],
                 outline: [outline[0], outline[1], outline[2], oa],
                 on_top,
+                outline_px: 0.0,
+                include_invisible: false,
             });
             if out.len() >= rustudio_render::highlight::MAX {
                 break;
@@ -764,7 +766,9 @@ impl Game {
                 renderer.remove_item(*r);
             }
             draw_cache.forget(*r);
-            rustudio_render::skin::forget_part(*r);
+            for slot in rustudio_render::skin::forget_part(*r) {
+                renderer.free_skin_slot(slot);
+            }
         }
         // Moved parts: carry their resolved draws along rigidly.
         for r in &changes.moved {
@@ -1800,7 +1804,6 @@ impl Game {
                     // it shades SmoothPlastic's highlight is an estimate.
                     material: if sp.draw.material == 2.0 { 2.0 } else { 0.0 },
                     placeholder: false,
-                    hover: false,
                     reflectance: 0.0,
                     custom_mesh: Some(index),
                     texture: Some(t.index),
@@ -2661,7 +2664,6 @@ impl Game {
         painter: &egui::Painter,
         rect: Rect,
         mut lines: Vec<LineVertex>,
-        overlay: &[PartDraw],
         started: rustudio_core::time::Instant,
     ) {
         let playing = self.is_playing();
@@ -2744,7 +2746,6 @@ impl Game {
                     shadows,
                     immediate_shadows: self.play.is_none(),
                     sun_cascades,
-                    overlay,
                     lines: &lines,
                     sky: self.cam.ortho.is_none(),
                     water: rustudio_render::water::WaterLook {
@@ -2775,13 +2776,13 @@ impl Game {
                 self.viewport_drawn = true;
             }
             None => {
-                painter.rect_filled(rect, 0.0, theme::BG);
+                painter.rect_filled(rect, 0.0, theme::bg());
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "3D viewport unavailable (no wgpu device)",
                     egui::FontId::proportional(16.0),
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
             }
         }
@@ -2820,21 +2821,35 @@ impl Game {
         self.gui.pointer_override = self.lock_center_held().then(|| rect.center());
         // A simulated device: its GUI is laid out in its own points over its
         // safe area and the shapes are moved into place on screen after.
+        // On a real mobile device (iOS/Android) during Play, lay out GUIs over
+        // the device's hardware safe area while keeping the full screen for
+        // `ScreenInsets.None` and `FullscreenExtension` scrims.
         let device = self.device.clone();
-        self.gui.device = device.as_ref().map(|v| rustudio_engine::gui::DeviceFrame { screen: v.screen_rect_dev(), scale: v.k });
+        let native_safe = if device.is_none() && playing {
+            let s = self.active_native_safe_insets(rect);
+            (s[0] > 0.5 || s[1] > 0.5 || s[2] > 0.5 || s[3] > 0.5).then_some(s)
+        } else {
+            None
+        };
+        self.gui.device = match (&device, native_safe) {
+            (Some(v), _) => Some(rustudio_engine::gui::DeviceFrame { screen: v.screen_rect_dev(), scale: v.k }),
+            (None, Some(_)) => Some(rustudio_engine::gui::DeviceFrame { screen: rect, scale: 1.0 }),
+            (None, None) => None,
+        };
         self.gui.pointer_map = device.as_ref().map(|v| v.pointer_transform());
         // (mouse-as-touch: the GUI hears the pointer's finger)
         let alt = ctx.input(|i| i.modifiers.alt);
         self.gui.touch_id = self.touch_mode().then(|| self.touch.pointer_id(alt));
         let fingers = if self.touch.two_fingers() && alt { self.touch.fingers() } else { Vec::new() };
-        let (gui_rect, gui_painter) = match &device {
-            Some(v) => {
+        let (gui_rect, gui_painter) = match (&device, native_safe) {
+            (Some(v), _) => {
                 // (device coordinates: the clip is moved with the shapes)
                 let mut p = painter.clone();
                 p.set_clip_rect(v.screen_rect_dev());
                 (v.safe_rect_dev(), p)
             }
-            None => (rect, painter.clone()),
+            (None, Some(_)) => (self.native_safe_rect(rect), painter.clone()),
+            (None, None) => (rect, painter.clone()),
         };
         let layer = painter.layer_id();
         let shapes_from = ctx.graphics_mut(|g| g.entry(layer).next_idx());
@@ -2941,10 +2956,7 @@ impl Game {
             && ctx.input(|i| !i.any_touches() && !i.pointer.any_down())
         {
             for (tid, _, gpos) in self.multi_touch.active_fingers() {
-                let win_pos = egui::pos2(
-                    self.viewport_rect.min.x + gpos.x,
-                    self.viewport_rect.min.y + gpos.y + mech::GUI_TOP_INSET,
-                );
+                let win_pos = self.gui_pos_to_window(gpos);
                 real_touches.push((tid, egui::TouchPhase::Cancel, win_pos));
             }
         }
@@ -3027,6 +3039,10 @@ impl Game {
                         };
                         self.multi_touch_frame_events.push((e, gpe));
                     }
+                }
+                for (id, e) in self.multi_touch.tick(t) {
+                    let gpe = self.touch_gpe.get(&id).copied().unwrap_or(false);
+                    self.multi_touch_frame_events.push((e, gpe));
                 }
                 any_took
             } else {
@@ -4130,7 +4146,7 @@ impl Game {
                 * cover
                 * if moon { mech::FX_MOON_PER_BRIGHTNESS / mech::MOON_IRRADIANCE_PER_BRIGHTNESS } else { 1.0 };
             fx.soft = g.sun_color[3] > 0.5;
-            fx.env = g.env.iter().map(|e| v3(*e)).sum::<Vec3>() / 6.0 * v3(g.sky_tint);
+            fx.env = g.env.iter().map(|e| v3(*e)).sum::<Vec3>() / 6.0;
             fx.lights.clone_from(&lights);
         }
         // The camera in the Terrain's water: Studio fogs the view toward the
@@ -4571,7 +4587,7 @@ impl Game {
         }
         let painter = ui.painter_at(rect);
         self.sync_view_draws(&ctx);
-        self.draw_world(&ctx, &painter, rect, Vec::new(), &[], started);
+        self.draw_world(&ctx, &painter, rect, Vec::new(), started);
         let gui_took = self.draw_view_gui(&ctx, &painter, rect, &resp, true);
         self.render_viewport_frames(&Default::default());
         let dt = self.fixed_dt.unwrap_or_else(|| ctx.input(|i| i.stable_dt).min(0.1));

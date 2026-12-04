@@ -200,6 +200,7 @@ fn main() {
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .expect("#rustudio_canvas is not an HtmlCanvasElement");
 
+        rustudio::studio_settings::init(true);
         rustudio_core::rustudio_settings::init(true);
         let search = web_sys::window()
             .and_then(|w| w.location().search().ok())

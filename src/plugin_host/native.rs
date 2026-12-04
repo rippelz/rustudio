@@ -182,6 +182,17 @@ pub trait NativePlugin: Any {
     /// Receives a path chosen in a file dialog requested via
     /// [`NativePluginRequest::OpenFileDialog`].
     fn on_file_dialog(&mut self, _tag: &str, _path: PathBuf, _ctx: &mut NativeHostCtx<'_>) {}
+
+    /// Receives a file's name and raw bytes chosen in a browser file dialog on
+    /// `wasm32`, requested via [`NativePluginRequest::OpenFileDialog`].
+    fn on_file_dialog_bytes(
+        &mut self,
+        _tag: &str,
+        _name: String,
+        _bytes: Vec<u8>,
+        _ctx: &mut NativeHostCtx<'_>,
+    ) {
+    }
 }
 
 /// Factory registration for one modular native plugin in the suite.
@@ -223,12 +234,25 @@ pub struct SuitePrefs {
 
 impl SuitePrefs {
     pub fn default_path() -> PathBuf {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return PathBuf::from("/web-plugins/plugin_suite.json");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         rustudio_core::paths::config()
             .join("rustudio")
             .join("plugin_suite.json")
     }
 
     pub fn load_from(path: &Path) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            return crate::plugin_store::web_fs::local_storage_get("rustudio.suite_prefs.v1")
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -236,11 +260,22 @@ impl SuitePrefs {
     }
 
     pub fn save_to(&self, path: &Path) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            if let Ok(json) = serde_json::to_string(self) {
+                let _ = crate::plugin_store::web_fs::local_storage_set("rustudio.suite_prefs.v1", &json);
+            }
+            return;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(self) {
+                let _ = std::fs::write(path, json);
+            }
         }
     }
 }

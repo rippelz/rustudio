@@ -259,12 +259,37 @@ impl<Tab> DockArea<'_, Tab> {
         );
 
         let full_tabbar_rect = tabbar_outer_rect;
-        let tabbar_outer_rect = tabbar_outer_rect - style.tab_bar.inner_margin;
+        let fill_tab_bar = {
+            let leaf = self
+                .dock_state
+                .leaf_mut(path)
+                .expect("This node must be a leaf");
+            tab_viewer
+                .fill_tab_bar(&leaf.tabs)
+                .unwrap_or(style.tab_bar.fill_tab_bar)
+        };
+        let mut tabbar_outer_rect = tabbar_outer_rect - style.tab_bar.inner_margin;
+        let bar_return_rect = tabbar_outer_rect;
+        if !fill_tab_bar {
+            let px = ui.ctx().pixels_per_point().recip();
+            ui.painter().hline(
+                tabbar_outer_rect.x_range(),
+                tabbar_outer_rect.bottom() - px,
+                (px, style.tab_bar.hline_color),
+            );
+            tabbar_outer_rect = tabbar_outer_rect
+                - egui::Margin {
+                    left: 4,
+                    right: 0,
+                    top: 2,
+                    bottom: 0,
+                };
+        }
 
         let mut available_width = tabbar_outer_rect.width();
         let scroll_bar_width = available_width;
         if available_width == 0.0 {
-            return tabbar_outer_rect;
+            return bar_return_rect;
         }
 
         // Reserve space for the buttons at the ends of the tab bar.
@@ -316,10 +341,7 @@ impl<Tab> DockArea<'_, Tab> {
             tabs_ui.set_clip_rect(clip_rect);
 
             // Desired size for tabs in "expanded" mode.
-            let prefered_width = style
-                .tab_bar
-                .fill_tab_bar
-                .then_some(available_width / (leaf.tabs.len() as f32));
+            let prefered_width = fill_tab_bar.then_some(available_width / (leaf.tabs.len() as f32));
 
             let tab_hovered = self.tabs(
                 tabs_ui,
@@ -451,7 +473,7 @@ impl<Tab> DockArea<'_, Tab> {
             fade_style,
         );
 
-        tabbar_outer_rect
+        bar_return_rect
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -497,7 +519,11 @@ impl<Tab> DockArea<'_, Tab> {
                     .get_leaf_mut()
                     .expect("This node must be a leaf");
                 let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-                let tab_style = tab_viewer.tab_style_override(&leaf.tabs[tab_index.0], &style.tab);
+                let tab_style = tab_viewer.leaf_tab_style_override(
+                    &leaf.tabs,
+                    &leaf.tabs[tab_index.0],
+                    &style.tab,
+                );
                 (
                     leaf.active == tab_index || is_being_dragged,
                     tab_viewer.title(&mut leaf.tabs[tab_index.0]),
@@ -678,9 +704,13 @@ impl<Tab> DockArea<'_, Tab> {
 
             // Paint hline below each tab unless its active (or option says otherwise).
             let leaf = self.dock_state.leaf_mut(path).unwrap();
-            let tab = &mut leaf.tabs[tab_index.0];
             let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-            let tab_style = tab_viewer.tab_style_override(tab, &style.tab);
+            let tab_style = tab_viewer.leaf_tab_style_override(
+                &leaf.tabs,
+                &leaf.tabs[tab_index.0],
+                &style.tab,
+            );
+            let tab = &mut leaf.tabs[tab_index.0];
             let tab_style = tab_style.as_ref().unwrap_or(&style.tab);
 
             if !is_active || tab_style.hline_below_active_tab_name {
@@ -1216,23 +1246,37 @@ impl<Tab> DockArea<'_, Tab> {
         fade: Option<&Style>,
     ) -> (Response, Option<Response>, Option<Response>, Option<Rect>) {
         let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-        let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
         let x_spacing = 8.0;
         let icon_gap = 5.0;
         let icon_extra = icon_size.map_or(0.0, |s| s + icon_gap);
-        let text_width = galley.size().x + icon_extra + 2.0 * x_spacing;
+        let tab_h = ui.available_height();
         let close_button_size = if show_close_button {
-            Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
+            Style::TAB_CLOSE_BUTTON_SIZE.min(tab_h)
         } else {
             0.0
         };
 
         // rustudio: the pop-out button sits just left of the close button.
         let pop_button_size = if pop_out.is_some() {
-            Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height) * 0.85
+            Style::TAB_CLOSE_BUTTON_SIZE.min(tab_h) * 0.85
         } else {
             0.0
         };
+
+        let full_label = label.text().to_owned();
+        let max_text_width = match preferred_width {
+            Some(pw) => (pw - icon_extra - 2.0 * x_spacing - close_button_size - pop_button_size)
+                .at_least(32.0),
+            None => 180.0,
+        };
+        let galley = label.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            max_text_width,
+            TextStyle::Button,
+        );
+        let elided = galley.elided;
+        let text_width = galley.size().x + icon_extra + 2.0 * x_spacing;
 
         // Compute total width of the tab bar.
         let minimum_width = tab_style
@@ -1241,10 +1285,13 @@ impl<Tab> DockArea<'_, Tab> {
             .at_least(text_width + close_button_size + pop_button_size);
         let tab_width = preferred_width.unwrap_or(0.0).at_least(minimum_width);
 
-        let (_, tab_rect) = ui.allocate_space(vec2(tab_width, ui.available_height()));
+        let (_, tab_rect) = ui.allocate_space(vec2(tab_width, tab_h));
         let mut response = ui.interact(tab_rect, id, Sense::click_and_drag());
         if ui.ctx().dragged_id().is_none() && self.draggable_tabs {
             response = response.on_hover_cursor(CursorIcon::Grab);
+        }
+        if elided && !self.show_tab_name_on_hover {
+            response = response.on_hover_text(full_label);
         }
 
         let tab_style = if focused || is_being_dragged {
@@ -1269,16 +1316,20 @@ impl<Tab> DockArea<'_, Tab> {
 
         // Draw the full tab first and then the stroke on top to avoid the stroke
         // mixing with the background color.
-        ui.painter()
-            .rect_filled(tab_rect, tab_style.corner_radius, tab_style.bg_fill);
+        if tab_style.bg_fill != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(tab_rect, tab_style.corner_radius, tab_style.bg_fill);
+        }
         let stroke_rect = rect_stroke_box(tab_rect, 1.0);
-        ui.painter().rect_stroke(
-            stroke_rect,
-            tab_style.corner_radius,
-            Stroke::new(1.0_f32, tab_style.outline_color),
-            StrokeKind::Inside,
-        );
-        if !is_being_dragged {
+        if tab_style.outline_color != Color32::TRANSPARENT {
+            ui.painter().rect_stroke(
+                stroke_rect,
+                tab_style.corner_radius,
+                Stroke::new(1.0_f32, tab_style.outline_color),
+                StrokeKind::Inside,
+            );
+        }
+        if active && !is_being_dragged && tab_style.bg_fill != Color32::TRANSPARENT {
             // Make the tab name area connect with the tab ui area.
             ui.painter().hline(
                 RangeInclusive::new(

@@ -254,6 +254,8 @@ pub struct Renderer {
     /// sampler.
     textures: HashMap<epaint::TextureId, Texture>,
     short_font_atlas: Option<Texture>,
+    #[cfg(target_arch = "wasm32")]
+    retired_textures: Vec<wgpu::Texture>,
     next_user_texture_id: u64,
     samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
 
@@ -466,6 +468,8 @@ impl Renderer {
             texture_bind_group_layout,
             textures: HashMap::default(),
             short_font_atlas: None,
+            #[cfg(target_arch = "wasm32")]
+            retired_textures: Vec::new(),
             next_user_texture_id: 0,
             samplers: HashMap::default(),
             options,
@@ -787,18 +791,34 @@ impl Renderer {
                         options: Some(image_delta.options),
                     },
                 );
-                // (the shorter atlas is freed on another thread; this frame's
-                // earlier passes using it are submitted, and wgpu waits for them)
-                if id == epaint::TextureId::default() {
-                    // A font reset returns to the smaller atlas. Retain one
-                    // allocation so that full replacement can reuse it.
-                    let previous = std::mem::replace(&mut self.short_font_atlas, old);
-                    if previous.is_some() {
-                        crate::prewarm::drop_later(previous);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    // On BrowserWebGpu, Texture::drop is a no-op and mobile
+                    // browsers have tight Jetsam caps: defer destroy by 1 frame
+                    // so the GPU copy submitted above finishes cleanly before
+                    // WebKit tears down the source texture.
+                    if let Some(old_tex) = old.and_then(|t| t.texture) {
+                        self.retired_textures.push(old_tex);
                     }
-                } else {
-                    let shorter = old.as_ref().and_then(|t| t.texture.clone()).into_iter().collect();
-                    crate::prewarm::destroy_later(shorter, old);
+                    if let Some(prev_tex) = self.short_font_atlas.take().and_then(|t| t.texture) {
+                        self.retired_textures.push(prev_tex);
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    // (the shorter atlas is freed on another thread; this frame's
+                    // earlier passes using it are submitted, and wgpu waits for them)
+                    if id == epaint::TextureId::default() {
+                        // A font reset returns to the smaller atlas. Retain one
+                        // allocation so that full replacement can reuse it.
+                        let previous = std::mem::replace(&mut self.short_font_atlas, old);
+                        if previous.is_some() {
+                            crate::prewarm::drop_later(previous);
+                        }
+                    } else {
+                        let shorter = old.as_ref().and_then(|t| t.texture.clone()).into_iter().collect();
+                        crate::prewarm::destroy_later(shorter, old);
+                    }
                 }
                 return;
             }
@@ -824,6 +844,11 @@ impl Renderer {
             let entry = self.short_font_atlas.take().expect("matching font atlas");
             queue_write_data_to_texture(entry.texture.as_ref().expect("font texture"), wgpu::Origin3d::ZERO);
             if let Some(old) = self.textures.insert(id, entry) {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(old_tex) = old.texture {
+                    self.retired_textures.push(old_tex);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 crate::prewarm::drop_later(old);
             }
             return;
@@ -964,7 +989,7 @@ impl Renderer {
                     },
                     small_size,
                 );
-                self.textures.insert(
+                let replaced = self.textures.insert(
                     id,
                     Texture {
                         texture: Some(texture),
@@ -972,6 +997,12 @@ impl Renderer {
                         options: Some(image_delta.options),
                     },
                 );
+                #[cfg(target_arch = "wasm32")]
+                if let Some(old_tex) = replaced.and_then(|t| t.texture) {
+                    self.retired_textures.push(old_tex);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = replaced;
                 return;
             }
             let origin = wgpu::Origin3d::ZERO;
@@ -1012,7 +1043,7 @@ impl Renderer {
             texture.height(),
         );
 
-        self.textures.insert(
+        let replaced = self.textures.insert(
             id,
             Texture {
                 texture: Some(texture),
@@ -1020,6 +1051,12 @@ impl Renderer {
                 options: Some(image_delta.options),
             },
         );
+        #[cfg(target_arch = "wasm32")]
+        if let Some(old_tex) = replaced.and_then(|t| t.texture) {
+            self.retired_textures.push(old_tex);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = replaced;
     }
 
     pub fn free_texture(&mut self, id: &epaint::TextureId) {
@@ -1191,6 +1228,10 @@ impl Renderer {
         screen_descriptor: &ScreenDescriptor,
     ) -> Vec<wgpu::CommandBuffer> {
         profiling::function_scope!();
+        #[cfg(target_arch = "wasm32")]
+        for tex in self.retired_textures.drain(..) {
+            tex.destroy();
+        }
         let was_failing = self.upload_failed;
         self.upload_failed = false;
 
@@ -1247,7 +1288,11 @@ impl Renderer {
                     .or_else(|| (exact < doubled).then(|| try_create_buffer(device, exact, create_index_buffer)).flatten());
                 if let Some((cap, buf)) = resized {
                     self.index_buffer.capacity = cap;
-                    self.index_buffer.buffer = buf;
+                    let old = std::mem::replace(&mut self.index_buffer.buffer, buf);
+                    #[cfg(target_arch = "wasm32")]
+                    old.destroy();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    drop(old);
                 } else {
                     if !was_failing {
                         log::error!(
@@ -1318,7 +1363,11 @@ impl Renderer {
                     .or_else(|| (exact < doubled).then(|| try_create_buffer(device, exact, create_vertex_buffer)).flatten());
                 if let Some((cap, buf)) = resized {
                     self.vertex_buffer.capacity = cap;
-                    self.vertex_buffer.buffer = buf;
+                    let old = std::mem::replace(&mut self.vertex_buffer.buffer, buf);
+                    #[cfg(target_arch = "wasm32")]
+                    old.destroy();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    drop(old);
                 } else {
                     if !was_failing {
                         log::error!(

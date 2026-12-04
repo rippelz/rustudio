@@ -60,7 +60,7 @@ pub fn window(ctx: &egui::Context, m: &mut Manage, custom: &mut CustomDevices) -
                 for b in FORMS {
                     let text = format!("     {}", tab_label(b));
                     let r = ui.selectable_label(m.tab == b, text);
-                    rustudio_engine::ti::paint(ui.painter(), egui::Rect::from_center_size(r.rect.left_center() + vec2(9.0, 0.0), vec2(12.0, 12.0)), form_icon(b), theme::TEXT);
+                    rustudio_engine::ti::paint(ui.painter(), egui::Rect::from_center_size(r.rect.left_center() + vec2(9.0, 0.0), vec2(12.0, 12.0)), form_icon(b), theme::text());
                     if r.clicked() && m.tab != b {
                         *m = Manage::new(b);
                     }
@@ -184,7 +184,7 @@ fn right_form(ui: &mut egui::Ui, m: &mut Manage, custom: &mut CustomDevices, out
     let standard = m.selected.as_deref().and_then(devices::preset).cloned();
     let Some(mut d) = m.draft.clone().or(standard.clone()) else {
         ui.add_space(150.0);
-        ui.vertical_centered(|ui| ui.label(RichText::new("Add a custom device or select a standard device.").color(theme::TEXT_DIM)));
+        ui.vertical_centered(|ui| ui.label(RichText::new("Add a custom device or select a standard device.").color(theme::text_dim())));
         return;
     };
     let editable = standard.is_none();
@@ -257,7 +257,7 @@ fn right_form(ui: &mut egui::Ui, m: &mut Manage, custom: &mut CustomDevices, out
         m.draft = Some(d.clone());
     }
     if let Some(e) = &m.error {
-        ui.colored_label(theme::ERROR, e);
+        ui.colored_label(theme::error(), e);
     }
     ui.add_space(10.0);
     // Studio's order, at the right: Apply, Cancel, Duplicate.
@@ -265,7 +265,7 @@ fn right_form(ui: &mut egui::Ui, m: &mut Manage, custom: &mut CustomDevices, out
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         duplicate = ui.button("Duplicate").clicked();
         cancel = ui.button("Cancel").clicked();
-        apply = ui.add_enabled(editable, egui::Button::new("Apply").fill(theme::ACCENT)).clicked();
+        apply = ui.add_enabled(editable, egui::Button::new("Apply").fill(theme::accent())).clicked();
     });
     if duplicate {
         let mut copy = d.clone();

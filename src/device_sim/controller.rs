@@ -141,7 +141,7 @@ pub fn panel(ui: &mut egui::Ui, sim: &DeviceSim) -> Vec<String> {
             .on_disabled_hover_text("The key map is fixed in Rustudio");
     });
     let sep = full.min.y + 39.0;
-    ui.painter().hline(full.x_range(), sep, Stroke::new(1.0, theme::DIVIDER));
+    ui.painter().hline(full.x_range(), sep, Stroke::new(1.0, theme::divider()));
     // The gamepad, centred, scaled down when the panel is narrower.
     let k = (full.width() / DESIGN_WIDTH).min(1.0);
     let origin = pos2(full.center().x - DESIGN_WIDTH * k / 2.0, full.min.y + DIAGRAM_TOP);
@@ -155,7 +155,7 @@ pub fn panel(ui: &mut egui::Ui, sim: &DeviceSim) -> Vec<String> {
     }
     let font = FontId::new(15.0 * k.max(0.7), egui::FontFamily::Name("bold".into()));
     for (text, c) in LABELS {
-        p.text(at(*c), Align2::CENTER_CENTER, *text, font.clone(), theme::TEXT);
+        p.text(at(*c), Align2::CENTER_CENTER, *text, font.clone(), theme::text());
     }
     if headset {
         vr_section(ui, full, at([0.0, 330.0]).y + 10.0);
@@ -252,7 +252,7 @@ fn draw_pad(p: &egui::Painter, at: &dyn Fn([f32; 2]) -> Pos2, k: f32, layout: Pa
 /// Studio's VR controller options for a headset, greyed: Rustudio has no VR.
 fn vr_section(ui: &mut egui::Ui, full: Rect, y: f32) {
     let r = Rect::from_min_max(pos2(full.min.x + 9.0, y), pos2(full.max.x - 9.0, full.max.y));
-    ui.painter().hline(full.x_range(), y - 4.0, Stroke::new(1.0, theme::DIVIDER));
+    ui.painter().hline(full.x_range(), y - 4.0, Stroke::new(1.0, theme::divider()));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
     c.disable();
     c.add_space(6.0);

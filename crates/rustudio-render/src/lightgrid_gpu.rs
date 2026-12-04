@@ -49,17 +49,24 @@ struct RegionCopy {
     hi: [usize; 3],
 }
 
-/// Regions written into a staging buffer, waiting to be copied.
+/// Regions written into a staging buffer (native) or packed bytes (`wasm32`,
+/// uploaded via `queue.write_texture` so `BrowserWebGpu` never leaks transient
+/// `MAP_WRITE` `GPUBuffer`s whose Rust `Drop` is a no-op).
 pub struct GridUpload {
+    #[cfg(not(target_arch = "wasm32"))]
     buffer: Option<wgpu::Buffer>,
+    #[cfg(target_arch = "wasm32")]
+    bytes: Vec<u8>,
     copies: Vec<RegionCopy>,
 }
 
 impl GridUpload {
     /// Lays `regions` out in one mapped buffer (rows padded to wgpu's copy
-    /// alignment) and fills it on the calling thread. Regions outside the
-    /// grid or whose bytes don't match their box are left out.
+    /// alignment) on native, or tightly packed CPU bytes on `wasm32`. Regions
+    /// outside the grid or whose bytes don't match their box are left out.
     pub fn new(device: &wgpu::Device, regions: &[GridRegion<'_>]) -> GridUpload {
+        #[cfg(target_arch = "wasm32")]
+        let _ = device;
         let [nx, ny, nz] = dims();
         let mut copies = Vec::with_capacity(regions.len());
         let mut used = Vec::with_capacity(regions.len());
@@ -75,51 +82,91 @@ impl GridUpload {
                 continue;
             }
             let row = w * bpp;
+            #[cfg(not(target_arch = "wasm32"))]
             let bytes_per_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+            #[cfg(target_arch = "wasm32")]
+            let bytes_per_row = row;
             copies.push(RegionCopy { texture: r.texture, offset: size, bytes_per_row: bytes_per_row as u32, lo: r.lo, hi: r.hi });
             used.push(r);
             size += (bytes_per_row * h * d) as u64;
         }
         if copies.is_empty() {
-            return GridUpload { buffer: None, copies };
-        }
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("light grid upload"),
-            size,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
-            mapped_at_creation: true,
-        });
-        {
-            let Ok(mut view) = buffer.get_mapped_range_mut(..) else {
-                return GridUpload { buffer: None, copies: Vec::new() };
+            return GridUpload {
+                #[cfg(not(target_arch = "wasm32"))]
+                buffer: None,
+                #[cfg(target_arch = "wasm32")]
+                bytes: Vec::new(),
+                copies,
             };
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut bytes = vec![0u8; size as usize];
             for (c, r) in copies.iter().zip(used) {
                 let bpp = r.texture.texel_bytes();
                 let [w, d, h] = [0, 1, 2].map(|k| r.hi[k] - r.lo[k] + 1);
                 let row = w * bpp;
                 let bpr = c.bytes_per_row as usize;
                 let at = c.offset as usize;
-                if !r.packed && w == nx && h == nz && bpr == row {
-                    // (whole layers: one run of the grid's bytes)
+                if r.packed {
+                    bytes[at..at + d * h * row].copy_from_slice(r.src);
+                    continue;
+                }
+                if w == nx && h == nz && bpr == row {
                     let from = r.lo[1] * nz * nx * bpp;
-                    view.slice(at..at + d * h * row).copy_from_slice(&r.src[from..from + d * h * row]);
+                    bytes[at..at + d * h * row].copy_from_slice(&r.src[from..from + d * h * row]);
                     continue;
                 }
                 for y in 0..d {
                     for z in 0..h {
                         let dst = at + (y * h + z) * bpr;
-                        let src = if r.packed {
-                            (y * h + z) * row
-                        } else {
-                            (((r.lo[1] + y) * nz + r.lo[2] + z) * nx + r.lo[0]) * bpp
-                        };
-                        view.slice(dst..dst + row).copy_from_slice(&r.src[src..src + row]);
+                        let src = (((r.lo[1] + y) * nz + r.lo[2] + z) * nx + r.lo[0]) * bpp;
+                        bytes[dst..dst + row].copy_from_slice(&r.src[src..src + row]);
                     }
                 }
             }
+            GridUpload { bytes, copies }
         }
-        buffer.unmap();
-        GridUpload { buffer: Some(buffer), copies }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("light grid upload"),
+                size,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: true,
+            });
+            {
+                let Ok(mut view) = buffer.get_mapped_range_mut(..) else {
+                    return GridUpload { buffer: None, copies: Vec::new() };
+                };
+                for (c, r) in copies.iter().zip(used) {
+                    let bpp = r.texture.texel_bytes();
+                    let [w, d, h] = [0, 1, 2].map(|k| r.hi[k] - r.lo[k] + 1);
+                    let row = w * bpp;
+                    let bpr = c.bytes_per_row as usize;
+                    let at = c.offset as usize;
+                    if !r.packed && w == nx && h == nz && bpr == row {
+                        // (whole layers: one run of the grid's bytes)
+                        let from = r.lo[1] * nz * nx * bpp;
+                        view.slice(at..at + d * h * row).copy_from_slice(&r.src[from..from + d * h * row]);
+                        continue;
+                    }
+                    for y in 0..d {
+                        for z in 0..h {
+                            let dst = at + (y * h + z) * bpr;
+                            let src = if r.packed {
+                                (y * h + z) * row
+                            } else {
+                                (((r.lo[1] + y) * nz + r.lo[2] + z) * nx + r.lo[0]) * bpp
+                            };
+                            view.slice(dst..dst + row).copy_from_slice(&r.src[src..src + row]);
+                        }
+                    }
+                }
+            }
+            buffer.unmap();
+            GridUpload { buffer: Some(buffer), copies }
+        }
     }
 
     /// A build's upload (lightgrid::build_grid): from scratch, both whole
@@ -150,28 +197,71 @@ impl GridUpload {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.buffer.is_none()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.buffer.is_none()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.copies.is_empty()
+        }
     }
 
-    /// Records the copies into `encoder` (the texture is X, Z, Y: rows of
-    /// X along Z, layers along Y).
-    pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder, sky: &wgpu::Texture, local: &wgpu::Texture) {
-        let Some(buffer) = &self.buffer else { return };
-        for c in &self.copies {
-            let [w, d, h] = [0, 1, 2].map(|k| (c.hi[k] - c.lo[k] + 1) as u32);
-            encoder.copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: c.offset, bytes_per_row: Some(c.bytes_per_row), rows_per_image: Some(h) },
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: if c.texture == GridTexture::Sky { sky } else { local },
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: c.lo[0] as u32, y: c.lo[2] as u32, z: c.lo[1] as u32 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
-            );
+    /// Records the copies into `encoder` (native) or writes straight to
+    /// `queue` (`wasm32`, ordered before the frame's `queue.submit`).
+    /// The texture is X, Z, Y: rows of X along Z, layers along Y.
+    pub(crate) fn encode(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        sky: &wgpu::Texture,
+        local: &wgpu::Texture,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = encoder;
+            for c in &self.copies {
+                let [w, d, h] = [0, 1, 2].map(|k| (c.hi[k] - c.lo[k] + 1) as u32);
+                let byte_len = c.bytes_per_row as usize * h as usize * d as usize;
+                let start = c.offset as usize;
+                let Some(slice) = self.bytes.get(start..start + byte_len) else { continue };
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: if c.texture == GridTexture::Sky { sky } else { local },
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: c.lo[0] as u32, y: c.lo[2] as u32, z: c.lo[1] as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    slice,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(c.bytes_per_row),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+                );
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = queue;
+            let Some(buffer) = &self.buffer else { return };
+            for c in &self.copies {
+                let [w, d, h] = [0, 1, 2].map(|k| (c.hi[k] - c.lo[k] + 1) as u32);
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer,
+                        layout: wgpu::TexelCopyBufferLayout { offset: c.offset, bytes_per_row: Some(c.bytes_per_row), rows_per_image: Some(h) },
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: if c.texture == GridTexture::Sky { sky } else { local },
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: c.lo[0] as u32, y: c.lo[2] as u32, z: c.lo[1] as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+                );
+            }
         }
     }
 }

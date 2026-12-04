@@ -165,6 +165,19 @@ pub fn plugin_placement(key: &'static str, state: &str) -> Placement {
 
 /// The row for `key` (unknown keys dock at the bottom).
 pub fn placement(key: &str) -> Placement {
+    if let Some(full_panel_id) = key.strip_prefix("addon:") {
+        const ADDON_RIGHT: &[Near] = &[TabWith("properties")];
+        const ADDON_BOTTOM: &[Near] = &[TabWith("output")];
+        let static_key = crate::addons::intern_panel_id(key);
+        let dock = crate::addons::panel_dock_for_id(full_panel_id);
+        return match dock.as_deref() {
+            Some("center") => row(static_key, "Addon Panel", Center, &[], 0.0),
+            Some("bottom") => row(static_key, "Addon Panel", Bottom, ADDON_BOTTOM, 0.28),
+            Some("left") => row(static_key, "Addon Panel", Left, &[], 0.24),
+            Some("float") => float(static_key, "Addon Panel"),
+            _ => row(static_key, "Addon Panel", Right, ADDON_RIGHT, 0.24),
+        };
+    }
     if let Some((k, state, override_key)) = crate::plugin_host::widgets_ui::slot_placement(key) {
         if let Some(pk) = override_key {
             if let Some(mut p) = PLACEMENTS.iter().copied().find(|p| p.key == pk) {
@@ -200,6 +213,7 @@ impl Tab {
             Tab::Profiler => "microprofiler",
             Tab::Script(_) => "script",
             Tab::Plugin(n) => crate::plugin_host::widgets_ui::slot_key(*n),
+            Tab::Addon(id) => crate::addons::intern_panel_tab_key(id),
         }
     }
 }
@@ -558,6 +572,9 @@ impl Popped {
     }
     /// The window title: the panel it was opened for.
     pub fn title(&self) -> String {
+        if let Some(t) = crate::addons::panel_title_for_tab_key(&self.key) {
+            return format!("{t} — rustudio");
+        }
         if let Some(t) = crate::plugin_host::widgets_ui::window_title(&self.key) {
             return t;
         }

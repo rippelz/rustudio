@@ -184,8 +184,8 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
     let fixed: f32 = cols.iter().map(|c| c.width()).sum();
     let name_w = (r.width() - fixed).max(220.0);
     // header
-    fill(ui, head, PANEL);
-    hline(ui, head.left(), head.right(), head.bottom() - 1.0, LINE);
+    fill(ui, head, crate::theme::panel());
+    hline(ui, head.left(), head.right(), head.bottom() - 1.0, crate::theme::line());
     let mut x = head.left();
     let name_hdr = match w.prefs.table_mode {
         2 => "Category",
@@ -209,29 +209,29 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
             let (rr, resp) = ui.allocate_exact_size(Vec2::new(body_r.width(), rh), Sense::click());
             let sel = w.table.selected == Some(row.key);
             if sel {
-                ui.painter().rect_filled(rr, 0.0, SEL_ROW);
+                ui.painter().rect_filled(rr, 0.0, crate::theme::sel_row());
             } else if resp.hovered() {
-                ui.painter().rect_filled(rr, 0.0, PANEL.gamma_multiply(0.6));
+                ui.painter().rect_filled(rr, 0.0, crate::theme::panel().gamma_multiply(0.6));
             }
-            hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, LINE2);
+            hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, crate::theme::line2());
             let p = ui.painter();
             let cy = rr.center().y;
             let mut x = rr.left() + 10.0 + row.depth as f32 * 18.0;
             if let Some(open) = row.twisty {
-                p.text(Pos2::new(x + 3.0, cy), Align2::LEFT_CENTER, if open { "▾" } else { "▸" }, small(), FAINT);
+                p.text(Pos2::new(x + 3.0, cy), Align2::LEFT_CENTER, if open { "▾" } else { "▸" }, small(), crate::theme::faint());
                 let tw = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(rh));
                 if resp.clicked() && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| tw.contains(p)) {
                     toggle = Some((row.key, !open));
                 }
             }
             x += 14.0;
-            let color = if row.thread_row { FAINT } else { w.prefs.style.cat_color(row.cat) };
+            let color = if row.thread_row { crate::theme::faint() } else { w.prefs.style.cat_color(row.cat) };
             if !row.thread_row || w.prefs.table_mode == 2 {
-                swatch(ui, Pos2::new(x, cy - 5.0), if row.cat == Cat::Wait || row.cat == Cat::Frame { NEUTRAL_BAR } else { color });
+                swatch(ui, Pos2::new(x, cy - 5.0), if row.cat == Cat::Wait || row.cat == Cat::Frame { crate::theme::neutral_bar() } else { color });
                 x += 15.0;
             }
             let name_clip = p.with_clip_rect(Rect::from_min_max(rr.left_top(), Pos2::new(rr.left() + name_w - 8.0, rr.bottom())));
-            name_clip.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &row.name, body(), if row.thread_row { MUTED } else { TEXT });
+            name_clip.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &row.name, body(), if row.thread_row { crate::theme::muted() } else { crate::theme::text() });
             let mut cx = rr.left() + name_w;
             for col in &cols {
                 let cr = Rect::from_min_size(Pos2::new(cx, rr.top()), Vec2::new(col.width(), rh));
@@ -249,7 +249,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture, live: boo
         }
     });
     if rows.is_empty() {
-        ui.painter().text(body_r.center(), Align2::CENTER_CENTER, if w.table.filter.is_empty() { "Nothing recorded in this range" } else { "Nothing matches the filter" }, body(), FAINT);
+        ui.painter().text(body_r.center(), Align2::CENTER_CENTER, if w.table.filter.is_empty() { "Nothing recorded in this range" } else { "Nothing matches the filter" }, body(), crate::theme::faint());
     }
     if let Some((k, open)) = toggle {
         if open {
@@ -272,7 +272,7 @@ fn header_cell(w: &mut ProfilerWindow, ui: &mut Ui, r: Rect, title: &str, col: O
     let sorted = w.table.sort.0 == col;
     let arrow = if sorted { if w.table.sort.1 { " ↓" } else { " ↑" } } else { "" };
     let text = format!("{title}{arrow}");
-    let color = if resp.hovered() || sorted { TEXT } else { MUTED };
+    let color = if resp.hovered() || sorted { crate::theme::text() } else { crate::theme::muted() };
     let font = egui::FontId::proportional(11.5);
     if left {
         ui.painter().text(Pos2::new(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, text, font, color);
@@ -322,7 +322,7 @@ fn cell(w: &ProfilerWindow, ui: &Ui, r: Rect, col: Col, row: &Row, c: &Cached, i
     let text = match col {
         Col::Category => {
             if !row.thread_row {
-                p.text(Pos2::new(r.left() + 10.0, cy), Align2::LEFT_CENTER, row.cat.name(), body(), MUTED);
+                p.text(Pos2::new(r.left() + 10.0, cy), Align2::LEFT_CENTER, row.cat.name(), body(), crate::theme::muted());
             }
             return;
         }
@@ -346,9 +346,9 @@ fn cell(w: &ProfilerWindow, ui: &Ui, r: Rect, col: Col, row: &Row, c: &Cached, i
         Col::Pct => {
             let pct = if sum { row.stats.incl_ns as f64 * 100.0 / c.span.max(1) as f64 } else { v };
             let bw = (pct / 100.0 * 120.0).clamp(0.0, 120.0) as f32;
-            let color = if row.thread_row { FAINT } else if matches!(row.cat, Cat::Wait | Cat::Frame) { NEUTRAL_BAR.gamma_multiply(1.6) } else { w.prefs.style.cat_color(row.cat) };
+            let color = if row.thread_row { crate::theme::faint() } else if matches!(row.cat, Cat::Wait | Cat::Frame) { crate::theme::neutral_bar().gamma_multiply(1.6) } else { w.prefs.style.cat_color(row.cat) };
             p.rect_filled(Rect::from_min_size(Pos2::new(r.left() + 10.0, cy - 3.0), Vec2::new(bw.max(2.0), 6.0)), 3.0, color);
-            p.text(Pos2::new(r.left() + 16.0 + bw, cy), Align2::LEFT_CENTER, format!("{pct:.1} %"), mono(), TEXT);
+            p.text(Pos2::new(r.left() + 16.0 + bw, cy), Align2::LEFT_CENTER, format!("{pct:.1} %"), mono(), crate::theme::text());
             return;
         }
         Col::Total | Col::SelfT => {
@@ -359,7 +359,7 @@ fn cell(w: &ProfilerWindow, ui: &Ui, r: Rect, col: Col, row: &Row, c: &Cached, i
             }
         }
     };
-    p.text(Pos2::new(r.right() - 10.0, cy), Align2::RIGHT_CENTER, text, mono(), TEXT);
+    p.text(Pos2::new(r.right() - 10.0, cy), Align2::RIGHT_CENTER, text, mono(), crate::theme::text());
 }
 
 fn rows(w: &ProfilerWindow, cap: &Capture, c: &Cached) -> Vec<Row> {
@@ -464,7 +464,7 @@ fn rows(w: &ProfilerWindow, cap: &Capture, c: &Cached) -> Vec<Row> {
 }
 
 fn subbar(w: &mut ProfilerWindow, ui: &mut Ui, r: Rect, cap: &Capture, two_rows: bool) {
-    hline(ui, r.left(), r.right(), r.bottom() - 1.0, LINE2);
+    hline(ui, r.left(), r.right(), r.bottom() - 1.0, crate::theme::line2());
     let row1 = Rect::from_min_size(r.left_top(), Vec2::new(r.width(), SUBBAR_H));
     let row2 = if two_rows { Rect::from_min_max(Pos2::new(r.left(), row1.bottom() - 8.0), r.right_bottom()) } else { row1 };
     let mut c = crate::region(ui, row1.shrink2(Vec2::new(10.0, 0.0)), "table-bar");
@@ -512,7 +512,7 @@ fn subbar(w: &mut ProfilerWindow, ui: &mut Ui, r: Rect, cap: &Capture, two_rows:
                 w.table.columns_menu = false;
             }
             w.table.menu_anchor[0] = tr.rect.left_bottom();
-            ui.label(egui::RichText::new("Thread").font(body()).color(MUTED));
+            ui.label(egui::RichText::new("Thread").font(body()).color(crate::theme::muted()));
         });
     });
     let _ = cap;
@@ -529,9 +529,9 @@ fn menus(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
                 let on = w.table.thread == n;
                 let (rr, resp) = ui.allocate_exact_size(Vec2::new(220.0, 26.0), Sense::click());
                 if resp.hovered() || on {
-                    ui.painter().rect_filled(rr, 3.0, if on { SEG_ON } else { PANEL2 });
+                    ui.painter().rect_filled(rr, 3.0, if on { crate::theme::seg_on() } else { crate::theme::panel2() });
                 }
-                ui.painter().text(Pos2::new(rr.left() + 8.0, rr.center().y), Align2::LEFT_CENTER, label, body(), TEXT);
+                ui.painter().text(Pos2::new(rr.left() + 8.0, rr.center().y), Align2::LEFT_CENTER, label, body(), crate::theme::text());
                 if resp.clicked() {
                     pick = Some(n);
                 }
@@ -570,7 +570,7 @@ fn menus(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
 fn popup(ui: &mut Ui, id: &str, anchor: Pos2, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
     let at = Pos2::new((anchor.x).min(ui.ctx().content_rect().right() - width - 24.0), anchor.y + 4.0);
     let r = egui::Area::new(ui.id().with(("popup", id))).fade_in(false).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(POP_BG).stroke(egui::Stroke::new(1.0, POP_LINE)).corner_radius(5).inner_margin(8).show(ui, |ui| {
+        egui::Frame::new().fill(crate::theme::pop_bg()).stroke(egui::Stroke::new(1.0, crate::theme::pop_line())).corner_radius(5).inner_margin(8).show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.0;
             add(ui);

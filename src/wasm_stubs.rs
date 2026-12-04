@@ -21,7 +21,23 @@ pub mod native_loop {
 }
 
 pub mod studio_hooks {
-    pub fn install() {}
+    use std::sync::Once;
+
+    pub fn install() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            crate::plugin_host::api::install_domain();
+            crate::studio_settings::install_hooks();
+            crate::game::install_output_limit(|| {
+                crate::studio_settings::studio("Maximum Output Lines", 5000.0)
+            });
+        });
+    }
+
+    pub fn new_runtime() -> Result<rustudio_engine::runtime::Runtime, String> {
+        install();
+        rustudio_engine::runtime::Runtime::new()
+    }
 }
 
 pub mod frame_watchdog {
@@ -267,6 +283,19 @@ pub mod cloud_ui {
         pub last_activity: Instant,
     }
 
+    pub(crate) const MAX_AUTO_RECONNECT_ATTEMPTS: u8 = 3;
+
+    pub(crate) struct LiveReconnect {
+        pub universe: u64,
+        pub place: u64,
+        pub origin: Option<CloudOrigin>,
+        pub doc_id: u64,
+        pub disconnect_revision: u64,
+        pub attempt: u8,
+        pub next_at: Instant,
+        pub in_flight: bool,
+    }
+
     pub(crate) enum CloudOpenMsg {
         Opened {
             origin: CloudOrigin,
@@ -293,6 +322,7 @@ pub mod cloud_ui {
         pub join: Option<crate::join_ui::JoinProgress>,
         pub(crate) live: Option<LiveView>,
         pub(crate) live_origin: Option<CloudOrigin>,
+        pub(crate) live_reconnect: Option<LiveReconnect>,
         pub(crate) tc_confirm: Option<CloudOrigin>,
         pub(crate) tc_dont_show_again: bool,
         pub(crate) tc_risk_accepted: bool,
@@ -346,6 +376,7 @@ pub mod cloud_ui {
                 join: None,
                 live: None,
                 live_origin: None,
+                live_reconnect: None,
                 tc_confirm: None,
                 tc_dont_show_again: accepted,
                 tc_risk_accepted: accepted,
@@ -498,6 +529,7 @@ pub mod cloud_ui {
         pub fn drop_live(&mut self) {
             self.live = None;
             self.live_origin = None;
+            self.live_reconnect = None;
             self.collaborator_labels.clear();
         }
         pub fn cancel_open(&mut self) {
@@ -565,343 +597,6 @@ pub mod ui_shots {
     }
 }
 
-pub mod plugin_host {
-    use std::collections::HashSet;
-    use rbx_dom_weak::types::Ref;
-
-    pub use rustudio_engine::runtime::domains::plugin_api::PluginId;
-
-    #[derive(Clone, Debug)]
-    pub enum PluginSource {
-        Native(String),
-    }
-
-    #[derive(Clone, Debug)]
-    pub struct PluginInfo {
-        pub id: PluginId,
-        pub name: String,
-        pub source: PluginSource,
-        pub running: bool,
-        pub errors: Vec<String>,
-    }
-
-    pub struct DummyRt {
-        pub lua: (),
-    }
-
-    #[derive(Clone, Debug, Default)]
-    pub struct BuiltinButton {
-        pub icon: String,
-        pub active: bool,
-        pub enabled: bool,
-    }
-
-    pub struct PluginHost {
-        native: crate::plugin_host::native::NativePluginHost,
-        next: u32,
-    }
-
-    impl Default for PluginHost {
-        fn default() -> Self {
-            Self {
-                native: crate::plugin_host::native::NativePluginHost::default(),
-                next: 1,
-            }
-        }
-    }
-
-    impl PluginHost {
-        pub fn set_repaint_context(&mut self, _ctx: egui::Context) {}
-        pub fn has_active_mouse(&self) -> bool {
-            false
-        }
-        pub fn wants_keyboard(&self) -> bool {
-            false
-        }
-        pub fn selected_ribbon_tool(&self) -> Option<&str> {
-            None
-        }
-        pub fn active_plugin(&self) -> Option<PluginId> {
-            None
-        }
-        pub fn deactivate_all(&mut self) {}
-        pub fn loaded_ids(&self) -> HashSet<String> {
-            HashSet::new()
-        }
-        pub fn alloc_id(&mut self) -> PluginId {
-            let id = PluginId(self.next);
-            self.next += 1;
-            id
-        }
-        pub fn native(&self) -> &crate::plugin_host::native::NativePluginHost {
-            &self.native
-        }
-        pub fn native_mut(&mut self) -> &mut crate::plugin_host::native::NativePluginHost {
-            &mut self.native
-        }
-        pub fn register_native_factory(&mut self, entry: crate::plugin_host::native::NativePluginEntry) {
-            self.native.register_factory(entry);
-        }
-        pub fn load_native(&mut self, native_id: &str) -> Result<PluginId, String> {
-            let next = &mut self.next;
-            self.native.load(native_id, || {
-                let id = PluginId(*next);
-                *next += 1;
-                id
-            })
-        }
-        pub fn unload_native(
-            &mut self,
-            native_id: &str,
-            ctx: Option<&mut crate::plugin_host::native::NativeHostCtx<'_>>,
-        ) -> bool {
-            self.native.unload(native_id, ctx)
-        }
-        pub fn sync_native_builtins(
-            &mut self,
-            choices: rustudio_core::rustudio_settings::BuiltinToolChoices,
-            ctx: Option<&mut crate::plugin_host::native::NativeHostCtx<'_>>,
-        ) {
-            let next = &mut self.next;
-            self.native.sync_builtin_choices(
-                choices,
-                || {
-                    let id = PluginId(*next);
-                    *next += 1;
-                    id
-                },
-                ctx,
-            );
-        }
-        pub fn native_plugin<T: crate::plugin_host::native::NativePlugin>(&self, native_id: &str) -> Option<&T> {
-            self.native.get::<T>(native_id)
-        }
-        pub fn native_plugin_mut<T: crate::plugin_host::native::NativePlugin>(&mut self, native_id: &str) -> Option<&mut T> {
-            self.native.get_mut::<T>(native_id)
-        }
-        pub fn script_opened(&mut self, _r: Ref) {}
-        pub fn script_closed(&mut self, _r: Ref) {}
-        pub fn script_changed(&mut self, _r: Ref) {}
-        pub fn replace_builtins(&mut self, _choices: rustudio_core::rustudio_settings::BuiltinToolChoices) {}
-        pub fn wake_plugin_by_name(&mut self, _name: &str) {}
-        pub fn needs_idle_tick(&self) -> bool {
-            false
-        }
-        pub fn with_edit<F, R>(&mut self, _doc: &mut rustudio_core::doc::Document, _f: F) -> Option<R>
-        where
-            F: FnOnce(&mut DummyRt) -> R,
-        {
-            None
-        }
-    }
-
-    pub mod api {
-        pub mod script_editor {
-            use rbx_dom_weak::types::Ref;
-            pub fn has_callbacks(_lua: &()) -> (bool, bool) {
-                (false, false)
-            }
-            pub fn autocomplete(_lua: &(), _r: Ref, _line: i64, _ch: i64) -> Result<Vec<(String, String)>, ()> {
-                Ok(Vec::new())
-            }
-            pub fn analyze(_lua: &(), _r: Ref) -> Result<Vec<(i64, String)>, ()> {
-                Ok(Vec::new())
-            }
-        }
-    }
-
-    pub mod script_docs {
-        use rbx_dom_weak::types::Ref;
-
-        pub fn sync_tabs(_tabs: &[Ref]) {}
-        pub fn set_active(_r: Option<Ref>) {}
-        pub fn is_open(_r: Ref) -> bool {
-            false
-        }
-        pub fn open(_r: Ref, _src: Option<&str>, _show: bool) {}
-        pub fn pos_of(text: &str, idx: usize) -> (i64, i64) {
-            let mut line = 1i64;
-            let mut col = 1i64;
-            for (i, ch) in text.chars().enumerate() {
-                if i >= idx {
-                    break;
-                }
-                if ch == '\n' {
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-            }
-            (line, col)
-        }
-        pub fn index_of(text: &str, want_line: i64, want_col: i64) -> usize {
-            let mut line = 1i64;
-            let mut col = 1i64;
-            for (i, ch) in text.chars().enumerate() {
-                if line == want_line && col == want_col {
-                    return i;
-                }
-                if ch == '\n' {
-                    if line == want_line {
-                        return i;
-                    }
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-            }
-            text.chars().count()
-        }
-        pub fn set_selection(_r: Ref, _sel: (i64, i64, i64, i64), _focused: bool) {}
-        pub fn take_selection_request(_r: Ref) -> Option<(i64, i64, i64, i64)> {
-            None
-        }
-        pub fn diff(_old: &str, _new: &str) -> Option<()> {
-            None
-        }
-        pub fn changed(_r: Ref, _changes: Vec<()>) {}
-    }
-
-    pub mod builtin_lazy {
-        pub const ATTACHMENT_MENU_ITEMS: &[(&str, &str)] = &[];
-        pub const CONSTRAINT_MENU_ITEMS: &[Option<(&str, &str)>] = &[];
-    }
-
-    pub mod ui_ribbon {
-        #[derive(Default)]
-        pub struct ShortcutsUi {
-            pub open: bool,
-        }
-
-        #[derive(Default)]
-        pub struct PluginUi {
-            pub shortcuts: ShortcutsUi,
-        }
-    }
-
-    pub mod widgets_ui {
-        use std::collections::HashMap;
-        use std::path::PathBuf;
-        use rbx_dom_weak::types::Ref;
-
-        #[derive(Default)]
-        pub struct PluginUi {
-            pub press_taken: bool,
-        }
-
-        impl PluginUi {
-            pub fn has_text_focus(&self) -> bool {
-                false
-            }
-            pub fn collect_viewport_frames(&self, _out: &mut std::collections::HashSet<Ref>) {}
-            pub fn collect_vf_requests(
-                &self,
-                _doc: &rustudio_core::doc::Document,
-                _out: &mut HashMap<Ref, rustudio_render::render::vf::Request>,
-            ) {
-            }
-            pub fn vf_size_of(&self, _r: Ref) -> Option<[u32; 2]> {
-                None
-            }
-            pub fn set_vf_textures<F>(&mut self, _f: F)
-            where
-                F: Fn(Ref) -> Option<(egui::TextureId, [u32; 2])>,
-            {
-            }
-        }
-
-        pub fn set_persist_dir(_dir: Option<PathBuf>) {}
-        pub fn on_exit() {}
-        pub fn float_size(_tab: &crate::app::Tab) -> Option<[f32; 2]> {
-            None
-        }
-        pub fn set_dock_area(_rect: egui::Rect) {}
-        pub fn is_studio_placed_plugin_tab(_tab: &crate::app::Tab) -> bool {
-            false
-        }
-        pub fn window_title(_key: &str) -> Option<String> {
-            None
-        }
-        pub fn slot_placement(_key: &str) -> Option<(&'static str, String, Option<&'static str>)> {
-            None
-        }
-        pub fn slot_key(_n: u32) -> &'static str {
-            "plugin"
-        }
-    }
-}
-
-pub mod plugin_store {
-    use std::path::PathBuf;
-
-    pub fn default_root() -> PathBuf {
-        PathBuf::new()
-    }
-
-    pub fn default_plugins_dir() -> PathBuf {
-        PathBuf::new()
-    }
-
-    pub struct Store {
-        pub plugins_dir: PathBuf,
-    }
-
-    impl Store {
-        pub fn open(_root: PathBuf, dir: PathBuf, _uid: u64) -> Self {
-            Self { plugins_dir: dir }
-        }
-        pub fn ensure_plugins_dir(&self) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn local_save_path(&self, name: &str, ext: &str) -> PathBuf {
-            PathBuf::from(format!("{name}.{ext}"))
-        }
-    }
-
-    pub mod runtime {
-        #[derive(Default)]
-        pub struct HostBridge;
-    }
-
-    pub mod ui {
-        #[derive(Default)]
-        pub struct ManagerUi {
-            pub open: bool,
-            pub find: bool,
-            pub query: String,
-            pub perms_page: Option<String>,
-        }
-
-        pub fn open_plugins_folder(_mgr: &mut super::manager::PluginManager) {}
-    }
-
-    pub mod manager {
-        pub struct PluginManager {
-            pub open: bool,
-            pub ui: super::ui::ManagerUi,
-            pub store: super::Store,
-        }
-
-        impl PluginManager {
-            pub fn new(store: super::Store, _bridge: Box<super::runtime::HostBridge>) -> Self {
-                Self {
-                    open: false,
-                    ui: Default::default(),
-                    store,
-                }
-            }
-            pub fn on_place_opened(&mut self) {}
-            pub fn search(&mut self, _client: Option<rustudio_core::assets::SharedClient>, _q: String) {}
-            pub fn set_enabled(&mut self, _client: Option<rustudio_core::assets::SharedClient>, _id: &str, _on: bool) {}
-            pub fn save_local(&mut self, _path: &std::path::Path, _bytes: &[u8]) -> Result<(), String> {
-                Err("Local plugins are not supported in browser yet".into())
-            }
-        }
-    }
-}
-
 fn live_source_text(value: &rustudio_net::replicator::PropValue) -> Option<String> {
     use rustudio_net::replicator::PropValue as P;
     match value {
@@ -955,32 +650,84 @@ fn persist_tc_warning_accepted_web() {
     }
 }
 
+fn page_is_hidden_web() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden())
+}
+
+fn auto_reconnect_backoff(attempt: u8) -> rustudio_core::time::Duration {
+    let ms = match attempt {
+        0 => 1500,
+        1 => 4000,
+        _ => 8000,
+    };
+    rustudio_core::time::Duration::from_millis(ms)
+}
+
 impl Editor {
     pub fn open_team_create(&mut self, universe: u64, place: u64) {
+        self.open_team_create_inner(universe, place, false);
+    }
+
+    fn handle_auto_reconnect_failure(&mut self, reason: &str) {
+        let Some(rec) = self.cloud.live_reconnect.as_mut() else {
+            return;
+        };
+        rec.in_flight = false;
+        self.cloud.join = None;
+        self.cloud.open_error = None;
+        if rec.attempt < cloud_ui::MAX_AUTO_RECONNECT_ATTEMPTS {
+            let delay = auto_reconnect_backoff(rec.attempt);
+            rec.next_at = rustudio_core::time::Instant::now() + delay;
+            let attempt = rec.attempt;
+            log::warn!(
+                "Team Create (web) auto-reconnect attempt {attempt}/{} failed ({reason}); retrying in {}ms",
+                cloud_ui::MAX_AUTO_RECONNECT_ATTEMPTS,
+                delay.as_millis()
+            );
+        } else {
+            self.cloud.live_reconnect = None;
+            self.warn(format!(
+                "Team Create could not reconnect after {} attempts: {reason}",
+                cloud_ui::MAX_AUTO_RECONNECT_ATTEMPTS
+            ));
+        }
+    }
+
+    fn open_team_create_inner(&mut self, universe: u64, place: u64, auto_reconnect: bool) {
+        let saved_reconnect = if auto_reconnect {
+            self.cloud.live_reconnect.take()
+        } else {
+            None
+        };
         let pending_origin = self
             .cloud
             .live_origin
             .take()
             .filter(|o| o.place_id == place && (o.universe_id == 0 || o.universe_id == universe));
         self.cloud.drop_live();
+        self.cloud.live_reconnect = saved_reconnect;
         self.cloud.open_error = None;
-        let j = self
-            .cloud
-            .join
-            .get_or_insert_with(|| crate::join_ui::JoinProgress::new(place));
-        if j.place != place {
-            *j = crate::join_ui::JoinProgress::new(place);
-        }
-        if j.universe == 0 {
-            let name = pending_origin
-                .as_ref()
-                .map(|o| o.name.as_str())
-                .unwrap_or("");
-            let exp = pending_origin
-                .as_ref()
-                .map(|o| o.experience.as_str())
-                .unwrap_or("");
-            j.found(universe, name, exp);
+        if !auto_reconnect {
+            let j = self
+                .cloud
+                .join
+                .get_or_insert_with(|| crate::join_ui::JoinProgress::new(place));
+            if j.place != place {
+                *j = crate::join_ui::JoinProgress::new(place);
+            }
+            if j.universe == 0 {
+                let name = pending_origin
+                    .as_ref()
+                    .map(|o| o.name.as_str())
+                    .unwrap_or("");
+                let exp = pending_origin
+                    .as_ref()
+                    .map(|o| o.experience.as_str())
+                    .unwrap_or("");
+                j.found(universe, name, exp);
+            }
         }
         match rustudio_net::live::LiveSession::connect(universe, place) {
             Ok(session) => {
@@ -1028,11 +775,15 @@ impl Editor {
             }
             Err(e) => {
                 let msg = e.to_string();
-                if let Some(j) = self.cloud.join.as_mut() {
-                    j.fail(msg.clone());
+                if auto_reconnect {
+                    self.handle_auto_reconnect_failure(&msg);
+                } else {
+                    if let Some(j) = self.cloud.join.as_mut() {
+                        j.fail(msg.clone());
+                    }
+                    self.cloud.open_error = Some(msg.clone());
+                    self.error(format!("Team Create: {msg}"));
                 }
-                self.cloud.open_error = Some(msg.clone());
-                self.error(format!("Team Create: {msg}"));
             }
         }
     }
@@ -1511,8 +1262,16 @@ impl Editor {
     fn poll_live_web(&mut self, ctx: &egui::Context) {
         self.game.extra_adorn.clear();
         self.game.extra_highlights.clear();
+        // The editor's own 3D overlays for this frame (attachments, bones,
+        // welds, constraints; Team Create cameras add theirs below).
+        if !self.game.is_playing() && !self.clean_view {
+            self.collect_attachment_gizmos();
+        } else {
+            self.adorn_picks.clear();
+        }
         self.cloud.collaborator_labels.clear();
         let Some(mut live) = self.cloud.live.take() else {
+            self.poll_live_reconnect_web(ctx);
             return;
         };
         if let Some(live_doc) = live.document_id {
@@ -1526,6 +1285,28 @@ impl Editor {
                 }
                 return;
             }
+        } else if let Some(rec) = &self.cloud.live_reconnect {
+            // An auto-reconnect is in flight for `rec.doc_id`.
+            if self.game.is_playing() {
+                if self.game.play_saved_doc().is_some_and(|d| d.id == rec.doc_id) {
+                    self.cloud.live = Some(live);
+                    return;
+                }
+                self.cloud.live_reconnect = None;
+                return;
+            }
+            if self.game.doc.id != rec.doc_id {
+                self.cloud.live_reconnect = None;
+                return;
+            }
+            if self.game.doc.revision != rec.disconnect_revision {
+                self.cloud.live_reconnect = None;
+                self.warn("Team Create auto-reconnect cancelled to preserve your local edits.");
+                return;
+            }
+        } else if self.game.is_playing() {
+            self.cloud.live = Some(live);
+            return;
         }
 
         // 1. Plan and transmit local edits from the change journal.
@@ -2363,7 +2144,9 @@ impl Editor {
                 }
                 LiveEvent::Ready => {
                     self.cloud.join = None;
+                    let was_reconnect = self.cloud.live_reconnect.take().is_some();
                     if live.document_id.is_none() {
+                        let saved_cam = was_reconnect.then(|| self.game.cam.clone());
                         let dom = std::mem::replace(
                             live.model.dom_mut(),
                             rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel")),
@@ -2382,6 +2165,9 @@ impl Editor {
                             self.cloud.cache.remember_recent(origin);
                         }
                         self.set_document(document);
+                        if let Some(cam) = saved_cam {
+                            self.game.cam = cam;
+                        }
                         live.document_id = Some(self.game.doc.id);
                         self.game.doc.marks_for(rustudio_core::doc::Reader::TeamCreate);
                         Self::sync_live_peers_from_dom(&self.game.doc.dom, &mut live);
@@ -2437,7 +2223,8 @@ impl Editor {
                         Self::send_collab_status(&mut live, 1);
                         self.cloud.open = false;
                         self.info(format!(
-                            "Joined live Team Create place {}: {} instances",
+                            "{} live Team Create place {}: {} instances",
+                            if was_reconnect { "Reconnected to" } else { "Joined" },
                             live.place,
                             live.model.instance_count()
                         ));
@@ -2473,6 +2260,14 @@ impl Editor {
                 LiveEvent::Notice(msg) => self.warn(format!("Team Create: {msg}")),
                 LiveEvent::Error(e) => {
                     self.fail_live_save(&mut live, format!("Team Create disconnected during save: {e}"));
+                    if live.document_id.is_none()
+                        && self.cloud.live_reconnect.as_ref().is_some_and(|r| r.in_flight)
+                    {
+                        self.handle_auto_reconnect_failure(&e);
+                        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                        keep = false;
+                        break;
+                    }
                     if live.document_id.is_none() {
                         if let Some(j) = self.cloud.join.as_mut() {
                             j.fail(e.clone());
@@ -2485,12 +2280,43 @@ impl Editor {
                 }
                 LiveEvent::Disconnected(e) => {
                     self.fail_live_save(&mut live, format!("Team Create disconnected during save: {e}"));
+                    if live.document_id.is_none()
+                        && self.cloud.live_reconnect.as_ref().is_some_and(|r| r.in_flight)
+                    {
+                        self.handle_auto_reconnect_failure(&e);
+                        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                        keep = false;
+                        break;
+                    }
                     if live.document_id.is_none() {
                         if let Some(j) = self.cloud.join.as_mut() {
                             j.fail(e.clone());
                         }
                     }
-                    self.warn(format!("Team Create disconnected: {e}"));
+                    let can_auto_reconnect = live.document_id == Some(self.game.doc.id)
+                        && !live.drafts.has_unsubmitted()
+                        && live.script_commits.is_empty()
+                        && !live.sync_failed
+                        && live.unsynced.is_empty();
+                    if can_auto_reconnect {
+                        self.cloud.live_reconnect = Some(cloud_ui::LiveReconnect {
+                            universe: live.universe,
+                            place: live.place,
+                            origin: live.origin.clone(),
+                            doc_id: self.game.doc.id,
+                            disconnect_revision: self.game.doc.revision,
+                            attempt: 0,
+                            next_at: rustudio_core::time::Instant::now()
+                                + auto_reconnect_backoff(0),
+                            in_flight: false,
+                        });
+                        self.warn(format!(
+                            "Team Create disconnected ({e}); reconnecting automatically..."
+                        ));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                    } else {
+                        self.warn(format!("Team Create disconnected: {e}"));
+                    }
                     keep = false;
                     break;
                 }
@@ -2616,6 +2442,58 @@ impl Editor {
             self.cloud.live = Some(live);
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+
+    fn poll_live_reconnect_web(&mut self, ctx: &egui::Context) {
+        let Some(rec) = self.cloud.live_reconnect.as_mut() else {
+            return;
+        };
+        let play_saved_matches = self
+            .game
+            .play_saved_doc()
+            .is_some_and(|d| d.id == rec.doc_id);
+        if self.game.doc.id != rec.doc_id && !play_saved_matches {
+            self.cloud.live_reconnect = None;
+            return;
+        }
+        let edit_doc = self
+            .game
+            .play_saved_doc()
+            .filter(|d| d.id == rec.doc_id)
+            .unwrap_or(&self.game.doc);
+        if edit_doc.revision != rec.disconnect_revision {
+            self.cloud.live_reconnect = None;
+            self.warn("Team Create auto-reconnect paused to keep your local edits.");
+            return;
+        }
+        if self.game.is_playing() || page_is_hidden_web() {
+            // Wait until the tab is foregrounded and Play has stopped, then give
+            // the mobile network stack a brief moment to settle before reconnecting.
+            rec.next_at = rustudio_core::time::Instant::now()
+                + rustudio_core::time::Duration::from_millis(1200);
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            return;
+        }
+        let now = rustudio_core::time::Instant::now();
+        if now < rec.next_at {
+            let wait = (rec.next_at - now)
+                .min(rustudio_core::time::Duration::from_millis(500));
+            ctx.request_repaint_after(std::time::Duration::from_millis(wait.as_millis().max(16) as u64));
+            return;
+        }
+        rec.attempt = rec.attempt.saturating_add(1);
+        rec.in_flight = true;
+        let attempt = rec.attempt;
+        let universe = rec.universe;
+        let place = rec.place;
+        let origin = rec.origin.clone();
+        log::info!(
+            "Team Create (web) auto-reconnect attempt {attempt}/{} (place={place}, universe={universe})",
+            cloud_ui::MAX_AUTO_RECONNECT_ATTEMPTS
+        );
+        self.cloud.live_origin = origin;
+        self.open_team_create_inner(universe, place, true);
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
     /// Rebuild `live.collaborators`, `live.players`, and `live.own_player` strictly
@@ -2779,6 +2657,8 @@ impl Editor {
                         fill: [color[0], color[1], color[2], 0.25],
                         outline: [color[0], color[1], color[2], 1.0],
                         on_top: false,
+                        outline_px: 0.0,
+                        include_invisible: false,
                     });
                 }
             };
@@ -3097,8 +2977,12 @@ impl Editor {
             .clone()
             .or_else(|| self.game.doc.cloud.clone())
         {
-            self.begin_team_create_join(origin);
+            self.request(crate::app::PendingAction::JoinTeamCreate(origin));
         }
+    }
+
+    pub(crate) fn reconnect_team_create(&mut self, universe: u64, place: u64) {
+        self.open_team_create(universe, place);
     }
 
     pub fn studio_data_collab_editing_enabled(&self) -> bool {
@@ -3301,7 +3185,7 @@ impl Editor {
                         "Team Create is on for this experience. Reopen the live session to merge current changes.",
                     )
                     .small()
-                    .color(rustudio_engine::theme::WARN),
+                    .color(rustudio_engine::theme::warn()),
                 );
             }
             ui.horizontal(|ui| {
@@ -3470,6 +3354,34 @@ impl Editor {
             .as_ref()
             .filter(|l| self.matches_live_doc(l.document_id))
         else {
+            if let Some(rec) = self
+                .cloud
+                .live_reconnect
+                .as_ref()
+                .filter(|r| self.matches_live_doc(Some(r.doc_id)))
+            {
+                let mut cancel = false;
+                let attempt = rec.attempt;
+                ui.horizontal(|ui| {
+                    let label = if attempt > 0 {
+                        format!("● Reconnecting ({attempt}/{})...", cloud_ui::MAX_AUTO_RECONNECT_ATTEMPTS)
+                    } else {
+                        "● Reconnecting...".into()
+                    };
+                    ui.label(
+                        egui::RichText::new(label)
+                            .color(rustudio_engine::theme::warn())
+                            .strong(),
+                    );
+                    if ui.small_button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+                if cancel {
+                    self.cloud.drop_live();
+                    self.info("Cancelled Team Create reconnect");
+                }
+            }
             return;
         };
         let live_dom = self
@@ -3484,7 +3396,7 @@ impl Editor {
         let mut disconnect = false;
         ui.horizontal(|ui| {
             let dot = if live.sync_failed || unsynced > 0 {
-                rustudio_engine::theme::WARN
+                rustudio_engine::theme::warn()
             } else {
                 egui::Color32::from_rgb(76, 195, 114)
             };
@@ -3493,14 +3405,14 @@ impl Editor {
                 ui.label(
                     egui::RichText::new(format!("{collab_count} online"))
                         .small()
-                        .color(rustudio_engine::theme::TEXT_DIM),
+                        .color(rustudio_engine::theme::text_dim()),
                 );
             }
             if draft_count > 0 {
                 ui.label(
                     egui::RichText::new(format!("{draft_count} draft(s)"))
                         .small()
-                        .color(rustudio_engine::theme::WARN),
+                        .color(rustudio_engine::theme::warn()),
                 );
             }
             if ui.small_button("Disconnect").clicked() {
@@ -3520,7 +3432,15 @@ impl Editor {
             .as_ref()
             .filter(|l| self.matches_live_doc(l.document_id))
         else {
-            return cloud_ui::live_status::Leave::Free;
+            let doc = self.game.play_saved_doc().unwrap_or(&self.game.doc);
+            return if doc.dirty() {
+                cloud_ui::live_status::Leave::Ask {
+                    lacking: Vec::new(),
+                    note: String::new(),
+                }
+            } else {
+                cloud_ui::live_status::Leave::Free
+            };
         };
         let mut lacking = Vec::new();
         if live.drafts.has_unsubmitted() {
@@ -3543,7 +3463,7 @@ impl Editor {
     }
 
     pub fn open_cloud(&mut self, place_id: u64, ver: Option<u64>, copy: bool) {
-        self.perform_open_cloud(place_id, ver, copy);
+        self.request(crate::app::PendingAction::OpenCloud(place_id, ver, copy));
     }
 
     pub fn perform_open_cloud(&mut self, place_id: u64, ver: Option<u64>, copy: bool) {
@@ -3619,22 +3539,22 @@ impl Editor {
         let server = live.drafts.source(id).unwrap_or("").to_string();
         let mut action = 0;
         egui::Frame::NONE
-            .fill(rustudio_engine::theme::PANEL_DARK)
+            .fill(rustudio_engine::theme::panel_dark())
             .stroke(egui::Stroke::new(
                 1.0,
                 if conflict {
-                    rustudio_engine::theme::WARN
+                    rustudio_engine::theme::warn()
                 } else {
-                    rustudio_engine::theme::DIVIDER
+                    rustudio_engine::theme::divider()
                 },
             ))
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let dot_col = if conflict {
-                        rustudio_engine::theme::WARN
+                        rustudio_engine::theme::warn()
                     } else {
-                        rustudio_engine::theme::ACCENT
+                        rustudio_engine::theme::accent()
                     };
                     ui.label(egui::RichText::new("●").size(10.0).color(dot_col));
                     ui.label(
@@ -3647,9 +3567,9 @@ impl Editor {
                         })
                         .size(12.0)
                         .color(if conflict {
-                            rustudio_engine::theme::WARN
+                            rustudio_engine::theme::warn()
                         } else {
-                            rustudio_engine::theme::TEXT
+                            rustudio_engine::theme::text()
                         }),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3659,7 +3579,7 @@ impl Editor {
                                 egui::Button::new(
                                     egui::RichText::new("Discard")
                                         .size(11.5)
-                                        .color(rustudio_engine::theme::TEXT_DIM),
+                                        .color(rustudio_engine::theme::text_dim()),
                                 ),
                             )
                             .on_hover_text("Revert to the server version")
@@ -3677,7 +3597,7 @@ impl Editor {
                                             .size(11.5)
                                             .color(egui::Color32::WHITE),
                                     )
-                                    .fill(rustudio_engine::theme::ACCENT),
+                                    .fill(rustudio_engine::theme::accent()),
                                 )
                                 .clicked()
                             {
@@ -3813,7 +3733,7 @@ impl Editor {
     }
 
     pub fn disconnect_live_session(&mut self) {
-        self.cloud.live = None;
+        self.cloud.drop_live();
     }
 
     /// Registers an open script tab with `LiveScriptingService` (Jupiter OT) or
@@ -4428,7 +4348,8 @@ impl Editor {
         }
     }
 
-    pub fn file_sync_top_button(&mut self, _ui: &mut egui::Ui) {}
+    pub fn file_sync_top_button_width(&self, _ui: &egui::Ui, _compact: bool) -> f32 { 0.0 }
+    pub fn file_sync_top_button(&mut self, _ui: &mut egui::Ui, _compact: bool) {}
     pub fn file_sync_panel_ui(&mut self, ui: &mut egui::Ui) {
         ui.centered_and_justified(|ui| {
             ui.label("File Sync is available in the desktop app.");
@@ -4443,37 +4364,56 @@ impl Editor {
     pub fn open_settings_dialog(&mut self) {}
 
     pub fn ui_shots_tick(&mut self, _ctx: &egui::Context) {}
-    pub fn edit_audio_tick(&mut self) {
-        if self.game.play.is_some() || self.place_loading() {
-            return;
+
+    fn with_web_game_host(&mut self, play: impl FnOnce(&mut crate::game::Game, &mut dyn crate::game::GameHost)) {
+        struct WebGameHost<'a> {
+            plugins: &'a mut crate::plugin_host::PluginHost,
+            explorer: &'a mut crate::explorer::ExplorerState,
+            drag: &'a mut Option<crate::viewport::GizmoDrag>,
         }
-        let _ = self.game.edit_audio_tick(Vec::new(), Vec::new(), None);
-    }
-    pub fn live_sound_prop(&self, r: Ref, name: &str) -> Option<Variant> {
-        if self.game.play.is_some() {
-            return None;
-        }
-        let ea = &self.game.edit_audio;
-        match self.game.doc.class_of(r).as_deref() {
-            Some("Sound") => {
-                let playing = matches!(self.game.doc.prop(r, "Playing"), Some(Variant::Bool(true)));
-                match name {
-                    "IsLoaded" => Some(Variant::Bool(ea.is_loaded(r))),
-                    "TimeLength" => Some(Variant::Float64(ea.time_length(r))),
-                    "IsPlaying" => Some(Variant::Bool(playing)),
-                    "IsPaused" => Some(Variant::Bool(!playing)),
-                    _ => None,
-                }
+        impl crate::game::GameHost for WebGameHost<'_> {
+            fn document_changed(&mut self, doc: &rustudio_core::doc::Document) {
+                self.explorer.expand_defaults(doc);
+                *self.drag = None;
             }
-            Some("AudioPlayer") => match name {
-                "IsReady" => Some(Variant::Bool(ea.is_loaded(r))),
-                "TimeLength" => Some(Variant::Float64(ea.time_length(r))),
-                "IsPlaying" if ea.preview_ref() == Some(r) => Some(Variant::Bool(ea.preview_state(r).0)),
-                "TimePosition" if ea.preview_ref() == Some(r) => Some(Variant::Float64(ea.preview_state(r).1)),
-                _ => None,
-            },
-            _ => None,
+            fn load_plugins(&mut self, runtime: &rustudio_engine::runtime::Runtime) {
+                if let Some((args, _)) = &self.plugins.playtest {
+                    if let Err(err) = rustudio_engine::runtime::domains::testing::set_test_args(&runtime.lua, args) {
+                        if let Some(mut world) = runtime.world_mut() {
+                            world.output.push((rustudio_core::log::Level::Error, err.to_string()));
+                        }
+                    }
+                }
+                self.plugins.load_into_play(runtime);
+            }
+            fn unload_plugins(&mut self, runtime: &rustudio_engine::runtime::Runtime) {
+                self.plugins.unload_from_play(runtime);
+            }
+            fn plugin_pins(&self, lua: &mlua::Lua) -> std::collections::HashSet<Ref> {
+                crate::plugin_host::vm::pinned(lua)
+            }
+            fn keep_play_layout(
+                &self,
+                old: &std::collections::HashMap<Ref, rustudio_engine::gui::GuiBox>,
+                new: &mut std::collections::HashMap<Ref, rustudio_engine::gui::GuiBox>,
+            ) {
+                crate::plugin_host::widgets_ui::keep_play_layout(old, new);
+            }
+            fn end_test(&mut self, value: String, log: &[rustudio_core::log::LogLine]) {
+                if let Some((_, completion)) = self.plugins.playtest.take() {
+                    let _ = completion.set(Ok(value));
+                    return;
+                }
+                rustudio_engine::runtime::domains::testing::report_test_run(&value, log);
+            }
         }
+        let mut host = WebGameHost {
+            plugins: &mut self.plugins,
+            explorer: &mut self.explorer,
+            drag: &mut self.drag,
+        };
+        play(&mut self.game, &mut host);
+        self.flush_output_changes();
     }
 
     pub fn start_play(&mut self, mode: rustudio_engine::runtime::RunMode) {
@@ -4485,16 +4425,6 @@ impl Editor {
             "Clear Output On Start",
             true,
         );
-        struct WebGameHost<'a> {
-            explorer: &'a mut crate::explorer::ExplorerState,
-            drag: &'a mut Option<crate::viewport::GizmoDrag>,
-        }
-        impl crate::game::GameHost for WebGameHost<'_> {
-            fn document_changed(&mut self, doc: &rustudio_core::doc::Document) {
-                self.explorer.expand_defaults(doc);
-                *self.drag = None;
-            }
-        }
         let live_ids = self.live_team_create_ids();
         if let Some(place) = live_ids
             .map(|(_, p)| p)
@@ -4510,420 +4440,67 @@ impl Editor {
             self.game.assets.trim_memory();
             rustudio_core::studio_vfs::trim_rbx_assets(8 * 1024 * 1024);
         }
-        let mut host = WebGameHost {
-            explorer: &mut self.explorer,
-            drag: &mut self.drag,
-        };
-        self.game.start_play(mode, &mut host, clear_output, live_ids);
+        self.release_anim_editor_for_play();
+        self.plugins.stop_edit_audio_vm_state();
+        self.with_web_game_host(|game, host| game.start_play(mode, host, clear_output, live_ids));
     }
-    pub fn stop_play(&mut self) {
-        struct WebGameHost<'a> {
-            explorer: &'a mut crate::explorer::ExplorerState,
-            drag: &'a mut Option<crate::viewport::GizmoDrag>,
+
+    pub(crate) fn start_plugin_playtest(
+        &mut self,
+        mode: rustudio_engine::runtime::RunMode,
+        args: String,
+        completion: crate::plugin_host::PlaytestCompletion,
+    ) {
+        if self.game.is_playing() || self.plugins.playtest.is_some() {
+            let _ = completion.set(Err("A playtest is already running".into()));
+            return;
         }
-        impl crate::game::GameHost for WebGameHost<'_> {
-            fn document_changed(&mut self, doc: &rustudio_core::doc::Document) {
-                self.explorer.expand_defaults(doc);
-                *self.drag = None;
+        if self.place_loading() {
+            let _ = completion.set(Err("The place is still loading".into()));
+            return;
+        }
+        self.plugins.playtest = Some((args, completion));
+        self.start_play(mode);
+        if !self.game.is_playing() {
+            if let Some((_, completion)) = self.plugins.playtest.take() {
+                let _ = completion.set(Err("Could not start the playtest".into()));
             }
         }
-        let mut host = WebGameHost {
-            explorer: &mut self.explorer,
-            drag: &mut self.drag,
-        };
-        self.game.stop_play(&mut host);
+    }
+
+    fn finish_stopped_plugin_playtest(&mut self) {
+        if !self.game.is_playing() {
+            if let Some((_, completion)) = self.plugins.playtest.take() {
+                let _ = completion.set(Ok("null".into()));
+            }
+        }
+    }
+
+    pub fn stop_play(&mut self) {
+        self.with_web_game_host(|game, host| game.stop_play(host));
+        self.release_anim_editor_for_play();
+        self.plugins.stop_edit_audio_vm_state();
+        self.finish_stopped_plugin_playtest();
         if rustudio_core::rustudio_settings::mobile_ui() {
             self.game.textures.evict_all_loose();
             self.game.assets.trim_memory();
             rustudio_core::studio_vfs::trim_rbx_assets(8 * 1024 * 1024);
         }
     }
+
     pub fn play_tick(&mut self, ctx: &egui::Context, dt: f32) {
-        struct WebGameHost<'a> {
-            explorer: &'a mut crate::explorer::ExplorerState,
-            drag: &'a mut Option<crate::viewport::GizmoDrag>,
-        }
-        impl crate::game::GameHost for WebGameHost<'_> {
-            fn document_changed(&mut self, doc: &rustudio_core::doc::Document) {
-                self.explorer.expand_defaults(doc);
-                *self.drag = None;
-            }
-        }
-        let mut host = WebGameHost {
-            explorer: &mut self.explorer,
-            drag: &mut self.drag,
-        };
         let (no_ui, shift) = (self.harness.run.no_ui, self.harness.run.input.shift);
-        self.game.play_tick(ctx, dt, &mut host, no_ui, shift);
+        self.with_web_game_host(|game, host| game.play_tick(ctx, dt, host, no_ui, shift));
+        self.finish_stopped_plugin_playtest();
     }
+
     pub fn play_tick_hidden(&mut self, dt: f32) {
-        let mut host = ();
         let no_ui = self.harness.run.no_ui;
-        self.game.play_tick_hidden(dt, &mut host, no_ui);
+        self.with_web_game_host(|game, host| game.play_tick_hidden(dt, host, no_ui));
+        self.finish_stopped_plugin_playtest();
     }
+
     pub fn show_play_side(&mut self, side: rustudio_engine::runtime::Side) {
-        struct WebGameHost<'a> {
-            explorer: &'a mut crate::explorer::ExplorerState,
-            drag: &'a mut Option<crate::viewport::GizmoDrag>,
-        }
-        impl crate::game::GameHost for WebGameHost<'_> {
-            fn document_changed(&mut self, doc: &rustudio_core::doc::Document) {
-                self.explorer.expand_defaults(doc);
-                *self.drag = None;
-            }
-        }
-        let mut host = WebGameHost {
-            explorer: &mut self.explorer,
-            drag: &mut self.drag,
-        };
-        self.game.show_play_side(side, &mut host);
-    }
-
-    pub fn init_native_plugin_suite(&mut self) {
-        crate::plugin_host::native::register_default_suite(self.plugins.native_mut());
-        self.sync_native_builtins();
-    }
-    pub fn native_tool_loaded(&self, native_id: &str) -> bool {
-        self.plugins.native().is_loaded(native_id)
-    }
-    pub fn sync_native_builtins(&mut self) {
-        let mut reqs = Vec::new();
-        let is_playing = self.game.is_playing();
-        let play_side = self.game.play.as_ref().map(|p| match p.showing {
-            rustudio_engine::runtime::Side::Server => "Server",
-            rustudio_engine::runtime::Side::Client => "Client",
-        });
-        {
-            let mut ctx = crate::plugin_host::native::NativeHostCtx {
-                doc: &mut self.game.doc,
-                cam: &mut self.game.cam,
-                is_playing,
-                play_side,
-                interactive: true,
-                requests: &mut reqs,
-            };
-            self.plugins.sync_native_builtins(self.builtin_tools, Some(&mut ctx));
-        }
-        self.apply_native_plugin_requests_web(None, reqs);
-    }
-    fn apply_native_plugin_requests_web(
-        &mut self,
-        plugin_id: Option<&str>,
-        reqs: Vec<crate::plugin_host::native::NativePluginRequest>,
-    ) {
-        use crate::plugin_host::native::NativePluginRequest;
-        for req in reqs {
-            match req {
-                NativePluginRequest::Log(level, msg) => self.push_log(level, msg),
-                NativePluginRequest::Select(refs) => self.select(refs),
-                NativePluginRequest::OpenFileDialog { .. } => {}
-                NativePluginRequest::SetWidgetOpen(open) => {
-                    if let Some(pid) = plugin_id {
-                        self.plugins.native_mut().set_widget_open(pid, open);
-                    }
-                }
-                NativePluginRequest::RunLuau { code } => {
-                    self.run_command_bar_luau(&code);
-                }
-            }
-        }
-    }
-    pub fn run_command_bar_luau(&mut self, code: &str) {
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let preview = trimmed.lines().next().unwrap_or(trimmed);
-        let suffix = if trimmed.lines().count() > 1 { " …" } else { "" };
-        self.push_log(crate::app::Level::System, format!("> {preview}{suffix}"));
-        self.command_eval_seq = self.command_eval_seq.wrapping_add(1);
-        let id = (1u64 << 62) | self.command_eval_seq;
-        if let Some(side) = self.game.play.as_ref().map(|p| p.showing) {
-            match self.game.mcp_eval_start(side, code, id) {
-                Ok(()) => self.command_evals.push((Some(side), id)),
-                Err(e) => self.push_log(crate::app::Level::Error, format!("Command Bar: {e}")),
-            }
-        } else {
-            self.push_log(
-                crate::app::Level::Warn,
-                "Command Bar runs during Play on web (click Play first).".to_string(),
-            );
-        }
-    }
-    pub fn native_plugins_bottom_bars(&mut self, ui: &mut egui::Ui) {
-        let mut all_reqs = Vec::new();
-        let is_playing = self.game.is_playing();
-        let play_side = self.game.play.as_ref().map(|p| match p.showing {
-            rustudio_engine::runtime::Side::Server => "Server",
-            rustudio_engine::runtime::Side::Client => "Client",
-        });
-        for hosted in self.plugins.native_mut().loaded_mut() {
-            if !hosted.meta.has_bottom_bar {
-                continue;
-            }
-            let mut r = Vec::new();
-            let mut ctx = crate::plugin_host::native::NativeHostCtx {
-                doc: &mut self.game.doc,
-                cam: &mut self.game.cam,
-                is_playing,
-                play_side,
-                interactive: true,
-                requests: &mut r,
-            };
-            hosted.plugin.render_bottom_bar(ui, &mut ctx);
-            if !r.is_empty() {
-                all_reqs.push((hosted.meta.id.to_string(), r));
-            }
-        }
-        for (pid, r) in all_reqs {
-            self.apply_native_plugin_requests_web(Some(&pid), r);
-        }
-    }
-    pub fn native_plugins_on_place_changed(&mut self) {
-        let mut reqs = Vec::new();
-        let is_playing = self.game.is_playing();
-        let play_side = self.game.play.as_ref().map(|p| match p.showing {
-            rustudio_engine::runtime::Side::Server => "Server",
-            rustudio_engine::runtime::Side::Client => "Client",
-        });
-        for hosted in self.plugins.native_mut().loaded_mut() {
-            let mut r = Vec::new();
-            let mut ctx = crate::plugin_host::native::NativeHostCtx {
-                doc: &mut self.game.doc,
-                cam: &mut self.game.cam,
-                is_playing,
-                play_side,
-                interactive: true,
-                requests: &mut r,
-            };
-            hosted.plugin.on_place_changed(&mut ctx);
-            if !r.is_empty() {
-                reqs.push((hosted.meta.id.to_string(), r));
-            }
-        }
-        for (pid, r) in reqs {
-            self.apply_native_plugin_requests_web(Some(&pid), r);
-        }
-    }
-    pub fn native_plugins_tick(&mut self) {
-        if !self.command_evals.is_empty() {
-            let pending = std::mem::take(&mut self.command_evals);
-            for (side, id) in pending {
-                if let Some(s) = side {
-                    match self.game.mcp_eval_poll(s, id) {
-                        Some(val) => {
-                            if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-                                if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
-                                    self.push_log(crate::app::Level::Error, err.to_string());
-                                }
-                            }
-                        }
-                        None => self.command_evals.push((side, id)),
-                    }
-                }
-            }
-        }
-        let mut all_reqs = Vec::new();
-        let is_playing = self.game.is_playing();
-        let play_side = self.game.play.as_ref().map(|p| match p.showing {
-            rustudio_engine::runtime::Side::Server => "Server",
-            rustudio_engine::runtime::Side::Client => "Client",
-        });
-        for hosted in self.plugins.native_mut().loaded_mut() {
-            let mut r = Vec::new();
-            let mut ctx = crate::plugin_host::native::NativeHostCtx {
-                doc: &mut self.game.doc,
-                cam: &mut self.game.cam,
-                is_playing,
-                play_side,
-                interactive: true,
-                requests: &mut r,
-            };
-            if hosted.widget_open != hosted.last_notified_open {
-                hosted.last_notified_open = hosted.widget_open;
-                if hosted.widget_open {
-                    hosted.plugin.on_widget_open(&mut ctx);
-                } else {
-                    hosted.plugin.on_widget_close(&mut ctx);
-                }
-            }
-            hosted.plugin.tick(&mut ctx, hosted.widget_open);
-            if !r.is_empty() {
-                all_reqs.push((hosted.meta.id.to_string(), r));
-            }
-        }
-        for (pid, r) in all_reqs {
-            self.apply_native_plugin_requests_web(Some(&pid), r);
-        }
-    }
-    pub fn native_plugin_handle_file(&mut self, _plugin_id: &str, _tag: &str, _path: PathBuf) {}
-    pub fn native_plugins_own_viewport(&self) -> bool {
-        self.plugins.native().owns_viewport(self.game.is_playing())
-    }
-    pub fn native_plugins_suppress_selection(&self) -> bool {
-        self.plugins.native().suppress_selection_outline(self.game.is_playing())
-    }
-    pub fn native_plugins_viewport_lines(&self, lines: &mut Vec<rustudio_render::render::LineVertex>) {
-        self.plugins
-            .native()
-            .append_viewport_lines(&self.game.doc, self.game.is_playing(), lines);
-    }
-    pub fn native_plugins_viewport_ui(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        rect: egui::Rect,
-        resp: &egui::Response,
-    ) -> bool {
-        let is_playing = self.game.is_playing();
-        let snap_move = self.game.snap_move.then_some(self.game.move_inc);
-        let snap_rot = self.game.snap_rotate.then_some(self.game.rotate_inc);
-        let mut consumed = false;
-        let mut all_reqs = Vec::new();
-        for hosted in self.plugins.native_mut().loaded_mut() {
-            let mut r = Vec::new();
-            let mut vctx = crate::plugin_host::native::NativeViewportCtx {
-                ctx,
-                painter,
-                rect,
-                resp,
-                cam: &self.game.cam,
-                scene: &self.game.scene,
-                doc: &mut self.game.doc,
-                is_playing,
-                snap_move,
-                snap_rot,
-                requests: &mut r,
-            };
-            consumed |= hosted.plugin.render_viewport(&mut vctx, hosted.widget_open);
-            if !r.is_empty() {
-                all_reqs.push((hosted.meta.id.to_string(), r));
-            }
-        }
-        for (pid, r) in all_reqs {
-            self.apply_native_plugin_requests_web(Some(&pid), r);
-        }
-        consumed
-    }
-
-    pub fn capability_state(&self, cap: &str) -> (bool, Option<bool>) {
-        if let Some(hosted) = self.plugins.native().find_by_capability(cap) {
-            return (true, Some(hosted.plugin.is_capability_active(hosted.widget_open)));
-        }
-        (false, Some(false))
-    }
-    pub fn trigger_capability(&mut self, cap: &str) -> bool {
-        let target = self
-            .plugins
-            .native()
-            .find_by_capability(cap)
-            .map(|p| (p.meta.id, p.meta.widget.is_some()));
-        if let Some((nid, has_widget)) = target {
-            if has_widget {
-                self.plugins.native_mut().toggle_widget(nid);
-            } else {
-                let mut reqs = Vec::new();
-                let is_playing = self.game.is_playing();
-                let play_side = self.game.play.as_ref().map(|p| match p.showing {
-                    rustudio_engine::runtime::Side::Server => "Server",
-                    rustudio_engine::runtime::Side::Client => "Client",
-                });
-                if let Some(hosted) = self.plugins.native_mut().find_mut(nid) {
-                    let mut ctx = crate::plugin_host::native::NativeHostCtx {
-                        doc: &mut self.game.doc,
-                        cam: &mut self.game.cam,
-                        is_playing,
-                        play_side,
-                        interactive: true,
-                        requests: &mut reqs,
-                    };
-                    hosted.plugin.on_capability_trigger(&mut ctx);
-                }
-                self.apply_native_plugin_requests_web(Some(nid), reqs);
-            }
-            return true;
-        }
-        false
-    }
-
-    pub fn plugin_tick(&mut self, _dt: f64) {}
-    pub fn plugin_viewport(
-        &mut self,
-        _ctx: &egui::Context,
-        _painter: &egui::Painter,
-        _rect: egui::Rect,
-        _resp: &egui::Response,
-    ) -> bool {
-        false
-    }
-    pub fn plugin_keys(&mut self, _ctx: &egui::Context) {}
-    pub fn plugin_widget_title(&mut self, _slot: u32) -> String {
-        "Plugin".to_string()
-    }
-    pub fn plugin_widget_ui(&mut self, _ui: &mut egui::Ui, _slot: u32) {}
-    pub fn plugin_widget_close(&mut self, _slot: u32) {}
-    pub fn plugin_widget_rect(&mut self, _who: &str) -> Option<egui::Rect> {
-        None
-    }
-    pub fn plugin_ui_note_open<F: Fn(&Tab) -> bool>(&mut self, _is_open: F) {}
-    pub fn plugin_float_fixes(&mut self) -> Vec<(Tab, egui::Vec2)> {
-        Vec::new()
-    }
-    pub fn plugin_drag_tick(&mut self, _ctx: &egui::Context) {}
-    pub fn plugin_widget_shots(&mut self, _ctx: &egui::Context) {}
-    pub fn plugin_noui_widgets(&mut self, _ctx: &egui::Context) {}
-    pub fn plugins_tab_hidden(&mut self) {}
-    pub fn plugins_ribbon(&mut self, ui: &mut egui::Ui) {
-        ui.label("Plugins require the Luau VM (coming in Milestone 3).");
-    }
-    pub fn plugins_menu_toolbars(&mut self, _ui: &mut egui::Ui) {}
-    pub fn builtin_plugin_button(
-        &self,
-        _plugin: &str,
-        _toolbar: Option<&str>,
-        _button: Option<&str>,
-    ) -> Option<&plugin_host::BuiltinButton> {
-        None
-    }
-    pub fn builtin_button_state(
-        &self,
-        _plugin: &str,
-        _toolbar: Option<&str>,
-        _button: Option<&str>,
-    ) -> (bool, Option<bool>) {
-        (false, None)
-    }
-    pub fn promoted_button_state(&self, _name: &str) -> (bool, Option<bool>) {
-        (false, None)
-    }
-    pub fn paint_builtin_icon(
-        &mut self,
-        _ctx: &egui::Context,
-        _painter: &egui::Painter,
-        _rect: egui::Rect,
-        _icon: &str,
-        _tint: egui::Color32,
-    ) -> bool {
-        false
-    }
-    pub fn trigger_builtin_plugin_button(
-        &mut self,
-        _plugin: &str,
-        _toolbar: Option<&str>,
-        _button: Option<&str>,
-    ) -> bool {
-        false
-    }
-    pub fn trigger_promoted_plugin_button(&mut self, _name: &str) -> bool {
-        false
-    }
-    pub fn trigger_promoted_plugin_dropdown(&mut self, _name: &str) -> bool {
-        false
-    }
-    pub fn trigger_dragger_or_native(&mut self, tool: crate::app::Tool, _name: &str) {
-        self.tool = self.tool.toggle(tool);
-    }
-    pub fn active_roblox_dragger_label(&self) -> Option<&'static str> {
-        None
+        self.with_web_game_host(|game, host| game.show_play_side(side, host));
     }
 }

@@ -515,11 +515,11 @@ impl Editor {
         let body_height = (ctx.content_rect().height() - 220.0).clamp(100.0, max_body_height);
         let mut visible_icons = Vec::new();
         let modal = egui::Modal::new(egui::Id::new("roblox_destination"))
-            .backdrop_color(theme::BG.gamma_multiply_u8(100))
+            .backdrop_color(theme::bg().gamma_multiply_u8(100))
             .frame(egui::Frame::new()
                 .inner_margin(egui::Margin::same(20))
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0, theme::DIVIDER))
+                .fill(theme::panel())
+                .stroke(egui::Stroke::new(1.0, theme::divider()))
                 .corner_radius(10))
             .show(ctx, |ui| {
                 ui.set_width(width);
@@ -534,7 +534,7 @@ impl Editor {
                     });
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(self.game.account.status_short()).color(theme::TEXT_DIM));
+                ui.label(RichText::new(self.game.account.status_short()).color(theme::text_dim()));
                 ui.add_space(12.0);
                 divider(ui);
                 ui.add_space(12.0);
@@ -556,7 +556,7 @@ impl Editor {
                             if matches!(&picker.place_choice, Some(PlaceChoice::Existing(target)) if Some(target.place) == copy_source)
                                 && matches!(picker.page, Page::Places(_))
                             {
-                                ui.label(RichText::new("Overwriting this Team Create place replaces its server version with your local copy.").color(theme::WARN));
+                                ui.label(RichText::new("Overwriting this Team Create place replaces its server version with your local copy.").color(theme::warn()));
                             }
                         } else if matches!(self.game.account.state, SessionState::Checking(_)) {
                             ui.spinner();
@@ -574,7 +574,7 @@ impl Editor {
                     picker.submitted == Some((target.universe, target.place))));
                 if let Some(error) = picker.error.as_deref().or(target_error) {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(error).color(theme::ERROR));
+                    ui.label(RichText::new(error).color(theme::error()));
                 }
                 ui.add_space(10.0);
                 divider(ui);
@@ -758,7 +758,7 @@ impl Picker {
                                             .on_hover_text(error.to_string());
                                     } else {
                                         ui.label(
-                                            RichText::new("Loading groups…").color(theme::TEXT_DIM),
+                                            RichText::new("Loading groups…").color(theme::text_dim()),
                                         );
                                     }
                                 });
@@ -885,7 +885,7 @@ impl Picker {
                 };
                 ui.label(RichText::new(title).size(18.0).strong());
                 if let Page::NewPlace(experience) = &self.page {
-                    ui.label(RichText::new(&experience.name).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(&experience.name).color(theme::text_dim()));
                 } else {
                     let creator = match self.source {
                         ExperienceSource::Group(id) => self
@@ -897,7 +897,7 @@ impl Picker {
                             .unwrap_or("Selected group"),
                         _ => personal_creator.unwrap_or("Personal account"),
                     };
-                    ui.label(RichText::new(format!("Creator · {creator}")).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("Creator · {creator}")).color(theme::text_dim()));
                 }
                 ui.add_space(14.0);
                 ui.label("Name");
@@ -920,7 +920,7 @@ impl Picker {
             }
             Page::Created { target, .. } => {
                 ui.label(RichText::new(&target.place_name).size(18.0).strong());
-                ui.label(RichText::new(&target.experience_name).color(theme::TEXT_DIM));
+                ui.label(RichText::new(&target.experience_name).color(theme::text_dim()));
                 if !uploading {
                     ui.add_space(12.0);
                     ui.label("The destination was created. Select Retry to upload to this place.");
@@ -1035,9 +1035,9 @@ impl Picker {
 fn footer_button(label: &str, primary: bool) -> Button<'_> {
     let text = RichText::new(label).size(14.0);
     let button = if primary {
-        Button::new(text.color(Color32::WHITE)).fill(theme::ACCENT)
+        Button::new(text.color(Color32::WHITE)).fill(theme::accent())
     } else {
-        Button::new(text.color(theme::TEXT))
+        Button::new(text.color(theme::text()))
     };
     button.min_size(egui::vec2(118.0, 32.0)).corner_radius(5)
 }
@@ -1100,11 +1100,11 @@ fn destination_tile(
         let painter = ui.painter_at(rect);
         let selected = tile.selected == Some(true);
         let (fill, outline) = if selected {
-            (theme::SELECT_BG, egui::Stroke::new(2.0, theme::SELECT))
+            (theme::select_bg(), egui::Stroke::new(2.0, theme::select()))
         } else if response.hovered() {
-            (theme::HOVER_BG, egui::Stroke::new(1.0, theme::ACCENT))
+            (theme::hover_bg(), egui::Stroke::new(1.0, theme::accent()))
         } else {
-            (theme::PANEL_DARK, egui::Stroke::new(1.0, theme::DIVIDER))
+            (theme::panel_dark(), egui::Stroke::new(1.0, theme::divider()))
         };
         painter.rect_filled(rect, 6.0, fill);
         painter.rect_stroke(rect, 6.0, outline, egui::StrokeKind::Inside);
@@ -1135,7 +1135,7 @@ fn destination_tile(
             egui::pos2(left, rect.top() + 78.0),
             width - 16.0,
             14.0,
-            theme::TEXT,
+            theme::text(),
         );
         if !tile.subtitle.is_empty() {
             paint_tile_label(
@@ -1145,7 +1145,7 @@ fn destination_tile(
                 egui::pos2(left, rect.top() + 96.0),
                 width - 16.0,
                 12.0,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
     }
@@ -1178,12 +1178,12 @@ fn paint_thumbnail(
     if let Some(texture) = texture {
         egui::Image::new(texture).paint_at(ui, bounds);
     } else {
-        painter.rect_filled(bounds, 3.0, theme::PANEL_ALT);
+        painter.rect_filled(bounds, 3.0, theme::panel_alt());
         rustudio_engine::ti::paint(
             painter,
             bounds.shrink(bounds.width() * 0.28),
             placeholder,
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
     }
 }

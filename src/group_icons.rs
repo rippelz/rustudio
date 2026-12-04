@@ -176,7 +176,7 @@ pub fn paint(ui: &egui::Ui, r: Rect, id: u64) {
             egui::Image::new((t, r.size())).corner_radius(CornerRadius::same(2)).paint_at(ui, r);
         }
         None => {
-            ui.painter().rect_filled(r, CornerRadius::same(2), theme::PANEL_ALT);
+            ui.painter().rect_filled(r, CornerRadius::same(2), theme::panel_alt());
         }
     }
 }
@@ -187,7 +187,7 @@ pub fn image(ctx: &egui::Context, id: u64, side: f32) -> egui::Image<'static> {
     let t = get_texture(ctx, id).unwrap_or_else(|| {
         let mut s = STATE.lock().unwrap();
         s.placeholder
-            .get_or_insert_with(|| ctx.load_texture("group_icon_placeholder", egui::ColorImage::new([1, 1], vec![theme::PANEL_ALT]), egui::TextureOptions::NEAREST))
+            .get_or_insert_with(|| ctx.load_texture("group_icon_placeholder", egui::ColorImage::new([1, 1], vec![theme::panel_alt()]), egui::TextureOptions::NEAREST))
             .id()
     });
     egui::Image::new((t, egui::vec2(side, side))).corner_radius(CornerRadius::same(2))

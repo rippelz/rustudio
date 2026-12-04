@@ -20,24 +20,25 @@ use super::{
 };
 
 const OK_GREEN: Color32 = Color32::from_rgb(78, 201, 120);
-const CANVAS_BG: Color32 = theme::PANEL;
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(43, 45, 54);
-const COMPOSER_BG: Color32 = Color32::from_rgb(31, 33, 40);
-const COMPOSER_BORDER: Color32 = Color32::from_rgb(52, 55, 66);
-const COMPOSER_BORDER_FOCUS: Color32 = Color32::from_rgb(82, 114, 200);
-const PILL_BG: Color32 = Color32::from_rgb(43, 46, 56);
-const PILL_HOVER: Color32 = Color32::from_rgb(55, 59, 72);
-const USER_BUBBLE_BG: Color32 = Color32::from_rgb(40, 43, 53);
-const CODE_BG: Color32 = Color32::from_rgb(18, 19, 24);
-const CODE_HEADER_BG: Color32 = Color32::from_rgb(26, 28, 35);
-const TEXT_BRIGHT: Color32 = Color32::from_rgb(238, 239, 242);
-const TEXT_MUTED: Color32 = Color32::from_rgb(132, 136, 146);
-const TEXT_FAINT: Color32 = Color32::from_rgb(98, 102, 112);
+#[inline]
+fn canvas_bg() -> Color32 { theme::panel() }
+#[inline] fn border_subtle() -> Color32 { theme::divider() }
+#[inline] fn composer_bg() -> Color32 { theme::panel_dark() }
+#[inline] fn composer_border() -> Color32 { theme::divider() }
+#[inline] fn composer_border_focus() -> Color32 { theme::accent() }
+#[inline] fn pill_bg() -> Color32 { theme::panel_alt() }
+#[inline] fn pill_hover() -> Color32 { theme::hover_bg() }
+#[inline] fn user_bubble_bg() -> Color32 { theme::panel_alt() }
+#[inline] fn code_bg() -> Color32 { theme::bg() }
+#[inline] fn code_header_bg() -> Color32 { theme::panel_dark() }
+#[inline] fn text_bright() -> Color32 { theme::text() }
+#[inline] fn text_muted() -> Color32 { theme::text_dim() }
+#[inline] fn text_faint() -> Color32 { theme::text_dim() }
 
 impl Editor {
     fn assistant_status_dot(&self) -> (Color32, String) {
         if self.assistant.is_busy() {
-            return (theme::SELECT, "Working…".into());
+            return (theme::select(), "Working…".into());
         }
         if self.assistant.byok.provider.is_byok() {
             let prov = self.assistant.byok.provider.label();
@@ -45,56 +46,81 @@ impl Editor {
             return if self.assistant.byok.is_byok_ready() {
                 (OK_GREEN, format!("{prov} ({model}) · Full MCP"))
             } else {
-                (theme::WARN, format!("{prov}: API key needed"))
+                (theme::warn(), format!("{prov}: API key needed"))
             };
         }
         match &self.assistant.conn_state {
             ConnState::Connected => (OK_GREEN, "Connected to Roblox Assistant".into()),
-            ConnState::Connecting => (theme::WARN, "Connecting to Roblox Realtime…".into()),
-            ConnState::SignedOut => (theme::TEXT_DIM, "Sign in to Roblox or add an API key".into()),
-            ConnState::Disconnected => (theme::WARN, "Disconnected (reconnecting…)".into()),
-            ConnState::Error(e) => (theme::ERROR, format!("Connection error: {e}")),
+            ConnState::Connecting => (theme::warn(), "Connecting to Roblox Realtime…".into()),
+            ConnState::SignedOut => (theme::text_dim(), "Sign in to Roblox or add an API key".into()),
+            ConnState::Disconnected => (theme::warn(), "Disconnected (reconnecting…)".into()),
+            ConnState::Error(e) => (theme::error(), format!("Connection error: {e}")),
         }
     }
 
-    /// Top-bar button beside File Sync & MCP.
-    pub fn assistant_top_button(&mut self, ui: &mut egui::Ui) {
-        let open = self.ui.panels_open.contains("AI Assistant");
-        let (col, tip) = self.assistant_status_dot();
-        let label = "Assistant";
+    /// Measured width of [`Self::assistant_top_button`].
+    pub fn assistant_top_button_width(&self, ui: &egui::Ui, compact: bool) -> f32 {
+        if compact {
+            return 28.0;
+        }
         let galley = ui
             .painter()
-            .layout_no_wrap(label.into(), FontId::proportional(13.0), theme::TEXT);
-        let size = Vec2::new(galley.size().x + 28.0, 24.0);
+            .layout_no_wrap("Assistant".into(), FontId::proportional(13.0), theme::text());
+        galley.size().x + 28.0
+    }
+
+    /// Top-bar button beside File Sync & MCP.
+    pub fn assistant_top_button(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let open = self.ui.panels_open.contains("AI Assistant");
+        let (col, tip) = self.assistant_status_dot();
+        let galley = (!compact).then(|| {
+            ui.painter()
+                .layout_no_wrap("Assistant".into(), FontId::proportional(13.0), theme::text())
+        });
+        let size = Vec2::new(
+            galley.as_ref().map_or(28.0, |g| g.size().x + 28.0),
+            24.0,
+        );
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         let bg = if open {
-            theme::ACTIVE_TAB
+            theme::active_tab()
         } else if resp.hovered() {
-            theme::HOVER_BG
+            theme::hover_bg()
         } else {
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(r, 4.0, bg);
         ui.painter()
-            .rect_stroke(r, 4.0, Stroke::new(1.0, theme::DIVIDER), StrokeKind::Inside);
-        let icon_r = Rect::from_center_size(Pos2::new(r.min.x + 12.0, r.center().y), Vec2::splat(14.0));
-        let icon_col = if self.assistant.is_busy() {
-            theme::SELECT
-        } else if open {
-            TEXT_BRIGHT
+            .rect_stroke(r, 4.0, Stroke::new(1.0, theme::divider()), StrokeKind::Inside);
+        let icon_center = if compact {
+            r.center()
         } else {
-            theme::TEXT
+            Pos2::new(r.min.x + 12.0, r.center().y)
+        };
+        let icon_r = Rect::from_center_size(icon_center, Vec2::splat(14.0));
+        let icon_col = if self.assistant.is_busy() {
+            theme::select()
+        } else if open {
+            text_bright()
+        } else {
+            theme::text()
         };
         ti::paint(ui.painter(), icon_r, "sparkles", icon_col);
         if self.assistant.is_busy() || matches!(self.assistant.conn_state, ConnState::Error(_)) {
-            ui.painter()
-                .circle_filled(Pos2::new(r.min.x + 18.0, r.min.y + 6.0), 2.5, col);
+            let dot_pos = if compact {
+                Pos2::new(r.max.x - 5.0, r.min.y + 5.0)
+            } else {
+                Pos2::new(r.min.x + 18.0, r.min.y + 6.0)
+            };
+            ui.painter().circle_filled(dot_pos, 2.5, col);
         }
-        ui.painter().galley(
-            Pos2::new(r.min.x + 22.0, r.center().y - galley.size().y / 2.0),
-            galley,
-            theme::TEXT,
-        );
+        if let Some(galley) = galley {
+            ui.painter().galley(
+                Pos2::new(r.min.x + 22.0, r.center().y - galley.size().y / 2.0),
+                galley,
+                theme::text(),
+            );
+        }
         self.ui_rects.insert("assistant.button", r);
         if resp
             .on_hover_text(format!("AI Assistant (Ctrl+J): {tip}"))
@@ -107,7 +133,7 @@ impl Editor {
     /// Main dockable AI Assistant panel UI.
     pub fn assistant_ui(&mut self, ui: &mut egui::Ui) {
         let panel_rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(panel_rect, 0.0, CANVAS_BG);
+        ui.painter().rect_filled(panel_rect, 0.0, canvas_bg());
 
         let mut send_prompt: Option<String> = None;
         let mut tool_decision: Option<(usize, usize, bool, bool)> = None;
@@ -140,22 +166,22 @@ impl Editor {
                 ui.vertical_centered(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                     ui.painter()
-                        .circle_filled(ir.center(), 17.0, PILL_BG);
-                    ti::paint(ui.painter(), ir.shrink(8.0), "sparkles", TEXT_BRIGHT);
+                        .circle_filled(ir.center(), 17.0, pill_bg());
+                    ti::paint(ui.painter(), ir.shrink(8.0), "sparkles", text_bright());
                     ui.add_space(10.0);
-                    ui.label(RichText::new("AI Assistant").size(15.0).strong().color(TEXT_BRIGHT));
+                    ui.label(RichText::new("AI Assistant").size(15.0).strong().color(text_bright()));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Sign in to Roblox to use Studio Assistant, or bring your own API key (Anthropic, OpenAI, Gemini) with full MCP access.")
                             .size(12.0)
-                            .color(TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     ui.add_space(14.0);
-                    if pill_button(ui, "Sign in to Roblox", theme::ACCENT, Color32::WHITE).clicked() {
+                    if pill_button(ui, "Sign in to Roblox", theme::accent(), Color32::WHITE).clicked() {
                         self.game.account.open = true;
                     }
                     ui.add_space(8.0);
-                    if pill_button(ui, "Use your own API key", PILL_BG, TEXT_BRIGHT).clicked() {
+                    if pill_button(ui, "Use your own API key", pill_bg(), text_bright()).clicked() {
                         self.assistant.settings_open = true;
                     }
                 });
@@ -184,7 +210,7 @@ impl Editor {
                             ui.set_width((ui.available_width()).max(80.0));
                             ui.horizontal(|ui| {
                                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                ti::paint(ui.painter(), ir, "alert-circle", theme::ERROR);
+                                ti::paint(ui.painter(), ir, "alert-circle", theme::error());
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.set_width((ui.available_width() - 26.0).max(60.0));
@@ -195,7 +221,7 @@ impl Editor {
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                    if icon_btn(ui, "x", 13.0, 20.0, TEXT_MUTED, "Dismiss").clicked() {
+                                    if icon_btn(ui, "x", 13.0, 20.0, text_muted(), "Dismiss").clicked() {
                                         dismiss = true;
                                     }
                                 });
@@ -219,8 +245,8 @@ impl Editor {
                 })
                 .show(ui, |ui| {
                     Frame::new()
-                        .fill(COMPOSER_BG)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(composer_bg())
+                        .stroke(Stroke::new(1.0, border_subtle()))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
@@ -239,11 +265,11 @@ impl Editor {
                                     plan.title.clone()
                                 };
                                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                ti::paint(ui.painter(), ir, chev, TEXT_MUTED);
+                                ti::paint(ui.painter(), ir, chev, text_muted());
                                 if ui
                                     .add(
                                         egui::Label::new(
-                                            RichText::new(title).size(12.5).strong().color(TEXT_BRIGHT),
+                                            RichText::new(title).size(12.5).strong().color(text_bright()),
                                         )
                                         .sense(Sense::click()),
                                     )
@@ -256,7 +282,7 @@ impl Editor {
                                     && !self.assistant.is_busy()
                                 {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if pill_button(ui, "Implement", theme::ACCENT, Color32::WHITE)
+                                        if pill_button(ui, "Implement", theme::accent(), Color32::WHITE)
                                             .clicked()
                                         {
                                             switch_to_agent_and_implement = true;
@@ -267,7 +293,7 @@ impl Editor {
                             if self.assistant.plan_expanded {
                                 if !plan.summary.is_empty() {
                                     ui.add_space(4.0);
-                                    ui.label(RichText::new(&plan.summary).size(12.0).color(TEXT_MUTED));
+                                    ui.label(RichText::new(&plan.summary).size(12.0).color(text_muted()));
                                 }
                                 if !plan.items.is_empty() {
                                     ui.add_space(4.0);
@@ -281,10 +307,10 @@ impl Editor {
                                                 ui.painter().circle_stroke(
                                                     ir.center(),
                                                     4.0,
-                                                    Stroke::new(1.1, TEXT_FAINT),
+                                                    Stroke::new(1.1, text_faint()),
                                                 );
                                             }
-                                            let col = if item.done { TEXT_MUTED } else { theme::TEXT };
+                                            let col = if item.done { text_muted() } else { theme::text() };
                                             ui.label(RichText::new(&item.text).size(12.0).color(col));
                                         });
                                     }
@@ -326,7 +352,7 @@ impl Editor {
                             ui.label(
                                 RichText::new("Hi there! What can I help you build?")
                                     .size(13.5)
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.add_space(16.0);
                             for (icon, label, prompt) in [
@@ -397,7 +423,7 @@ impl Editor {
                                                 ui.label(
                                                     RichText::new("Thinking…")
                                                         .size(12.5)
-                                                        .color(TEXT_MUTED),
+                                                        .color(text_muted()),
                                                 );
                                             });
                                             ui.add_space(12.0);
@@ -427,9 +453,9 @@ impl Editor {
                             if let Some(active) = &mut self.assistant.active_tool {
                                 if let ActiveToolKind::Questions { questions } = &mut active.kind {
                                     Frame::new()
-                                        .fill(COMPOSER_BG)
+                                        .fill(composer_bg())
                                         .corner_radius(CornerRadius::same(10))
-                                        .stroke(Stroke::new(1.0, COMPOSER_BORDER_FOCUS))
+                                        .stroke(Stroke::new(1.0, composer_border_focus()))
                                         .inner_margin(Margin::same(12))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width().max(80.0));
@@ -437,14 +463,14 @@ impl Editor {
                                                 RichText::new("Assistant has a question")
                                                     .strong()
                                                     .size(12.5)
-                                                    .color(TEXT_BRIGHT),
+                                                    .color(text_bright()),
                                             );
                                             for q in questions.iter_mut() {
                                                 ui.add_space(6.0);
                                                 ui.label(
                                                     RichText::new(&q.question)
                                                         .size(12.5)
-                                                        .color(theme::TEXT),
+                                                        .color(theme::text()),
                                                 );
                                                 if !q.options.is_empty() {
                                                     ui.add_space(4.0);
@@ -452,14 +478,14 @@ impl Editor {
                                                         for opt in &q.options {
                                                             let sel = q.answer == opt.label;
                                                             let bg = if sel {
-                                                                theme::ACCENT
+                                                                theme::accent()
                                                             } else {
-                                                                PILL_BG
+                                                                pill_bg()
                                                             };
                                                             let fg = if sel {
                                                                 Color32::WHITE
                                                             } else {
-                                                                theme::TEXT
+                                                                theme::text()
                                                             };
                                                             if pill_button(ui, &opt.label, bg, fg)
                                                                 .clicked()
@@ -480,7 +506,7 @@ impl Editor {
                                             if pill_button(
                                                 ui,
                                                 "Submit",
-                                                theme::ACCENT,
+                                                theme::accent(),
                                                 Color32::WHITE,
                                             )
                                             .clicked()
@@ -533,7 +559,7 @@ impl Editor {
                 Pos2::new(bar_rect.min.x, bar_rect.max.y),
                 Pos2::new(bar_rect.max.x, bar_rect.max.y),
             ],
-            Stroke::new(1.0, BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
 
         let inner = bar_rect.shrink2(Vec2::new(12.0, 0.0));
@@ -554,23 +580,23 @@ impl Editor {
         let title_galley = child.painter().layout_no_wrap(
             title_display,
             FontId::proportional(13.5),
-            TEXT_BRIGHT,
+            text_bright(),
         );
         let btn_w = (title_galley.size().x + 28.0).min((inner.width() - 90.0).max(90.0));
         let (tr, tresp) = child.allocate_exact_size(Vec2::new(btn_w, 28.0), Sense::click());
         if tresp.hovered() {
-            child.painter().rect_filled(tr, 6.0, PILL_BG);
+            child.painter().rect_filled(tr, 6.0, pill_bg());
         }
         child.painter().galley(
             Pos2::new(tr.min.x + 6.0, tr.center().y - title_galley.size().y / 2.0),
             title_galley,
-            TEXT_BRIGHT,
+            text_bright(),
         );
         let chev_r = Rect::from_center_size(
             Pos2::new(tr.max.x - 11.0, tr.center().y + 0.5),
             Vec2::splat(13.0),
         );
-        ti::paint(child.painter(), chev_r, "chevron-down", TEXT_MUTED);
+        ti::paint(child.painter(), chev_r, "chevron-down", text_muted());
 
         let threads_meta: Vec<(String, String, usize)> = self
             .assistant
@@ -609,24 +635,24 @@ impl Editor {
                             ui.painter().rect_filled(
                                 r,
                                 5.0,
-                                if selected { PILL_BG } else { theme::HOVER_BG },
+                                if selected { pill_bg() } else { theme::hover_bg() },
                             );
                         }
                         let g = ui.painter().layout_no_wrap(
                             label,
                             FontId::proportional(12.5),
-                            if selected { TEXT_BRIGHT } else { theme::TEXT },
+                            if selected { text_bright() } else { theme::text() },
                         );
                         ui.painter().galley(
                             Pos2::new(r.min.x + 8.0, r.center().y - g.size().y / 2.0),
                             g,
-                            theme::TEXT,
+                            theme::text(),
                         );
                         if resp.clicked() {
                             pick_thread = Some(id.clone());
                             ui.close();
                         }
-                        if icon_btn(ui, "trash", 13.0, 22.0, TEXT_FAINT, "Delete chat").clicked() {
+                        if icon_btn(ui, "trash", 13.0, 22.0, text_faint(), "Delete chat").clicked() {
                             delete_thread = Some(id.clone());
                         }
                     });
@@ -639,7 +665,7 @@ impl Editor {
         let mut toggle_auto: Option<bool> = None;
         child.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Overflow menu button (⋯)
-            let more_resp = icon_btn(ui, "dots", 16.0, 26.0, TEXT_MUTED, "Assistant options");
+            let more_resp = icon_btn(ui, "dots", 16.0, 26.0, text_muted(), "Assistant options");
             if more_resp.clicked() {
                 self.assistant.refresh_quota();
             }
@@ -657,7 +683,7 @@ impl Editor {
                     ui.horizontal(|ui| {
                         let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                         ui.painter().circle_filled(dr.center(), 3.5, dot_col);
-                        ui.label(RichText::new(&dot_tip).size(12.0).color(theme::TEXT));
+                        ui.label(RichText::new(&dot_tip).size(12.0).color(theme::text()));
                     });
 
                     // Quota section (product=2: Studio Assistant)
@@ -671,26 +697,26 @@ impl Editor {
                             "Daily usage"
                         };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(period_lbl).size(11.5).color(TEXT_MUTED));
+                            ui.label(RichText::new(period_lbl).size(11.5).color(text_muted()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!("{pct_used}% used"))
                                         .size(11.5)
-                                        .color(TEXT_BRIGHT),
+                                        .color(text_bright()),
                                 );
                             });
                         });
                         let (bar_r, _) =
                             ui.allocate_exact_size(Vec2::new(W, 4.0), Sense::hover());
-                        ui.painter().rect_filled(bar_r, 2.0, PILL_BG);
+                        ui.painter().rect_filled(bar_r, 2.0, pill_bg());
                         let fill_w = bar_r.width() * used_frac;
                         if fill_w > 0.0 {
                             let fill_col = if !q.allowed || used_frac >= 0.99 {
-                                theme::ERROR
+                                theme::error()
                             } else if used_frac >= 0.85 {
-                                theme::WARN
+                                theme::warn()
                             } else {
-                                theme::ACCENT
+                                theme::accent()
                             };
                             ui.painter().rect_filled(
                                 Rect::from_min_size(bar_r.min, Vec2::new(fill_w, bar_r.height())),
@@ -716,7 +742,7 @@ impl Editor {
                             reset_str.unwrap_or_default()
                         };
                         if !sub_line.is_empty() {
-                            ui.label(RichText::new(sub_line).size(10.5).color(TEXT_FAINT));
+                            ui.label(RichText::new(sub_line).size(10.5).color(text_faint()));
                         }
                         if q.subscription_credit_allowance > 0 {
                             ui.label(
@@ -725,7 +751,7 @@ impl Editor {
                                     q.subscription_credit_remaining, q.subscription_credit_allowance
                                 ))
                                 .size(10.5)
-                                .color(TEXT_FAINT),
+                                .color(text_faint()),
                             );
                         }
                         if q.limit_settings.additional_usage_enabled {
@@ -737,7 +763,7 @@ impl Editor {
                                     q.robux_balance
                                 ))
                                 .size(10.5)
-                                .color(TEXT_FAINT),
+                                .color(text_faint()),
                             );
                         }
                     }
@@ -765,7 +791,7 @@ impl Editor {
                 });
 
             ui.add_space(2.0);
-            if icon_btn(ui, "edit", 15.0, 26.0, TEXT_MUTED, "New chat").clicked() {
+            if icon_btn(ui, "edit", 15.0, 26.0, text_muted(), "New chat").clicked() {
                 create_new = true;
             }
         });
@@ -809,7 +835,7 @@ impl Editor {
 
                         // Sub-header with Back button
                         ui.horizontal(|ui| {
-                            if pill_button(ui, "← Back", PILL_BG, TEXT_BRIGHT).clicked() {
+                            if pill_button(ui, "← Back", pill_bg(), text_bright()).clicked() {
                                 self.assistant.settings_open = false;
                             }
                             ui.add_space(6.0);
@@ -817,10 +843,10 @@ impl Editor {
                                 RichText::new("API keys")
                                     .size(13.5)
                                     .strong()
-                                    .color(TEXT_BRIGHT),
+                                    .color(text_bright()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_btn(ui, "refresh", 14.0, 24.0, TEXT_MUTED, "Refresh models from API keys").clicked() {
+                                if icon_btn(ui, "refresh", 14.0, 24.0, text_muted(), "Refresh models from API keys").clicked() {
                                     refresh_now = true;
                                 }
                             });
@@ -839,9 +865,9 @@ impl Editor {
                             let has_creds = self.assistant.byok.has_credentials_for(prov);
 
                             Frame::new()
-                                .fill(COMPOSER_BG)
+                                .fill(composer_bg())
                                 .corner_radius(CornerRadius::same(8))
-                                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                .stroke(Stroke::new(1.0, border_subtle()))
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
                                     let inner_w = ui.available_width().max(120.0);
@@ -851,7 +877,7 @@ impl Editor {
                                             RichText::new(prov.display_name())
                                                 .size(12.5)
                                                 .strong()
-                                                .color(TEXT_BRIGHT),
+                                                .color(text_bright()),
                                         );
                                         if env_present {
                                             ui.label(
@@ -860,7 +886,7 @@ impl Editor {
                                                     prov.env_var().unwrap_or("")
                                                 ))
                                                 .size(10.5)
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                             );
                                         }
                                     });
@@ -908,7 +934,7 @@ impl Editor {
                                                 "Base URL (OpenAI, OpenRouter, Ollama, …)",
                                             )
                                             .size(10.5)
-                                            .color(TEXT_MUTED),
+                                            .color(text_muted()),
                                         );
                                         ui.add_space(3.0);
                                         if ui
@@ -933,7 +959,7 @@ impl Editor {
                                             ui.label(
                                                 RichText::new("Fetching available models…")
                                                     .size(11.0)
-                                                    .color(TEXT_MUTED),
+                                                    .color(text_muted()),
                                             );
                                         });
                                     } else if let Some(err) = err_msg {
@@ -941,7 +967,7 @@ impl Editor {
                                         ui.label(
                                             RichText::new(truncate_label(&err, 120))
                                                 .size(11.0)
-                                                .color(theme::ERROR),
+                                                .color(theme::error()),
                                         );
                                     } else if let Some(cnt) = model_cnt {
                                         ui.add_space(5.0);
@@ -958,7 +984,7 @@ impl Editor {
                                         ui.label(
                                             RichText::new("Not configured")
                                                 .size(10.5)
-                                                .color(TEXT_FAINT),
+                                                .color(text_faint()),
                                         );
                                     }
                                 });
@@ -971,7 +997,7 @@ impl Editor {
                         } else {
                             "Stored locally in ~/.config/rustudio/assistant_byok.json (0600 permissions)."
                         };
-                        ui.label(RichText::new(storage_note).size(10.5).color(TEXT_FAINT));
+                        ui.label(RichText::new(storage_note).size(10.5).color(text_faint()));
                     });
             });
 
@@ -1003,12 +1029,12 @@ impl Editor {
                 ui.set_width(ui.available_width().max(120.0));
 
                 let border_col = if was_focused {
-                    COMPOSER_BORDER_FOCUS
+                    composer_border_focus()
                 } else {
-                    COMPOSER_BORDER
+                    composer_border()
                 };
                 Frame::new()
-                    .fill(COMPOSER_BG)
+                    .fill(composer_bg())
                     .corner_radius(CornerRadius::same(12))
                     .stroke(Stroke::new(1.0, border_col))
                     .inner_margin(Margin {
@@ -1030,7 +1056,7 @@ impl Editor {
                             };
                             ui.horizontal(|ui| {
                                 Frame::new()
-                                    .fill(PILL_BG)
+                                    .fill(pill_bg())
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
@@ -1038,14 +1064,14 @@ impl Editor {
                                             ui.spacing_mut().item_spacing.x = 4.0;
                                             let (ir, _) = ui
                                                 .allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                                            ti::paint(ui.painter(), ir, "cube", theme::SELECT);
+                                            ti::paint(ui.painter(), ir, "cube", theme::select());
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{}{extra}",
                                                     truncate_label(&sel_path, 34)
                                                 ))
                                                 .size(11.0)
-                                                .color(theme::TEXT),
+                                                .color(theme::text()),
                                             );
                                         });
                                     });
@@ -1058,11 +1084,11 @@ impl Editor {
                             egui::TextEdit::multiline(&mut self.assistant.input)
                                 .frame(Frame::NONE)
                                 .font(FontId::proportional(13.0))
-                                .text_color(TEXT_BRIGHT)
+                                .text_color(text_bright())
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(1)
                                 .hint_text(
-                                    RichText::new("Ask Assistant").color(TEXT_FAINT).size(13.0),
+                                    RichText::new("Ask Assistant").color(text_faint()).size(13.0),
                                 ),
                         );
                         let focused = input_resp.has_focus();
@@ -1085,7 +1111,7 @@ impl Editor {
                         ui.horizontal(|ui| {
                             // Left: "+" quick-context menu & sliders auto-approve toggle
                             let plus_resp =
-                                icon_circle_btn(ui, "plus", 14.0, 26.0, PILL_BG, theme::TEXT, "Quick actions");
+                                icon_circle_btn(ui, "plus", 14.0, 26.0, pill_bg(), theme::text(), "Quick actions");
                             egui::Popup::menu(&plus_resp)
                                 .width(220.0)
                                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
@@ -1110,7 +1136,7 @@ impl Editor {
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            let auto_fg = if auto_on { theme::SELECT } else { TEXT_MUTED };
+                            let auto_fg = if auto_on { theme::select() } else { text_muted() };
                             if icon_circle_btn(
                                 ui,
                                 "adjustments-horizontal",
@@ -1158,8 +1184,8 @@ impl Editor {
                                         "square-filled",
                                         10.0,
                                         28.0,
-                                        PILL_HOVER,
-                                        TEXT_BRIGHT,
+                                        pill_hover(),
+                                        text_bright(),
                                         "Stop generating",
                                     )
                                     .clicked()
@@ -1168,9 +1194,9 @@ impl Editor {
                                     }
                                 } else {
                                     let (bg, fg) = if has_text {
-                                        (TEXT_BRIGHT, CANVAS_BG)
+                                        (text_bright(), canvas_bg())
                                     } else {
-                                        (PILL_BG, TEXT_FAINT)
+                                        (pill_bg(), text_faint())
                                     };
                                     let resp = icon_circle_btn(
                                         ui,
@@ -1193,7 +1219,7 @@ impl Editor {
                                 let mg = ui.painter().layout_no_wrap(
                                     mode_lbl.into(),
                                     FontId::proportional(12.0),
-                                    theme::TEXT,
+                                    theme::text(),
                                 );
                                 let (mr, mresp) = ui.allocate_exact_size(
                                     Vec2::new(mg.size().x + 28.0, 26.0),
@@ -1202,18 +1228,18 @@ impl Editor {
                                 ui.painter().rect_filled(
                                     mr,
                                     13.0,
-                                    if mresp.hovered() { PILL_HOVER } else { PILL_BG },
+                                    if mresp.hovered() { pill_hover() } else { pill_bg() },
                                 );
                                 ui.painter().galley(
                                     Pos2::new(mr.min.x + 10.0, mr.center().y - mg.size().y / 2.0),
                                     mg,
-                                    theme::TEXT,
+                                    theme::text(),
                                 );
                                 let cr = Rect::from_center_size(
                                     Pos2::new(mr.max.x - 10.0, mr.center().y + 0.5),
                                     Vec2::splat(11.0),
                                 );
-                                ti::paint(ui.painter(), cr, "chevron-down", TEXT_MUTED);
+                                ti::paint(ui.painter(), cr, "chevron-down", text_muted());
 
                                 let mut picked_mode: Option<AssistantMode> = None;
                                 egui::Popup::menu(&mresp)
@@ -1235,28 +1261,28 @@ impl Editor {
                                                 ui.painter().rect_filled(
                                                     r,
                                                     6.0,
-                                                    if sel { PILL_BG } else { theme::HOVER_BG },
+                                                    if sel { pill_bg() } else { theme::hover_bg() },
                                                 );
                                             }
                                             let g1 = ui.painter().layout_no_wrap(
                                                 m.label().into(),
                                                 FontId::proportional(12.5),
-                                                TEXT_BRIGHT,
+                                                text_bright(),
                                             );
                                             let g2 = ui.painter().layout_no_wrap(
                                                 desc.into(),
                                                 FontId::proportional(10.5),
-                                                TEXT_MUTED,
+                                                text_muted(),
                                             );
                                             ui.painter().galley(
                                                 Pos2::new(r.min.x + 8.0, r.min.y + 4.0),
                                                 g1,
-                                                TEXT_BRIGHT,
+                                                text_bright(),
                                             );
                                             ui.painter().galley(
                                                 Pos2::new(r.min.x + 8.0, r.min.y + 20.0),
                                                 g2,
-                                                TEXT_MUTED,
+                                                text_muted(),
                                             );
                                             if resp.clicked() {
                                                 picked_mode = Some(m);
@@ -1278,9 +1304,9 @@ impl Editor {
                                     pill_lbl,
                                     FontId::proportional(11.5),
                                     if self.assistant.byok.provider.is_byok() {
-                                        TEXT_BRIGHT
+                                        text_bright()
                                     } else {
-                                        TEXT_MUTED
+                                        text_muted()
                                     },
                                 );
                                 let (pr, presp) = ui.allocate_exact_size(
@@ -1291,23 +1317,23 @@ impl Editor {
                                     pr,
                                     13.0,
                                     if presp.hovered() {
-                                        PILL_HOVER
+                                        pill_hover()
                                     } else if self.assistant.byok.provider.is_byok() {
                                         Color32::from_rgb(36, 46, 62)
                                     } else {
-                                        PILL_BG
+                                        pill_bg()
                                     },
                                 );
                                 ui.painter().galley(
                                     Pos2::new(pr.min.x + 9.0, pr.center().y - pg.size().y / 2.0),
                                     pg,
-                                    theme::TEXT,
+                                    theme::text(),
                                 );
                                 let pcr = Rect::from_center_size(
                                     Pos2::new(pr.max.x - 9.0, pr.center().y + 0.5),
                                     Vec2::splat(10.0),
                                 );
-                                ti::paint(ui.painter(), pcr, "chevron-down", TEXT_MUTED);
+                                ti::paint(ui.painter(), pcr, "chevron-down", text_muted());
                                 if presp.clicked() {
                                     self.assistant.refresh_all_configured_models(false);
                                 }
@@ -1340,7 +1366,7 @@ impl Editor {
                                                 "refresh",
                                                 13.5,
                                                 24.0,
-                                                TEXT_MUTED,
+                                                text_muted(),
                                                 "Refresh available models",
                                             )
                                             .clicked()
@@ -1401,7 +1427,7 @@ impl Editor {
                                                         )
                                                         .size(10.0)
                                                         .strong()
-                                                        .color(TEXT_FAINT),
+                                                        .color(text_faint()),
                                                     );
                                                     ui.add_space(2.0);
 
@@ -1412,7 +1438,7 @@ impl Editor {
                                                             ui.label(
                                                                 RichText::new("Loading models…")
                                                                     .size(11.5)
-                                                                    .color(TEXT_MUTED),
+                                                                    .color(text_muted()),
                                                             );
                                                         });
                                                     } else if let Some(err) =
@@ -1421,7 +1447,7 @@ impl Editor {
                                                         ui.label(
                                                             RichText::new(truncate_label(err, 90))
                                                                 .size(11.0)
-                                                                .color(theme::ERROR),
+                                                                .color(theme::error()),
                                                         );
                                                     } else if let Some(list) =
                                                         self.assistant.models.get(&prov)
@@ -1470,7 +1496,7 @@ impl Editor {
                                                                     "No matching models."
                                                                 })
                                                                 .size(11.0)
-                                                                .color(TEXT_FAINT),
+                                                                .color(text_faint()),
                                                             );
                                                         }
                                                     }
@@ -1483,7 +1509,7 @@ impl Editor {
                                                             "Add an Anthropic, OpenAI, or Gemini API key to list all models on your key with full MCP access.",
                                                         )
                                                         .size(11.0)
-                                                        .color(TEXT_FAINT),
+                                                        .color(text_faint()),
                                                     );
                                                 }
                                             });
@@ -1548,7 +1574,7 @@ impl Editor {
                             _ => "This is an AI-powered conversation. It may make mistakes.".to_string(),
                         }
                     };
-                    ui.label(RichText::new(footer).size(10.5).color(TEXT_FAINT));
+                    ui.label(RichText::new(footer).size(10.5).color(text_faint()));
                 });
             });
     }
@@ -1559,18 +1585,18 @@ fn render_user_bubble(ui: &mut egui::Ui, text: &str, max_w: f32) {
     let font = FontId::proportional(13.0);
     let galley = ui
         .painter()
-        .layout(text.to_string(), font.clone(), TEXT_BRIGHT, bubble_max_w);
+        .layout(text.to_string(), font.clone(), text_bright(), bubble_max_w);
     let text_w = (galley.size().x.ceil() + 2.0).clamp(16.0, bubble_max_w);
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::new()
-            .fill(USER_BUBBLE_BG)
+            .fill(user_bubble_bg())
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(text_w);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(text).font(font).color(TEXT_BRIGHT)).wrap(),
+                        egui::Label::new(RichText::new(text).font(font).color(text_bright())).wrap(),
                     );
                 });
             });
@@ -1759,7 +1785,7 @@ fn render_activity_group(
     let (hdr_r, hdr_resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
     if hdr_resp.hovered() {
         ui.painter()
-            .rect_filled(hdr_r, 6.0, Color32::from_rgb(31, 33, 40));
+            .rect_filled(hdr_r, 6.0, theme::panel_dark());
     }
     let chev_r = Rect::from_center_size(
         Pos2::new(hdr_r.min.x + 10.0, hdr_r.center().y),
@@ -1773,7 +1799,7 @@ fn render_activity_group(
         } else {
             "chevron-right"
         },
-        TEXT_MUTED,
+        text_muted(),
     );
 
     let mut text_x = hdr_r.min.x + 22.0;
@@ -1790,9 +1816,9 @@ fn render_activity_group(
     let label_col = if any_error && !any_running {
         Color32::from_rgb(218, 134, 134)
     } else if hdr_resp.hovered() {
-        TEXT_BRIGHT
+        text_bright()
     } else {
-        TEXT_MUTED
+        text_muted()
     };
     let g = ui
         .painter()
@@ -1833,7 +1859,7 @@ fn render_activity_group(
                     Pos2::new(rail_x, start_y + 2.0),
                     Pos2::new(rail_x, inner.response.rect.max.y - 2.0),
                 ],
-                Stroke::new(1.5, BORDER_SUBTLE),
+                Stroke::new(1.5, border_subtle()),
             );
         });
     } else {
@@ -1875,7 +1901,7 @@ fn render_activity_group(
                     Pos2::new(rail_x, start_y + 2.0),
                     Pos2::new(rail_x, inner.response.rect.max.y - 2.0),
                 ],
-                Stroke::new(1.5, BORDER_SUBTLE),
+                Stroke::new(1.5, border_subtle()),
             );
         });
     }
@@ -1893,7 +1919,7 @@ fn render_thinking_block(
     let (row_r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
     if resp.hovered() || *expanded {
         ui.painter()
-            .rect_filled(row_r, 6.0, Color32::from_rgb(31, 33, 40));
+            .rect_filled(row_r, 6.0, theme::panel_dark());
     }
     let chev = if *expanded {
         "chevron-down"
@@ -1908,7 +1934,7 @@ fn render_thinking_block(
         let mut sp_ui = ui.new_child(egui::UiBuilder::new().max_rect(ir));
         sp_ui.spinner();
     } else {
-        ti::paint(ui.painter(), ir, chev, TEXT_FAINT);
+        ti::paint(ui.painter(), ir, chev, text_faint());
     }
     let label = if actively_thinking {
         "Thinking…"
@@ -1917,11 +1943,11 @@ fn render_thinking_block(
     };
     let g = ui
         .painter()
-        .layout_no_wrap(label.into(), FontId::proportional(12.0), TEXT_MUTED);
+        .layout_no_wrap(label.into(), FontId::proportional(12.0), text_muted());
     ui.painter().galley(
         Pos2::new(row_r.min.x + 25.0, row_r.center().y - g.size().y / 2.0),
         g,
-        TEXT_MUTED,
+        text_muted(),
     );
     if resp.clicked() {
         *expanded = !*expanded;
@@ -1936,7 +1962,7 @@ fn render_thinking_block(
                 ui.label(
                     RichText::new(thinking)
                         .size(12.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
             });
             let rail_x = inner.response.rect.min.x - 7.0;
@@ -1945,7 +1971,7 @@ fn render_thinking_block(
                     Pos2::new(rail_x, start_y + 2.0),
                     Pos2::new(rail_x, inner.response.rect.max.y - 2.0),
                 ],
-                Stroke::new(2.0, BORDER_SUBTLE),
+                Stroke::new(2.0, border_subtle()),
             );
         });
     }
@@ -1957,7 +1983,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
     // Awaiting approval gets a prominent, clean approval card
     if tc.status == ToolCallStatus::AwaitingApproval {
         Frame::new()
-            .fill(COMPOSER_BG)
+            .fill(composer_bg())
             .corner_radius(CornerRadius::same(8))
             .stroke(Stroke::new(1.0, Color32::from_rgb(122, 98, 42)))
             .inner_margin(Margin::symmetric(10, 8))
@@ -1965,39 +1991,39 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
                 ui.set_width(ui.available_width().max(80.0));
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    ti::paint(ui.painter(), ir, tool_icon(&tc.name), theme::WARN);
+                    ti::paint(ui.painter(), ir, tool_icon(&tc.name), theme::warn());
                     ui.label(
                         RichText::new(tool_human_title(tc))
                             .size(12.5)
                             .strong()
-                            .color(TEXT_BRIGHT),
+                            .color(text_bright()),
                     );
                 });
                 if let Some(preview) = tool_approval_preview(tc) {
                     ui.add_space(6.0);
                     Frame::new()
-                        .fill(CODE_BG)
+                        .fill(code_bg())
                         .corner_radius(CornerRadius::same(6))
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .stroke(Stroke::new(1.0, border_subtle()))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width().max(60.0));
                             ui.label(
                                 RichText::new(preview)
                                     .font(FontId::monospace(11.0))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                         });
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if pill_button(ui, "Allow", theme::ACCENT, Color32::WHITE).clicked() {
+                    if pill_button(ui, "Allow", theme::accent(), Color32::WHITE).clicked() {
                         decision = Some((true, false));
                     }
-                    if pill_button(ui, "Always allow", PILL_BG, theme::TEXT).clicked() {
+                    if pill_button(ui, "Always allow", pill_bg(), theme::text()).clicked() {
                         decision = Some((true, true));
                     }
-                    if pill_button(ui, "Deny", Color32::TRANSPARENT, TEXT_MUTED).clicked() {
+                    if pill_button(ui, "Deny", Color32::TRANSPARENT, text_muted()).clicked() {
                         decision = Some((false, false));
                     }
                 });
@@ -2010,7 +2036,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
     let row_w = ui.available_width().max(80.0);
     let (row_r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), Sense::click());
     if resp.hovered() || tc.expanded {
-        ui.painter().rect_filled(row_r, 6.0, Color32::from_rgb(31, 33, 40));
+        ui.painter().rect_filled(row_r, 6.0, theme::panel_dark());
     }
 
     let icon_r = Rect::from_center_size(Pos2::new(row_r.min.x + 12.0, row_r.center().y), Vec2::splat(13.0));
@@ -2023,7 +2049,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
             ti::paint(ui.painter(), icon_r, tool_icon(&tc.name), OK_GREEN);
         }
         ToolCallStatus::Error | ToolCallStatus::Denied => {
-            ti::paint(ui.painter(), icon_r, "x", theme::ERROR);
+            ti::paint(ui.painter(), icon_r, "x", theme::error());
         }
         ToolCallStatus::AwaitingApproval => {}
     }
@@ -2032,15 +2058,15 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
         truncate_label(&title, 48),
         FontId::proportional(12.0),
         if matches!(tc.status, ToolCallStatus::Error | ToolCallStatus::Denied) {
-            theme::ERROR
+            theme::error()
         } else {
-            TEXT_MUTED
+            text_muted()
         },
     );
     ui.painter().galley(
         Pos2::new(row_r.min.x + 25.0, row_r.center().y - g.size().y / 2.0),
         g,
-        TEXT_MUTED,
+        text_muted(),
     );
 
     if resp.hovered() || tc.expanded {
@@ -2056,7 +2082,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
             } else {
                 "chevron-right"
             },
-            TEXT_FAINT,
+            text_faint(),
         );
     }
 
@@ -2067,9 +2093,9 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
     if tc.expanded {
         ui.add_space(4.0);
         Frame::new()
-            .fill(CODE_BG)
+            .fill(code_bg())
             .corner_radius(CornerRadius::same(6))
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .stroke(Stroke::new(1.0, border_subtle()))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(60.0));
@@ -2085,7 +2111,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
                         ui.label(
                             RichText::new(truncate_label(&pretty, 1000))
                                 .font(FontId::monospace(10.5))
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 }
@@ -2093,7 +2119,7 @@ fn render_tool_row(ui: &mut egui::Ui, tc: &mut ToolCallRecord) -> Option<(bool, 
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(2.0);
-                    let col = if tc.is_error { theme::ERROR } else { TEXT_MUTED };
+                    let col = if tc.is_error { theme::error() } else { text_muted() };
                     ui.label(
                         RichText::new(truncate_label(&tc.output_preview, 1200))
                             .font(FontId::monospace(10.5))
@@ -2261,27 +2287,27 @@ fn starter_chip(ui: &mut egui::Ui, icon: &str, label: &str) -> egui::Response {
     let w = ui.available_width().min(320.0);
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
     let bg = if resp.hovered() {
-        PILL_BG
+        pill_bg()
     } else {
-        COMPOSER_BG
+        composer_bg()
     };
     let border = if resp.hovered() {
-        COMPOSER_BORDER
+        composer_border()
     } else {
-        BORDER_SUBTLE
+        border_subtle()
     };
     ui.painter().rect_filled(r, 8.0, bg);
     ui.painter()
         .rect_stroke(r, 8.0, Stroke::new(1.0, border), StrokeKind::Inside);
     let ir = Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(14.0));
-    ti::paint(ui.painter(), ir, icon, TEXT_MUTED);
+    ti::paint(ui.painter(), ir, icon, text_muted());
     let g = ui
         .painter()
-        .layout_no_wrap(label.into(), FontId::proportional(12.5), theme::TEXT);
+        .layout_no_wrap(label.into(), FontId::proportional(12.5), theme::text());
     ui.painter().galley(
         Pos2::new(r.min.x + 32.0, r.center().y - g.size().y / 2.0),
         g,
-        theme::TEXT,
+        theme::text(),
     );
     resp
 }
@@ -2296,25 +2322,25 @@ fn icon_btn(
 ) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(box_sz), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 6.0, PILL_BG);
+        ui.painter().rect_filled(r, 6.0, pill_bg());
     }
     let ir = Rect::from_center_size(r.center(), Vec2::splat(icon_sz));
     ti::paint(
         ui.painter(),
         ir,
         icon,
-        if resp.hovered() { TEXT_BRIGHT } else { color },
+        if resp.hovered() { text_bright() } else { color },
     );
     resp.on_hover_text(tooltip)
 }
 
 fn context_ring_color(fraction: f32) -> Color32 {
     if fraction >= 0.85 {
-        theme::ERROR
+        theme::error()
     } else if fraction >= 0.65 {
-        theme::WARN
+        theme::warn()
     } else {
-        theme::ACCENT
+        theme::accent()
     }
 }
 
@@ -2336,7 +2362,7 @@ fn render_context_ring_btn(ui: &mut egui::Ui, snap: &ContextSnapshot) -> egui::R
     let ring_col = context_ring_color(snap.fraction);
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     if resp.hovered() {
-        ui.painter().circle_filled(r.center(), 13.0, PILL_BG);
+        ui.painter().circle_filled(r.center(), 13.0, pill_bg());
     }
 
     let center = r.center();
@@ -2380,7 +2406,7 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
             RichText::new("Context window")
                 .size(12.5)
                 .strong()
-                .color(TEXT_BRIGHT),
+                .color(text_bright()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
@@ -2397,12 +2423,12 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
         truncate_label(&snap.model_label, 28),
         if snap.exact { "exact" } else { "estimated" }
     );
-    ui.label(RichText::new(sub).size(10.5).color(TEXT_FAINT));
+    ui.label(RichText::new(sub).size(10.5).color(text_faint()));
     ui.add_space(6.0);
 
     // Segmented progress bar: System & tools + Conversation + Free
     let (bar_r, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-    ui.painter().rect_filled(bar_r, 3.0, PILL_BG);
+    ui.painter().rect_filled(bar_r, 3.0, pill_bg());
     let max_f = snap.max_tokens.max(1) as f32;
     let sys_frac = (snap.system_and_tools_est as f32 / max_f).clamp(0.0, 1.0);
     let total_frac = snap.fraction.clamp(0.0, 1.0);
@@ -2432,7 +2458,7 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
                 format_tokens(snap.conversation_est),
             ))
             .size(10.0)
-            .color(TEXT_FAINT),
+            .color(text_faint()),
         );
     }
 
@@ -2445,13 +2471,13 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
             format_tokens(snap.used_tokens),
             format_tokens(snap.max_tokens)
         ),
-        TEXT_BRIGHT,
+        text_bright(),
     );
     context_kv_row(
         ui,
         "Remaining",
         &format!("{} tokens", format_tokens(remaining)),
-        TEXT_MUTED,
+        text_muted(),
     );
     if let Some(inp) = snap.last_input {
         let val = if let Some(cached) = snap.cache_read.filter(|&c| c > 0) {
@@ -2459,17 +2485,17 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
         } else {
             format_tokens(inp)
         };
-        context_kv_row(ui, "Last prompt", &val, TEXT_MUTED);
+        context_kv_row(ui, "Last prompt", &val, text_muted());
     }
     if let Some(out) = snap.last_output {
-        context_kv_row(ui, "Last reply", &format_tokens(out), TEXT_MUTED);
+        context_kv_row(ui, "Last reply", &format_tokens(out), text_muted());
     }
     if snap.session_total > 0 {
         context_kv_row(
             ui,
             "Thread total",
             &format!("{} tokens", format_tokens(snap.session_total)),
-            TEXT_FAINT,
+            text_faint(),
         );
     }
 
@@ -2480,7 +2506,7 @@ fn render_context_popup_body(ui: &mut egui::Ui, width: f32, snap: &ContextSnapsh
 
 fn context_kv_row(ui: &mut egui::Ui, label: &str, value: &str, value_col: Color32) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(TEXT_MUTED));
+        ui.label(RichText::new(label).size(11.0).color(text_muted()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(value).size(11.0).color(value_col));
         });
@@ -2498,9 +2524,9 @@ fn icon_circle_btn(
 ) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     let fill = if resp.hovered() && bg == Color32::TRANSPARENT {
-        PILL_BG
-    } else if resp.hovered() && bg == PILL_BG {
-        PILL_HOVER
+        pill_bg()
+    } else if resp.hovered() && bg == pill_bg() {
+        pill_hover()
     } else {
         bg
     };
@@ -2519,9 +2545,9 @@ fn pill_button(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> egui
     let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 20.0, 26.0), Sense::click());
     let fill = if resp.hovered() {
         if bg == Color32::TRANSPARENT {
-            PILL_BG
-        } else if bg == PILL_BG {
-            PILL_HOVER
+            pill_bg()
+        } else if bg == pill_bg() {
+            pill_hover()
         } else {
             bg.gamma_multiply(1.12)
         }
@@ -2542,11 +2568,11 @@ fn pill_button(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> egui
 fn menu_row_btn(ui: &mut egui::Ui, width: f32, icon: &str, label: &str, danger: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 5.0, PILL_BG);
+        ui.painter().rect_filled(r, 5.0, pill_bg());
     }
-    let fg = if danger { theme::ERROR } else { theme::TEXT };
+    let fg = if danger { theme::error() } else { theme::text() };
     let ir = Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(14.0));
-    ti::paint(ui.painter(), ir, icon, if danger { theme::ERROR } else { TEXT_MUTED });
+    ti::paint(ui.painter(), ir, icon, if danger { theme::error() } else { text_muted() });
     let g = ui
         .painter()
         .layout_no_wrap(label.into(), FontId::proportional(12.5), fg);
@@ -2568,19 +2594,19 @@ fn model_picker_row(
     let height = if subtitle.is_some() { 38.0 } else { 26.0 };
     let (r, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 5.0, PILL_HOVER);
+        ui.painter().rect_filled(r, 5.0, pill_hover());
     } else if selected {
-        ui.painter().rect_filled(r, 5.0, PILL_BG);
+        ui.painter().rect_filled(r, 5.0, pill_bg());
     }
     let text_right = if selected { r.max.x - 24.0 } else { r.max.x - 8.0 };
     let clip = Rect::from_min_max(Pos2::new(r.min.x + 8.0, r.min.y), Pos2::new(text_right, r.max.y));
     let p = ui.painter().with_clip_rect(clip);
-    let primary_col = if selected { TEXT_BRIGHT } else { theme::TEXT };
+    let primary_col = if selected { text_bright() } else { theme::text() };
     if let Some(sub) = subtitle {
         let g1 = p.layout_no_wrap(primary.into(), FontId::proportional(12.0), primary_col);
-        let g2 = p.layout_no_wrap(sub.into(), FontId::monospace(10.0), TEXT_FAINT);
+        let g2 = p.layout_no_wrap(sub.into(), FontId::monospace(10.0), text_faint());
         p.galley(Pos2::new(r.min.x + 8.0, r.min.y + 4.0), g1, primary_col);
-        p.galley(Pos2::new(r.min.x + 8.0, r.min.y + 21.0), g2, TEXT_FAINT);
+        p.galley(Pos2::new(r.min.x + 8.0, r.min.y + 21.0), g2, text_faint());
     } else {
         let g1 = p.layout_no_wrap(primary.into(), FontId::proportional(12.0), primary_col);
         p.galley(
@@ -2591,7 +2617,7 @@ fn model_picker_row(
     }
     if selected {
         let cr = Rect::from_center_size(Pos2::new(r.max.x - 13.0, r.center().y), Vec2::splat(13.0));
-        ti::paint(ui.painter(), cr, "check", theme::ACCENT);
+        ti::paint(ui.painter(), cr, "check", theme::accent());
     }
     resp.clicked()
 }
@@ -2661,7 +2687,7 @@ fn render_markdown(ui: &mut egui::Ui, text: &str) {
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
             ui.painter().line_segment(
                 [Pos2::new(r.min.x, r.center().y), Pos2::new(r.max.x, r.center().y)],
-                Stroke::new(1.0, BORDER_SUBTLE),
+                Stroke::new(1.0, border_subtle()),
             );
             ui.add_space(6.0);
             i += 1;
@@ -2678,7 +2704,7 @@ fn render_markdown(ui: &mut egui::Ui, text: &str) {
                 _ => (4.0, 12.5),
             };
             ui.add_space(top_sp);
-            let job = build_inline_job(heading_text, size, TEXT_BRIGHT, true);
+            let job = build_inline_job(heading_text, size, text_bright(), true);
             ui.add(egui::Label::new(job).wrap());
             ui.add_space(2.0);
             i += 1;
@@ -2959,7 +2985,7 @@ fn render_markdown_table(
     let mut nat_w = vec![48.0f32; col_count];
     let mut floor_w = vec![56.0f32; col_count];
     let measure_cell = |text: &str, is_header: bool, nat: &mut f32, flr: &mut f32| {
-        let col = if is_header { TEXT_BRIGHT } else { theme::TEXT };
+        let col = if is_header { text_bright() } else { theme::text() };
         let mut job = build_inline_job(text, 12.0, col, is_header);
         job.wrap.max_width = f32::INFINITY;
         let galley = ui.painter().layout_job(job);
@@ -3000,9 +3026,9 @@ fn render_markdown_table(
 
     ui.add_space(6.0);
     Frame::new()
-        .fill(CODE_BG)
+        .fill(code_bg())
         .corner_radius(CornerRadius::same(8))
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0, border_subtle()))
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
             ui.set_width(avail_w);
@@ -3044,7 +3070,7 @@ fn render_markdown_table(
                     let rect = grid_resp.response.rect;
                     let right_x = rect.max.x.max(rect.min.x + inner_w);
                     for (idx, y) in row_ys.into_iter().enumerate() {
-                        let col = if idx == 0 { COMPOSER_BORDER } else { BORDER_SUBTLE };
+                        let col = if idx == 0 { composer_border() } else { border_subtle() };
                         ui.painter().line_segment(
                             [Pos2::new(rect.min.x, y), Pos2::new(right_x, y)],
                             Stroke::new(1.0, col),
@@ -3090,7 +3116,7 @@ fn render_table_cell(
     is_header: bool,
     col_w: f32,
 ) {
-    let color = if is_header { TEXT_BRIGHT } else { theme::TEXT };
+    let color = if is_header { text_bright() } else { theme::text() };
     let text_w = (col_w - 20.0).max(36.0);
     let mut job = build_inline_job(text, 12.0, color, is_header);
     job.wrap.max_width = text_w;
@@ -3122,7 +3148,7 @@ fn render_blockquote(ui: &mut egui::Ui, quote_lines: &[&str]) {
                 if ql.trim().is_empty() {
                     ui.add_space(4.0);
                 } else {
-                    let job = build_inline_job(ql, 12.5, TEXT_MUTED, false);
+                    let job = build_inline_job(ql, 12.5, text_muted(), false);
                     ui.add(egui::Label::new(job).wrap());
                 }
             }
@@ -3133,7 +3159,7 @@ fn render_blockquote(ui: &mut egui::Ui, quote_lines: &[&str]) {
                 Pos2::new(rail_x, start_y + 2.0),
                 Pos2::new(rail_x, inner.response.rect.max.y - 2.0),
             ],
-            Stroke::new(2.5, COMPOSER_BORDER),
+            Stroke::new(2.5, composer_border()),
         );
     });
     ui.add_space(4.0);
@@ -3151,9 +3177,9 @@ fn render_task_item(ui: &mut egui::Ui, indent_lvl: usize, checked: bool, rest: &
         if checked {
             ti::paint(ui.painter(), icon_r, "square-check", OK_GREEN);
         } else {
-            ti::paint(ui.painter(), icon_r, "square", TEXT_MUTED);
+            ti::paint(ui.painter(), icon_r, "square", text_muted());
         }
-        let text_col = if checked { TEXT_MUTED } else { theme::TEXT };
+        let text_col = if checked { text_muted() } else { theme::text() };
         let job = build_inline_job(rest, 13.0, text_col, false);
         ui.add(egui::Label::new(job).wrap());
     });
@@ -3165,7 +3191,7 @@ fn render_bullet_item(ui: &mut egui::Ui, indent_lvl: usize, rest: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(4.0 + indent);
-        ui.label(RichText::new(bullet).size(13.0).color(TEXT_MUTED));
+        ui.label(RichText::new(bullet).size(13.0).color(text_muted()));
         render_inline_markdown(ui, rest);
     });
 }
@@ -3175,7 +3201,7 @@ fn render_ordered_item(ui: &mut egui::Ui, indent_lvl: usize, num_label: &str, re
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(2.0 + indent);
-        ui.label(RichText::new(num_label).size(12.5).color(TEXT_MUTED));
+        ui.label(RichText::new(num_label).size(12.5).color(text_muted()));
         render_inline_markdown(ui, rest);
     });
 }
@@ -3183,15 +3209,15 @@ fn render_ordered_item(ui: &mut egui::Ui, indent_lvl: usize, num_label: &str, re
 fn render_code_block(ui: &mut egui::Ui, lang: &str, code: &str, block_idx: usize) {
     ui.add_space(5.0);
     Frame::new()
-        .fill(CODE_BG)
+        .fill(code_bg())
         .corner_radius(CornerRadius::same(8))
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0, border_subtle()))
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(80.0));
             // Header bar
             Frame::new()
-                .fill(CODE_HEADER_BG)
+                .fill(code_header_bg())
                 .corner_radius(CornerRadius {
                     nw: 8,
                     ne: 8,
@@ -3202,9 +3228,9 @@ fn render_code_block(ui: &mut egui::Ui, lang: &str, code: &str, block_idx: usize
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let lbl = if lang.is_empty() { "code" } else { lang };
-                        ui.label(RichText::new(lbl).size(11.0).color(TEXT_MUTED));
+                        ui.label(RichText::new(lbl).size(11.0).color(text_muted()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "copy", 13.0, 22.0, TEXT_MUTED, "Copy code").clicked() {
+                            if icon_btn(ui, "copy", 13.0, 22.0, text_muted(), "Copy code").clicked() {
                                 ui.ctx().copy_text(code.to_string());
                             }
                         });
@@ -3229,7 +3255,7 @@ fn render_code_block(ui: &mut egui::Ui, lang: &str, code: &str, block_idx: usize
 }
 
 fn render_inline_markdown(ui: &mut egui::Ui, line: &str) {
-    let job = build_inline_job(line, 13.0, theme::TEXT, false);
+    let job = build_inline_job(line, 13.0, theme::text(), false);
     ui.add(egui::Label::new(job).wrap());
 }
 
@@ -3253,7 +3279,7 @@ fn build_inline_job(
     };
     let bold_fmt = egui::TextFormat {
         font_id: FontId::new(size, bold_family.clone()),
-        color: TEXT_BRIGHT,
+        color: text_bright(),
         ..Default::default()
     };
     let italic_fmt = egui::TextFormat {
@@ -3264,20 +3290,20 @@ fn build_inline_job(
     };
     let bold_italic_fmt = egui::TextFormat {
         font_id: FontId::new(size, bold_family),
-        color: TEXT_BRIGHT,
+        color: text_bright(),
         italics: true,
         ..Default::default()
     };
     let strike_fmt = egui::TextFormat {
         font_id: FontId::proportional(size),
-        color: TEXT_MUTED,
-        strikethrough: Stroke::new(1.0, TEXT_MUTED),
+        color: text_muted(),
+        strikethrough: Stroke::new(1.0, text_muted()),
         ..Default::default()
     };
     let link_fmt = egui::TextFormat {
         font_id: FontId::proportional(size),
-        color: theme::ACCENT,
-        underline: Stroke::new(1.0, theme::ACCENT),
+        color: theme::accent(),
+        underline: Stroke::new(1.0, theme::accent()),
         ..Default::default()
     };
     let code_fmt = egui::TextFormat {
@@ -3490,7 +3516,7 @@ mod tests {
         assert!(!is_horizontal_rule("--"));
 
         // snake_case identifiers should NOT be split into italics
-        let snake = build_inline_job("use my_var_name here", 13.0, theme::TEXT, false);
+        let snake = build_inline_job("use my_var_name here", 13.0, theme::text(), false);
         assert_eq!(snake.sections.len(), 1);
         assert_eq!(snake.text, "use my_var_name here");
 
@@ -3498,7 +3524,7 @@ mod tests {
         let rich = build_inline_job(
             "**bold** *em* ~~old~~ `code` [docs](https://example.com)",
             13.0,
-            theme::TEXT,
+            theme::text(),
             false,
         );
         assert!(rich.text.contains("bold"));

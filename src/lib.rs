@@ -17,12 +17,12 @@
 //!
 //! `src/main.rs` is the GUI entry point and calls [`run`].
 
+pub mod addons;
 pub mod android_bridge;
 pub mod anim_editor;
 pub mod mobile_ui;
 pub mod command_bar;
 pub mod asset_manager;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_store;
 pub mod toolbox;
 pub mod ui_pointer;
@@ -46,6 +46,7 @@ pub use rustudio_player::{account, asset_report, emote_wheel, game, game_view, k
 #[cfg(not(target_arch = "wasm32"))]
 pub mod frame_watchdog;
 pub mod class_icons;
+pub mod christmas;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bin_dump;
 #[cfg(unix)]
@@ -76,12 +77,12 @@ mod panel_cache;
 pub mod panels;
 pub mod part_drag;
 pub mod output_panel;
+pub mod os_clipboard;
 pub mod props_layout;
 pub mod prop_slider;
 pub mod color_editors;
 pub mod number_sequence_editor;
 pub mod color_sequence_editor;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod project;
@@ -119,20 +120,15 @@ pub mod group_icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ui_shots;
 pub mod viewport;
+pub mod gui_gizmo;
 pub mod viewport_menu;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_stubs;
 #[cfg(target_arch = "wasm32")]
-pub mod plugin_host {
-    pub use crate::wasm_stubs::plugin_host::*;
-    pub mod native;
-    pub mod builtin_suite;
-}
-#[cfg(target_arch = "wasm32")]
 pub use wasm_stubs::{
     cloud_ui, file_sync, frame_watchdog,
-    hypr, native_loop, plugin_store, project,
+    hypr, native_loop, project,
     project_config, project_export, project_sync, project_ui, selftest, studio_hooks,
     ui_shots, update,
 };
@@ -211,6 +207,9 @@ usage: rustudio [FILE] [--demo] [--play] [--screenshot OUT.png] [--self-test OUT
   --plugins-dir DIR    load every plugin file in DIR, in Studio's order (.lua, .luau,
                        .rbxm, .rbxmx, each by name)
   --no-plugins         no plugin loads at all (also RUSTUDIO_NO_PLUGINS=1)
+  --addon DIR          load a RusTudio addon directory for this run (repeatable)
+  --with-addons        load installed user addons even in harness/deterministic runs
+  --no-addons          disable user addons (safe mode; also RUSTUDIO_NO_ADDONS=1)
   --bench-vsync        keep the interactive presentation mode with --bench
   --installed-plugin ID:FILE  load FILE as the installed plugin ID (cloud_<ID>)
   --action plugin-button:TOOLBAR/BUTTON@S, --action plugin-action:ACTIONID@S,
@@ -766,6 +765,9 @@ pub fn run() -> eframe::Result<()> {
     let mut installed_plugins: Vec<(u64, PathBuf)> = Vec::new();
     let mut plugin_dirs: Vec<PathBuf> = Vec::new();
     let mut no_plugins = false;
+    let mut addon_dirs: Vec<PathBuf> = Vec::new();
+    let mut with_addons = false;
+    let mut no_addons = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -951,6 +953,9 @@ pub fn run() -> eframe::Result<()> {
             }
             "--plugins-dir" => plugin_dirs.extend(args.next().map(PathBuf::from)),
             "--no-plugins" => no_plugins = true,
+            "--addon" => addon_dirs.extend(args.next().map(PathBuf::from)),
+            "--with-addons" => with_addons = true,
+            "--no-addons" => no_addons = true,
             "--self-test" => selftest = args.next().map(PathBuf::from),
             "--ui-shots" => ui_shots = args.next().map(PathBuf::from),
             "--stats" => {
@@ -1240,6 +1245,9 @@ pub fn run() -> eframe::Result<()> {
         plugin_dirs,
         no_plugins,
         plugins_started: false,
+        addon_dirs,
+        with_addons,
+        no_addons,
         device: device.map(|id| (id, portrait)),
     };
     // No vsync when measuring, so frame times show the real cost.
@@ -1259,6 +1267,9 @@ pub fn run() -> eframe::Result<()> {
     // rustudio's own options: likewise only for runs a person drives, never
     // under RUSTUDIO_DETERMINISTIC (crates/rustudio-core/src/rustudio_settings.rs).
     rustudio_core::rustudio_settings::init(layout_store::enabled(&harness));
+    // RusTudio Addons: built-in themes always load; Desktop user addons auto-load
+    // only for interactive, non-deterministic runs unless opted in via --addon / --with-addons.
+    addons::init(addons::discovery_config_for_harness(&harness, layout_store::enabled(&harness)));
     // (a --profile-capture run keeps the settings it chose)
     if harness.run.profile.is_none() {
         rustudio_core::profiler::load_saved_config();

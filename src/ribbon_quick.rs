@@ -7,7 +7,6 @@ use rbx_dom_weak::types::{Color3uint8, Enum, Variant};
 use rbx_dom_weak::ustr;
 
 use crate::app::Editor;
-use crate::studio_ribbon::ribbon_button;
 use rustudio_engine::theme;
 
 const TILE: f32 = 56.0;
@@ -86,7 +85,7 @@ impl Editor {
             return;
         }
         let (enabled, _) = self.action_state("material");
-        let resp = ribbon_button(ui, "texture", "Material", false, enabled);
+        let resp = crate::studio_ribbon::ribbon_button_for(ui, "texture", Some("material"), "Material", false, enabled);
         self.ui_rects.insert("home.material", resp.rect);
         if !enabled {
             let tip = if !self.native_tool_loaded(crate::plugin_host::builtin_suite::MATERIAL_PICKER_ID) {
@@ -113,7 +112,7 @@ impl Editor {
                         let img_r = Rect::from_min_size(r.min, Vec2::splat(TILE));
                         let p = ui.painter();
                         if t.hovered() {
-                            p.rect_filled(r.expand(2.0), 2.0, theme::HOVER_BG);
+                            p.rect_filled(r.expand(2.0), 2.0, theme::hover_bg());
                         }
                         match thumb(&ctx, *n, use2022) {
                             Some(tex) => {
@@ -132,9 +131,9 @@ impl Editor {
                         if cur == Some(*n) {
                             p.rect_stroke(img_r, 0.0, Stroke::new(2.0, Color32::from_rgb(0, 162, 255)), egui::StrokeKind::Inside);
                         }
-                        let label = ui.painter().layout(name.clone(), FontId::proportional(10.5), theme::TEXT, TILE + 6.0);
+                        let label = ui.painter().layout(name.clone(), FontId::proportional(10.5), theme::text(), TILE + 6.0);
                         let lp = egui::pos2(r.center().x - label.size().x / 2.0, img_r.max.y + 2.0);
-                        ui.painter().with_clip_rect(r.expand2(Vec2::new(2.0, 0.0))).galley(lp, label, theme::TEXT);
+                        ui.painter().with_clip_rect(r.expand2(Vec2::new(2.0, 0.0))).galley(lp, label, theme::text());
                         if t.clicked() {
                             picked = Some(*n);
                         }
@@ -161,7 +160,7 @@ impl Editor {
     /// Ribbon "Color": Studio's BrickColor honeycomb under the button.
     pub fn color_quick_button(&mut self, ui: &mut egui::Ui) {
         let (enabled, _) = self.action_state("color");
-        let resp = ribbon_button(ui, "palette", "Color", self.props.ribbon_brick.is_some(), enabled);
+        let resp = crate::studio_ribbon::ribbon_button_for(ui, "palette", Some("color"), "Color", self.props.ribbon_brick.is_some(), enabled);
         self.ui_rects.insert("home.color", resp.rect);
         if !enabled {
             resp.on_hover_text("Color: select parts first");

@@ -313,6 +313,10 @@ pub fn gui_vram_budget() -> usize {
             return if mb == 0 { usize::MAX } else { (mb as usize).saturating_mul(1024 * 1024) };
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    if rustudio_core::rustudio_settings::mobile_ui() {
+        return 24 * 1024 * 1024;
+    }
     let raw = GLOBAL_VRAM_BYTES.load(Ordering::Relaxed);
     let vram = (raw > 0).then_some(raw);
     let dtype = if GLOBAL_DISCRETE.load(Ordering::Relaxed) {

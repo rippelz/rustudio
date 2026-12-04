@@ -874,10 +874,24 @@ fn load_heightmap_image(id: &str) -> Result<rustudio_core::texture::Rgba, String
     }
     let bytes = if let Some(g) = rustudio_core::assets::generated(id) {
         g
-    } else if let Ok(b) = rustudio_core::assets::content_blocking(id) {
+    } else if let Some(b) = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            id.strip_prefix("rbxasset://")
+                .and_then(rustudio_core::assets::read_studio_file)
+                .or_else(|| {
+                    crate::plugin_store::web_fs::read(std::path::Path::new(id))
+                        .map(std::sync::Arc::new)
+                })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rustudio_core::assets::content_blocking(id)
+                .ok()
+                .or_else(|| std::fs::read(id).ok().map(std::sync::Arc::new))
+        }
+    } {
         b
-    } else if let Ok(b) = std::fs::read(id) {
-        std::sync::Arc::new(b)
     } else {
         return Err(format!("Could not load image {id}"));
     };

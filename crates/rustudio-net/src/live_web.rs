@@ -21,7 +21,7 @@ use bytes::BytesMut;
 use rustudio_core::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{BinaryType, CloseEvent, ErrorEvent, MessageEvent, WebSocket};
+use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use crate::error::{NetError, Result};
 use crate::handshake;
@@ -129,7 +129,7 @@ struct WsUdpTransport {
     state: Rc<RefCell<WsState>>,
     _onopen: Closure<dyn FnMut()>,
     _onmessage: Closure<dyn FnMut(MessageEvent)>,
-    _onerror: Closure<dyn FnMut(ErrorEvent)>,
+    _onerror: Closure<dyn FnMut(Event)>,
     _onclose: Closure<dyn FnMut(CloseEvent)>,
 }
 
@@ -174,11 +174,16 @@ impl WsUdpTransport {
         ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
 
         let st_err = state.clone();
-        let onerror = Closure::<dyn FnMut(ErrorEvent)>::new(move |ev: ErrorEvent| {
+        let onerror = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             // Read JS event properties BEFORE borrowing `state`, and drop the
             // RefMut BEFORE calling `w.wake()` — on iOS Safari background resume,
             // WebKit can re-enter `onclose` synchronously during JS calls.
-            let msg = ev.message();
+            // Per the DOM spec, `WebSocket.onerror` dispatches a plain `Event`
+            // (not `ErrorEvent`), so `ev.message` is typically `undefined`.
+            let msg = js_sys::Reflect::get(&ev, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
             let err_text = if msg.is_empty() {
                 "WebSocket UDP relay error".into()
             } else {

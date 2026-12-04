@@ -1,7 +1,11 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use ecolor::Color32;
 use emath::{Rect, remap_clamp};
 
 use crate::{ColorImage, ImageDelta, TextOptions};
+
+static ATLAS_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Rectu {
@@ -85,6 +89,10 @@ pub struct TextureAtlas {
     /// since (`take_delta` then sends a full image marked
     /// [`crate::ImageDelta::grown`], with `dirty` the texels that changed).
     grown_from: Option<usize>,
+
+    /// rustudio: monotonic generation bumped whenever this atlas is created
+    /// fresh or wraps around on overflow (invalidating cached glyph positions).
+    generation: u64,
 }
 
 impl TextureAtlas {
@@ -98,6 +106,7 @@ impl TextureAtlas {
             overflowed: false,
             measure_only: false,
             grown_from: None,
+            generation: ATLAS_GENERATION.fetch_add(1, Ordering::Relaxed),
             discs: vec![], // will be filled in below
             options,
         };
@@ -156,6 +165,12 @@ impl TextureAtlas {
 
     pub fn size(&self) -> [usize; 2] {
         self.image.size
+    }
+
+    /// rustudio: monotonic generation bumped on creation or overflow wrap-around.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Returns the locations and sizes of pre-rasterized discs (filled circles) in this atlas.
@@ -284,6 +299,7 @@ impl TextureAtlas {
 
             self.cursor = (0, self.image.height() / 3); // Restart a bit down - the top of the atlas has too many important things in it
             self.overflowed = true; // this will signal the user that we need to recreate the texture atlas next frame.
+            self.generation = ATLAS_GENERATION.fetch_add(1, Ordering::Relaxed);
         } else {
             let old_height = self.image.height();
             if resize_to_min_height(&mut self.image, required_height) {

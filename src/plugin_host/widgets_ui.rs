@@ -316,13 +316,22 @@ fn layout_path() -> Option<PathBuf> {
 }
 
 fn load_saved() -> HashMap<String, Saved> {
-    let Some(p) = layout_path().or_else(|| PERSIST.lock().ok().and_then(|g| g.clone())) else {
-        return HashMap::new();
-    };
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::plugin_store::web_fs::local_storage_get("rustudio.plugin_layout.v1")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(p) = layout_path().or_else(|| PERSIST.lock().ok().and_then(|g| g.clone())) else {
+            return HashMap::new();
+        };
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// Where a plain interactive run keeps it (set by the editor: next to
@@ -331,19 +340,34 @@ static PERSIST: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Writes this session's widget states (Studio: at a graceful exit).
 pub fn save_layout() {
-    let Some(p) = layout_path().or_else(|| PERSIST.lock().ok().and_then(|g| g.clone())) else {
-        return;
-    };
-    let r = reg();
-    let mut all = r.saved.clone().unwrap_or_else(load_saved);
-    for (k, v) in &r.now {
-        all.insert(k.clone(), v.clone());
-    }
-    if let Ok(s) = serde_json::to_string_pretty(&all) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let r = reg();
+        let mut all = r.saved.clone().unwrap_or_else(load_saved);
+        for (k, v) in &r.now {
+            all.insert(k.clone(), v.clone());
         }
-        let _ = std::fs::write(p, s);
+        if let Ok(s) = serde_json::to_string(&all) {
+            let _ = crate::plugin_store::web_fs::local_storage_set("rustudio.plugin_layout.v1", &s);
+        }
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(p) = layout_path().or_else(|| PERSIST.lock().ok().and_then(|g| g.clone())) else {
+            return;
+        };
+        let r = reg();
+        let mut all = r.saved.clone().unwrap_or_else(load_saved);
+        for (k, v) in &r.now {
+            all.insert(k.clone(), v.clone());
+        }
+        if let Ok(s) = serde_json::to_string_pretty(&all) {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, s);
+        }
     }
 }
 
@@ -687,6 +711,16 @@ impl Editor {
     /// All currently wanted plugin dock/floating widget slots for the front
     /// DataModel (used by Mobile UI to present `DockWidgetPluginGui` panels as
     /// touch-friendly floating windows).
+    /// Returns the `Tab::Plugin(slot)` index for a loaded modular native plugin
+    /// (e.g. `anim_editor::host::PLUGIN_ID`), if a widget slot is registered.
+    pub fn native_plugin_slot(&self, native_id: &str) -> Option<u32> {
+        self.plugin_ui
+            .slots
+            .iter()
+            .position(|s| s.native_id == Some(native_id))
+            .map(|i| i as u32)
+    }
+
     pub fn active_plugin_widget_slots(&self) -> Vec<(u32, String, [f32; 2])> {
         let r = reg();
         let mut out = Vec::new();
@@ -1009,6 +1043,7 @@ impl Editor {
         if self.plugin_ui.text_focus.is_some_and(|n| self.plugin_ui.slots.get(n as usize).is_none_or(|s| !s.want)) {
             self.plugin_ui.text_focus = None;
         }
+        let mut layout_changed = false;
         {
             let mut r = reg();
             for (i, t, en) in titles {
@@ -1019,10 +1054,20 @@ impl Editor {
                 // (Play's widgets are not restored: only the edit layout is kept)
                 if s.r.is_some() && s.at == Where::Edit {
                     let docked = s.state != "Float";
-                    r.now.insert(s.key.clone(), Saved { enabled: en, docked });
+                    let next = Saved { enabled: en, docked };
+                    if r.now.get(&s.key) != Some(&next) {
+                        r.now.insert(s.key.clone(), next);
+                        layout_changed = true;
+                    }
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if layout_changed {
+            save_layout();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = layout_changed;
         // Retry any `plugin-widget:` actions that woke a deferred plugin and
         // were waiting for its DockWidget slot to appear.
         if !self.plugin_ui.pending_widget_actions.is_empty() {
@@ -2438,7 +2483,7 @@ impl Editor {
                 .show(ctx, |ui| {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(rect);
-                    child.painter().rect_filled(rect, 0.0, rustudio_engine::theme::BG);
+                    child.painter().rect_filled(rect, 0.0, rustudio_engine::theme::bg());
                     self.plugin_widget_ui(&mut child, i as u32);
                 });
         }

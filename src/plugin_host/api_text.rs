@@ -55,14 +55,29 @@ fn legacy(name: &str) -> (&'static str, u32, bool) {
 
 /// The nearest local face file of a family (`rbxasset://fonts/families/X.json`).
 fn face_path(family_json: &str, weight: u32, italic: bool) -> Option<std::path::PathBuf> {
-    let p = rustudio_core::assets::resolve(family_json, None)?;
-    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    let raw = rustudio_core::assets::read_studio_file(family_json.strip_prefix("rbxasset://").unwrap_or(family_json))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw = {
+        let p = rustudio_core::assets::resolve(family_json, None)?;
+        std::fs::read(p).ok()?
+    };
+    let j: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     let mut best: Option<(u32, std::path::PathBuf)> = None;
     for f in j.get("faces")?.as_array()? {
         let id = f.get("assetId")?.as_str()?;
         if !id.starts_with("rbxasset://") {
             continue;
         }
+        #[cfg(target_arch = "wasm32")]
+        let file = {
+            let rel = id.strip_prefix("rbxasset://")?;
+            if rustudio_core::assets::read_studio_file(rel).is_none() {
+                continue;
+            }
+            std::path::PathBuf::from(rel)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(file) = rustudio_core::assets::resolve(id, None).filter(|p| p.is_file()) else { continue };
         let w = f.get("weight")?.as_u64()? as u32;
         let it = f.get("style")?.as_str()? == "italic";
@@ -113,7 +128,11 @@ pub fn text_size(text: &str, size: f32, family_json: &str, weight: u32, italic: 
         });
         if !ms.faces.contains_key(&path) {
             let name = path.display().to_string();
-            if let Ok(bytes) = std::fs::read(&path) {
+            #[cfg(target_arch = "wasm32")]
+            let font_bytes = rustudio_core::assets::read_studio_file(&name).map(|b| b.as_ref().clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            let font_bytes = std::fs::read(&path).ok();
+            if let Some(bytes) = font_bytes {
                 ms.defs.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
                 ms.defs.families.insert(FontFamily::Name(name.clone().into()), vec![name.clone()]);
                 ms.fonts = Fonts::new(TextOptions::default(), ms.defs.clone());

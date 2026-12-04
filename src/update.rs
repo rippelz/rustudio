@@ -127,12 +127,12 @@ impl Updater {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let stripe = match &stage {
-                    Stage::Failed(..) => theme::ERROR,
-                    _ => theme::ACCENT,
+                    Stage::Failed(..) => theme::error(),
+                    _ => theme::accent(),
                 };
                 let frame = egui::Frame::new()
-                    .fill(theme::PANEL_DARK)
-                    .stroke(egui::Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel_dark())
+                    .stroke(egui::Stroke::new(1.0, theme::divider()))
                     .corner_radius(6)
                     .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: egui::Color32::from_black_alpha(110) })
                     .inner_margin(egui::Margin { left: 16, right: 12, top: 12, bottom: 12 })
@@ -151,13 +151,13 @@ impl Updater {
                             crate::icons::logo(ui, 30.0);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                let color = if matches!(stage, Stage::Failed(..)) { theme::ERROR } else { theme::TEXT };
+                                let color = if matches!(stage, Stage::Failed(..)) { theme::error() } else { theme::text() };
                                 ui.label(RichText::new(title).size(14.0).strong().color(color));
-                                ui.label(RichText::new(subtitle).size(12.0).color(theme::TEXT_DIM));
+                                ui.label(RichText::new(subtitle).size(12.0).color(theme::text_dim()));
                             });
                             if !matches!(stage, Stage::Downloading(_)) {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                    let x = ui.add(egui::Button::new(rustudio_engine::ti::text("x", 12.0).color(theme::TEXT_DIM)).frame(false));
+                                    let x = ui.add(egui::Button::new(rustudio_engine::ti::text("x", 12.0).color(theme::text_dim())).frame(false));
                                     let tip = if matches!(stage, Stage::Available(_)) { "Hide for 12 hours" } else { "Close" };
                                     if x.on_hover_text(tip).clicked() {
                                         close = true;
@@ -170,24 +170,24 @@ impl Updater {
                             Stage::Downloading(_) => {
                                 ui.add_space(6.0);
                                 let f = self.progress.fraction();
-                                let bar = egui::ProgressBar::new(f.unwrap_or(0.0)).desired_height(4.0).fill(theme::ACCENT).corner_radius(2);
+                                let bar = egui::ProgressBar::new(f.unwrap_or(0.0)).desired_height(4.0).fill(theme::accent()).corner_radius(2);
                                 ui.add(if f.is_none() { bar.animate(true) } else { bar });
                             }
                             Stage::Failed(_, e) => {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(e).size(12.0).color(theme::TEXT));
+                                ui.label(RichText::new(e).size(12.0).color(theme::text()));
                             }
                             Stage::Available(_) if source_build() => {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("This copy was built from source. Update it with:").size(12.0).color(theme::TEXT_DIM));
-                                egui::Frame::new().fill(theme::BG).corner_radius(3).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                                ui.label(RichText::new("This copy was built from source. Update it with:").size(12.0).color(theme::text_dim()));
+                                egui::Frame::new().fill(theme::bg()).corner_radius(3).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(RichText::new("git pull && cargo build --release").monospace().size(12.0).color(theme::TEXT));
+                                    ui.label(RichText::new("git pull && cargo build --release").monospace().size(12.0).color(theme::text()));
                                 });
                             }
                             Stage::Available(r) if r.asset.is_none() => {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("There's no download for this platform yet.").size(12.0).color(theme::TEXT_DIM));
+                                ui.label(RichText::new("There's no download for this platform yet.").size(12.0).color(theme::text_dim()));
                             }
                             _ => {}
                         }
@@ -196,8 +196,8 @@ impl Updater {
                             ui.add_space(8.0);
                             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let primary = |text: &str| egui::Button::new(RichText::new(text).color(egui::Color32::WHITE)).fill(theme::ACCENT).min_size(egui::vec2(84.0, 26.0));
-                                let secondary = |text: &str| egui::Button::new(RichText::new(text).color(theme::TEXT)).fill(egui::Color32::TRANSPARENT).min_size(egui::vec2(0.0, 26.0));
+                                let primary = |text: &str| egui::Button::new(RichText::new(text).color(egui::Color32::WHITE)).fill(theme::accent()).min_size(egui::vec2(84.0, 26.0));
+                                let secondary = |text: &str| egui::Button::new(RichText::new(text).color(theme::text())).fill(egui::Color32::TRANSPARENT).min_size(egui::vec2(0.0, 26.0));
                                 match &stage {
                                     Stage::Available(r) => {
                                         if !source_build() && r.asset.is_some() && ui.add(primary("Update")).clicked() {

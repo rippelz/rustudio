@@ -294,11 +294,11 @@ impl SaveToRobloxDialog {
             ctx.request_repaint();
         }
 
-        let accent = Color32::from_rgb(0, 120, 215);
-        let text_col = Color32::from_rgb(220, 222, 230);
-        let dimmed = Color32::from_rgb(150, 154, 165);
-        let list_bg = Color32::from_rgb(24, 25, 30);
-        let border = Color32::from_rgb(56, 59, 68);
+        let accent = rustudio_engine::theme::accent();
+        let text_col = rustudio_engine::theme::text();
+        let dimmed = rustudio_engine::theme::text_dim();
+        let list_bg = rustudio_engine::theme::panel_dark();
+        let border = rustudio_engine::theme::divider();
 
         let mut open = true;
         let mut close_clicked = false;
@@ -411,7 +411,8 @@ impl SaveToRobloxDialog {
 
                 if !self.signed_in {
                     egui::Frame::NONE
-                        .fill(Color32::from_rgb(65, 45, 22))
+                        .fill(rustudio_engine::theme::warn().gamma_multiply(0.18))
+                        .stroke(Stroke::new(1.0, rustudio_engine::theme::warn().gamma_multiply(0.55)))
                         .corner_radius(4.0)
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
@@ -419,7 +420,7 @@ impl SaveToRobloxDialog {
                                 RichText::new(
                                     "You are not signed in. Sign in via the Account menu to save assets to Roblox.",
                                 )
-                                .color(Color32::from_rgb(255, 215, 140))
+                                .color(rustudio_engine::theme::text())
                                 .small(),
                             );
                         });

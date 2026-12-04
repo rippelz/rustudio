@@ -218,16 +218,29 @@ fn line_at(text: &str, c: TextPos) -> (TextPos, TextPos) {
 }
 
 fn print_color() -> Color32 {
-    PRINT
+    if theme::is_dark() && theme::panel() == theme::defaults::PANEL {
+        PRINT
+    } else {
+        theme::text()
+    }
 }
 
 pub fn kind_color(k: Kind) -> Color32 {
+    if theme::is_dark() {
+        return match k {
+            Kind::Print => print_color(),
+            Kind::Info => INFO,
+            Kind::Warn => WARN,
+            Kind::Error => ERROR,
+            Kind::System => SYSTEM,
+        };
+    }
     match k {
-        Kind::Print => PRINT,
-        Kind::Info => INFO,
-        Kind::Warn => WARN,
-        Kind::Error => ERROR,
-        Kind::System => SYSTEM,
+        Kind::Print => theme::text(),
+        Kind::Info => theme::accent(),
+        Kind::Warn => theme::warn(),
+        Kind::Error => theme::error(),
+        Kind::System => Color32::from_rgb(154, 48, 178),
     }
 }
 
@@ -614,7 +627,7 @@ impl Editor {
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = ui.add(egui::Button::new(String::default()).min_size(Vec2::new(24.0, 20.0))).on_hover_text("Output Settings");
-                rustudio_engine::ti::paint(ui.painter(), more.rect.shrink(2.0), "settings", theme::TEXT);
+                rustudio_engine::ti::paint(ui.painter(), more.rect.shrink(2.0), "settings", theme::text());
                 egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.checkbox(&mut st.show_timestamp, "Show Timestamp");
                     ui.checkbox(&mut st.show_context, "Show Context");
@@ -632,7 +645,7 @@ impl Editor {
                     }
                 });
                 let clear = ui.add(egui::Button::new(String::default()).min_size(Vec2::new(24.0, 20.0))).on_hover_text("Clear Output");
-                rustudio_engine::ti::paint(ui.painter(), clear.rect.shrink(2.0), "trash", theme::TEXT);
+                rustudio_engine::ti::paint(ui.painter(), clear.rect.shrink(2.0), "trash", theme::text());
                 if clear.clicked() {
                     self.game.log.clear();
                     st.log_cleared();
@@ -1050,7 +1063,7 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
                         let guide_x = content.min.x + text_indent + caret_size * 0.5;
                         ui.painter().line_segment(
                             [egui::pos2(guide_x, top), egui::pos2(guide_x, top + row_h)],
-                            egui::Stroke::new(1.0, theme::DIVIDER),
+                            egui::Stroke::new(1.0, theme::divider()),
                         );
                     } else {
                         // One monospace space wide, then one more space.
@@ -1098,7 +1111,7 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
                     );
                     let row_hovered = resp.hovered() && hover_pos.is_some_and(|p| row_rect.contains(p));
                     if row_hovered {
-                        ui.painter().rect_filled(row_rect, egui::CornerRadius::same(2), theme::HOVER_BG);
+                        ui.painter().rect_filled(row_rect, egui::CornerRadius::same(2), theme::hover_bg());
                     }
                     let slot = ui.painter().add(egui::Shape::Noop);
                     let caret_cx = content.min.x + text_indent + caret_size * 0.5;
@@ -1107,7 +1120,7 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
                         Vec2::splat(caret_size),
                     );
                     let glyph = if *expanded { "caret-down-filled" } else { "caret-right-filled" };
-                    let caret_color = if row_hovered { kind_color(Kind::Info) } else { theme::TEXT_DIM };
+                    let caret_color = if row_hovered { kind_color(Kind::Info) } else { theme::text_dim() };
                     rustudio_engine::ti::paint(ui.painter(), tri_rect, glyph, caret_color);
                     let mut job = group_header_job(st, &log[first_log_idx], &log[last_log_idx], *downloaded, *downloading);
                     if let Some(w) = header_wrap_width {

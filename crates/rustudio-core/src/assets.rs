@@ -788,6 +788,10 @@ pub fn session_checking(on: bool) {
     CHECKING.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
+pub fn session_is_checking() -> bool {
+    CHECKING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The session check ended (from its worker thread): signed in or not.
 pub fn session_ready(client: Option<SharedClient>) {
     let signed_in = client.is_some();
@@ -2400,6 +2404,12 @@ impl AssetStore {
                 return Fetch::Pending;
             }
             if id.starts_with("rbxasset://sounds/") && crate::studio_vfs::ensure_sounds_loading() {
+                return Fetch::Pending;
+            }
+            if (id.starts_with("rbxlocaltheme://")
+                || id.to_ascii_lowercase().starts_with("rbxasset://studio_svg_textures/"))
+                && crate::studio_vfs::ensure_svg_textures_loading()
+            {
                 return Fetch::Pending;
             }
             return Fetch::Unavailable(format!("{id}: not in loaded web Studio bundle"));

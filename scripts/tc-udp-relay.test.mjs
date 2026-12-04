@@ -126,3 +126,47 @@ test("enforces allowedOrigins, per-IP CF-Connecting-IP cap, and global cap", asy
     await new Promise((r) => srv.close(r));
   }
 });
+
+test("sends periodic WebSocket pings and pong resets idle timeout", async () => {
+  const srv = http.createServer();
+  attachUdpRelay(srv, {
+    idleTimeoutMs: 140,
+    pingIntervalMs: 50,
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+
+  let socket = null;
+  try {
+    const res = await rawUpgrade(port, "/__tc_udp?host=128.116.63.33&port=64852");
+    assert.equal(res.status, 101);
+    socket = res.socket;
+
+    let pings = 0;
+    let closed = false;
+    socket.on("end", () => {
+      closed = true;
+    });
+    socket.on("close", () => {
+      closed = true;
+    });
+    socket.on("data", (chunk) => {
+      for (let i = 0; i + 1 < chunk.length; i += 2) {
+        if (chunk[i] === 0x89 && chunk[i + 1] === 0x00) {
+          pings += 1;
+          // Reply with masked empty Pong (FIN + opcode 0xa, MASK bit + len 0, 4-byte mask key).
+          socket.write(Buffer.from([0x8a, 0x80, 0x11, 0x22, 0x33, 0x44]));
+        }
+      }
+    });
+
+    // Survives past idleTimeoutMs (140ms) because client answers pings with pongs.
+    await new Promise((r) => setTimeout(r, 220));
+    assert.ok(pings >= 2, `expected at least 2 pings, got ${pings}`);
+    assert.equal(closed, false, "connection should stay alive while pongs arrive");
+  } finally {
+    socket?.destroy();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+  }
+});

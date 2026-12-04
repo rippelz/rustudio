@@ -49,8 +49,19 @@ fn palette() -> &'static HashMap<String, HashMap<String, [[f32; 3]; 5]>> {
 pub(crate) fn theme_name() -> &'static str {
     match crate::studio_settings::get("Studio", "Theme") {
         Some(crate::studio_settings::Val::Enum(1)) => "Light",
-        _ => "Dark",
+        Some(crate::studio_settings::Val::Enum(2)) => "Dark",
+        _ => match rustudio_engine::theme::appearance() {
+            rustudio_engine::theme::Appearance::Light => "Light",
+            rustudio_engine::theme::Appearance::Dark => "Dark",
+        },
     }
+}
+
+fn studio_theme_is_default() -> bool {
+    !matches!(
+        crate::studio_settings::get("Studio", "Theme"),
+        Some(crate::studio_settings::Val::Enum(1 | 2))
+    )
 }
 
 #[derive(Default)]
@@ -133,39 +144,61 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
             .ok_or_else(|| rt_err("Argument 1 missing or nil"))?;
         let modifier = enum_arg(&argv(args, 2), "StudioStyleGuideModifier")?.map(|e| e.value as usize).unwrap_or(0);
         let theme = world(lua)?.d().dom.get_by_ref(this).map(|i| i.name.clone()).unwrap_or_else(|| "Dark".into());
-        let c = palette()
-            .get(&theme)
-            .and_then(|t| t.get(&color.name))
-            .map(|row| row[modifier.min(4)])
+        let mod_idx = modifier.min(4);
+        let c = (studio_theme_is_default() && theme == theme_name())
+            .then(|| crate::addons::studio_style_guide_override(&color.name, mod_idx))
+            .flatten()
+            .or_else(|| {
+                palette()
+                    .get(&theme)
+                    .and_then(|t| t.get(&color.name))
+                    .map(|row| row[mod_idx])
+            })
             .unwrap_or([0.0, 0.0, 0.0]);
         ret1(Value::UserData(lua.create_userdata(rustudio_engine::ltypes::LColor3(c))?))
     })())
 }
 
 
-/// The theme plugins last heard about (per VM).
-struct SeenTheme(&'static str);
+/// The theme plugins last heard about (per VM): `(theme_name, active_ui_theme_rev)`.
+struct SeenTheme(&'static str, u64);
+
+fn watched_rev() -> u64 {
+    if studio_theme_is_default() {
+        rustudio_engine::theme::rev()
+    } else {
+        0
+    }
+}
 
 /// A plugin's own `settings().Studio.Theme` write fired ThemeChanged
 /// already (services.rs): remember it, so `watch_theme` doesn't again.
 pub fn note_theme(lua: &Lua) {
-    lua.set_app_data(SeenTheme(theme_name()));
+    lua.set_app_data(SeenTheme(theme_name(), watched_rev()));
 }
 
 /// Once a frame (the plugin host): the person switched rustudio's theme
-/// (Studio Settings > Theme): `settings().Studio` fires Changed("Theme")
-/// and ThemeChanged, as Studio's does when its theme changes.
+/// (Studio Settings > Theme or a RusTudio UI theme addon): `settings().Studio`
+/// fires Changed("Theme") and ThemeChanged, as Studio's does when its theme changes.
 pub fn watch_theme(lua: &Lua) -> mlua::Result<bool> {
-    watch_theme_as(lua, theme_name())
+    watch_theme_impl(lua, theme_name(), watched_rev())
 }
 
 /// `watch_theme` with the theme the setting has now (tests).
 pub fn watch_theme_as(lua: &Lua, now: &'static str) -> mlua::Result<bool> {
-    let before = lua.app_data_ref::<SeenTheme>().map(|t| t.0);
-    if before == Some(now) {
+    let rev = lua
+        .app_data_ref::<SeenTheme>()
+        .map(|t| t.1)
+        .unwrap_or_else(watched_rev);
+    watch_theme_impl(lua, now, rev)
+}
+
+fn watch_theme_impl(lua: &Lua, now: &'static str, rev: u64) -> mlua::Result<bool> {
+    let before = lua.app_data_ref::<SeenTheme>().map(|t| (t.0, t.1));
+    if before == Some((now, rev)) {
         return Ok(false);
     }
-    lua.set_app_data(SeenTheme(now));
+    lua.set_app_data(SeenTheme(now, rev));
     if before.is_none() {
         return Ok(false);
     }

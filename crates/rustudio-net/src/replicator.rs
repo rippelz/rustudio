@@ -1671,6 +1671,8 @@ impl Decoder {
             0x10 => {
                 if c.u32()? == 13 {
                     self.initial_data_complete = true;
+                    self.stage_buf.clear();
+                    self.stage_buf.shrink_to_fit();
                 }
             }
             // StatsItem (Studio 0.748): versioned
@@ -1776,7 +1778,9 @@ impl Decoder {
                         Err(_) => buf.len(),
                     };
                     buf.drain(..used);
-                    self.stage_buf.insert(stage, buf);
+                    if !buf.is_empty() {
+                        self.stage_buf.insert(stage, buf);
+                    }
                     r.map_err(|e| DecodeError::Bad(format!("stage {stage}: {e:?}")))?;
                 }
             }

@@ -107,7 +107,7 @@ pub fn show_track_list(
 ) -> TrackListAction {
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut action = TrackListAction::None;
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(96.0);
 
     // 1. Header toolbar row (TIMELINE_HEIGHT)
     let hdr_action = draw_header_toolbar(ui, width, state, theme);
@@ -220,27 +220,45 @@ fn draw_header_toolbar(
         Stroke::new(1.0, theme.border),
     );
 
-    let mut x = rect.min.x + 6.0;
+    let compact = width < 260.0;
+    let mut x = rect.min.x + if compact { 3.0 } else { 6.0 };
     let btn_h = rect.height() - 4.0;
     let y = rect.min.y + 2.0;
 
     // Mode toggles: DopeSheet / Curves
     let ds_active = state.editor_mode == EditorMode::DopeSheet;
-    let ds_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(66.0, btn_h));
-    if draw_toolbar_pill(ui, ds_rect, "DopeSheet", ds_active, theme, "DopeSheet View") {
+    let ds_w = if compact { 34.0 } else { 66.0 };
+    let ds_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ds_w, btn_h));
+    if draw_toolbar_pill(
+        ui,
+        ds_rect,
+        if compact { "Dope" } else { "DopeSheet" },
+        ds_active,
+        theme,
+        "DopeSheet View",
+    ) {
         action = TrackListAction::ToggleEditorMode(EditorMode::DopeSheet);
     }
-    x = ds_rect.max.x + 4.0;
+    x = ds_rect.max.x + if compact { 2.0 } else { 4.0 };
 
     let cv_active = state.editor_mode == EditorMode::Curves;
-    let cv_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(54.0, btn_h));
-    if draw_toolbar_pill(ui, cv_rect, "Curves", cv_active, theme, "Curve Editor View") {
+    let cv_w = if compact { 36.0 } else { 54.0 };
+    let cv_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cv_w, btn_h));
+    if draw_toolbar_pill(
+        ui,
+        cv_rect,
+        if compact { "Curve" } else { "Curves" },
+        cv_active,
+        theme,
+        "Curve Editor View",
+    ) {
         action = TrackListAction::ToggleEditorMode(EditorMode::Curves);
     }
-    x = cv_rect.max.x + 8.0;
+    x = cv_rect.max.x + if compact { 2.0 } else { 8.0 };
 
     // IK toggle
-    let ik_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(28.0, btn_h));
+    let ik_w = if compact { 20.0 } else { 28.0 };
+    let ik_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ik_w, btn_h));
     if draw_toolbar_pill(
         ui,
         ik_rect,
@@ -251,47 +269,68 @@ fn draw_header_toolbar(
     ) {
         action = TrackListAction::ToggleIk;
     }
-    x = ik_rect.max.x + 4.0;
+    x = ik_rect.max.x + if compact { 2.0 } else { 4.0 };
 
     // Face Controls toggle (shown if rig has FaceControls)
     if state.rig_cache.has_face_controls() {
-        let fc_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(40.0, btn_h));
-        if draw_toolbar_pill(
-            ui,
-            fc_rect,
-            "Face",
-            state.facs.show_panel,
-            theme,
-            "Toggle Face Controls Editor",
-        ) {
-            action = TrackListAction::ToggleFaceControls;
+        let fc_w = if compact { 18.0 } else { 40.0 };
+        if x + fc_w <= rect.max.x - 2.0 {
+            let fc_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(fc_w, btn_h));
+            if draw_toolbar_pill(
+                ui,
+                fc_rect,
+                if compact { "F" } else { "Face" },
+                state.facs.show_panel,
+                theme,
+                "Toggle Face Controls Editor",
+            ) {
+                action = TrackListAction::ToggleFaceControls;
+            }
+            x = fc_rect.max.x + 2.0;
         }
     }
 
-    // Right-aligned visualization toggles: Bones + Grid
-    let grid_rect = Rect::from_min_size(Pos2::new(rect.max.x - 42.0, y), Vec2::new(36.0, btn_h));
-    if draw_toolbar_pill(
-        ui,
-        grid_rect,
-        "Grid",
-        state.settings.visualize_grid,
-        theme,
-        "Toggle Floor Grid (G)",
-    ) {
-        state.settings.visualize_grid = !state.settings.visualize_grid;
-    }
+    // Right-aligned visualization toggles: Bones + Grid (fit full or short labels cleanly)
+    let right_margin = if compact { 3.0 } else { 6.0 };
+    let gap = if compact { 2.0 } else { 4.0 };
+    let avail_right = rect.max.x - right_margin - x - 2.0;
+    let (bone_w, grid_w, bone_lbl, grid_lbl) = if !compact {
+        (44.0, 36.0, "Bones", "Grid")
+    } else if avail_right >= 64.0 {
+        (32.0, 28.0, "Bone", "Grid")
+    } else {
+        (20.0, 20.0, "B", "G")
+    };
+    if avail_right >= bone_w + grid_w + gap {
+        let grid_rect = Rect::from_min_size(
+            Pos2::new(rect.max.x - right_margin - grid_w, y),
+            Vec2::new(grid_w, btn_h),
+        );
+        if draw_toolbar_pill(
+            ui,
+            grid_rect,
+            grid_lbl,
+            state.settings.visualize_grid,
+            theme,
+            "Toggle Floor Grid (G)",
+        ) {
+            state.settings.visualize_grid = !state.settings.visualize_grid;
+        }
 
-    let bone_rect =
-        Rect::from_min_size(Pos2::new(grid_rect.min.x - 48.0, y), Vec2::new(44.0, btn_h));
-    if draw_toolbar_pill(
-        ui,
-        bone_rect,
-        "Bones",
-        state.settings.visualize_bones,
-        theme,
-        "Toggle Bone Visualization (V)",
-    ) {
-        state.settings.visualize_bones = !state.settings.visualize_bones;
+        let bone_rect = Rect::from_min_size(
+            Pos2::new(grid_rect.min.x - bone_w - gap, y),
+            Vec2::new(bone_w, btn_h),
+        );
+        if draw_toolbar_pill(
+            ui,
+            bone_rect,
+            bone_lbl,
+            state.settings.visualize_bones,
+            theme,
+            "Toggle Bone Visualization (V)",
+        ) {
+            state.settings.visualize_bones = !state.settings.visualize_bones;
+        }
     }
 
     action
@@ -397,25 +436,28 @@ fn draw_summary_header_row(
         Stroke::new(1.0, theme.border),
     );
 
-    let title = if state.rig_cache.root_name.is_empty() {
-        "Summary".to_string()
-    } else {
-        format!("Summary ({})", state.rig_cache.root_name)
-    };
-    painter.text(
-        Pos2::new(rect.min.x + INDENT_PADDING, rect.center().y),
-        Align2::LEFT_CENTER,
-        &title,
-        FontId::proportional(theme.font_size_track - 1.0),
-        theme.bright_text,
-    );
-
     let add_rect = Rect::from_center_size(
         Pos2::new(
             rect.max.x - TRACKLIST_RIGHT_PADDING - TRACKLIST_BUTTON_SIZE * 0.5,
             rect.center().y,
         ),
         Vec2::splat(TRACKLIST_BUTTON_SIZE),
+    );
+    let title = if state.rig_cache.root_name.is_empty() {
+        "Summary".to_string()
+    } else {
+        format!("Summary ({})", state.rig_cache.root_name)
+    };
+    let title_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x + INDENT_PADDING, rect.min.y),
+        Pos2::new((add_rect.min.x - 4.0).max(rect.min.x + INDENT_PADDING), rect.max.y),
+    );
+    painter.with_clip_rect(title_rect).text(
+        Pos2::new(title_rect.min.x, title_rect.center().y),
+        Align2::LEFT_CENTER,
+        &title,
+        FontId::proportional(theme.font_size_track - 1.0),
+        theme.bright_text,
     );
     let resp = ui
         .interact(add_rect, ui.id().with("add_track_btn"), Sense::click())
@@ -426,10 +468,6 @@ fn draw_summary_header_row(
     paint_plus_icon(painter, add_rect.center(), theme.bright_text);
 
     let popup_id = ui.id().with("add_track_popup");
-    if resp.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-
     egui::Popup::from_toggle_button_response(&resp)
         .id(popup_id)
         .show(|ui| {
@@ -638,9 +676,6 @@ fn draw_track_row(
     }
 
     let menu_popup_id = row_id.with("track_actions_menu");
-    if ctx_resp.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), menu_popup_id);
-    }
 
     // Both right-click on row and clicking `...` open the TrackActions menu
     let mut menu_changed = false;

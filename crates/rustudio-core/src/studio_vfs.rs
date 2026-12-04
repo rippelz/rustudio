@@ -203,6 +203,38 @@ pub fn ensure_sounds_loading() -> bool {
     });
     true
 }
+
+/// On `wasm32`, lazily starts a one-time CDN download of
+/// `content-studio_svg_textures.zip` if a `rbxasset://studio_svg_textures/*`
+/// or `rbxlocaltheme://*` icon is requested and wasn't present in the loaded
+/// pack. Returns `true` if a load is now in flight.
+#[cfg(target_arch = "wasm32")]
+pub fn ensure_svg_textures_loading() -> bool {
+    // On mobile browsers (iOS Safari ~1 GB Jetsam cap), skip downloading and
+    // unpacking the 2,488-file desktop ribbon SVG zip into WASM linear memory
+    // unless the user explicitly opted into extra packs (`?extra=1`).
+    if crate::rustudio_settings::mobile_ui() {
+        let allow = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .is_some_and(|s| s.contains("extra=1"));
+        if !allow {
+            return false;
+        }
+    }
+    static SVG_STARTED: AtomicBool = AtomicBool::new(false);
+    if SVG_STARTED.swap(true, Ordering::AcqRel) {
+        return is_bg_loading();
+    }
+    begin_bg_load();
+    wasm_bindgen_futures::spawn_local(async move {
+        match cdn::load_svg_textures_from_cdn().await {
+            Ok(n) => log::info!("Loaded Studio SVG textures from Roblox CDN ({n} files)"),
+            Err(e) => log::warn!("Studio SVG textures CDN fetch failed: {e}"),
+        }
+        end_bg_load();
+    });
+    true
+}
 static RBX_DYNAMIC: LazyLock<Mutex<DynamicRbxStore>> =
     LazyLock::new(|| Mutex::new(DynamicRbxStore::default()));
 static CORE_PATCH_BYTES: Mutex<Option<Vec<u8>>> = Mutex::new(None);

@@ -16,7 +16,7 @@ use egui::KeyboardShortcut;
 
 use crate::app::Tab;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RibbonTab {
     Home,
     Model,
@@ -118,7 +118,18 @@ pub struct UiState {
     pub studio_settings: crate::studio_settings::Dialog,
     /// File > Customize Shortcuts (src/shortcuts.rs).
     pub shortcuts: crate::shortcuts::ShortcutBindings,
+    /// File > Manage Addons… (src/addons/ui.rs).
+    pub manage_addons: crate::addons::ui::ManageAddonsDialog,
+    /// Programmable Luau addon runtime host (src/addons/host.rs).
+    pub addon_host: crate::addons::host::AddonHost,
+    /// View > Command Palette… modal (src/addons/palette.rs).
+    pub command_palette: crate::addons::palette::CommandPalette,
+    /// Open dockable addon panel IDs last frame (`Window > Addon Panels` checkmarks).
+    pub open_addon_panels: HashSet<String>,
     pub insert_popup: Option<InsertPopup>,
+    /// Explicit screen position & last rendered rect for the 3D viewport right-click menu.
+    pub viewport_menu_pos: Option<egui::Pos2>,
+    pub viewport_menu_rect: Option<egui::Rect>,
     pub recent: Vec<PathBuf>,
 }
 
@@ -145,7 +156,13 @@ impl Default for UiState {
             debug_report: Default::default(),
             studio_settings: Default::default(),
             shortcuts: Default::default(),
+            manage_addons: Default::default(),
+            addon_host: Default::default(),
+            command_palette: Default::default(),
+            open_addon_panels: HashSet::new(),
             insert_popup: None,
+            viewport_menu_pos: None,
+            viewport_menu_rect: None,
             recent: load_recent(),
         }
     }
@@ -232,6 +249,7 @@ pub const FILE: &[M] = &[
     I("Studio Settings", "", "studio_settings"),
     I("Beta Features", "", "beta_features"),
     I("Customize Shortcuts", "", "customize_shortcuts"),
+    I("Manage Addons…", "", "manage_addons"),
     S,
     I("Open Auto Saves", "", "auto_saves"),
     S,
@@ -256,7 +274,7 @@ pub const EDIT: &[M] = &[
     S,
     Sub("Group", &[I("Group as Model", "Ctrl+G", "group"), I("Group as Folder", "Ctrl+Alt+G", "group_folder")]),
     I("Ungroup", "Ctrl+U", "ungroup"),
-    Sub("Lock", &[I("Lock Selection", "Alt+L", "lock"), I("Lock Tool", "", "lock_tool")]),
+    Sub("Lock", &[I("Lock Tool", "Alt+L", "lock_tool"), I("Lock Selection", "", "lock")]),
     I("Unlock All", "", "unlock_all"),
     Sub("Anchor", &[I("Anchor Selection", "Alt+A", "anchor"), I("Anchor Tool", "", "anchor_tool")]),
     I("Select All", "Ctrl+A", "select_all"),
@@ -294,6 +312,7 @@ pub const VIEW: &[M] = &[
     I("Show Welds", "Alt+W", "show_welds"),
     I("Show Constraint Details", "Alt+D", "constraint_details"),
     I("Draw On Top", "", "draw_constraints_on_top"),
+    I("Show Light Guides", "", "show_light_guides"),
     S,
     I("Expand Script Folds", "Ctrl+E", "expand_folds"),
     I("Collapse Script Folds", "Ctrl+Shift+E", "collapse_folds"),
@@ -301,12 +320,16 @@ pub const VIEW: &[M] = &[
     S,
     I("Screenshot", "", "screenshot"),
     I("MicroProfiler", "Ctrl+F6", "microprofiler"),
+    I("Command Palette…", "F1", "command_palette"),
     S,
     I("Mute", "", "mute"),
 ];
 
 pub const PLUGINS: &[M] = &[
     I("Manage Plugins", "", "manage_plugins"),
+    #[cfg(target_arch = "wasm32")]
+    I("Import Local Plugin…", "", "plugins_folder"),
+    #[cfg(not(target_arch = "wasm32"))]
     I("Plugins Folder", "", "plugins_folder"),
     S,
     I("Save as Local Plugin", "", "save_local_plugin"),

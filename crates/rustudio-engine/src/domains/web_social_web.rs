@@ -41,6 +41,10 @@ struct Jobs {
     pending: HashMap<u64, Receiver<Result<String, String>>>,
 }
 
+thread_local! {
+    static CACHED_CSRF: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn id_arg(a: &Table, i: usize) -> mlua::Result<u64> {
     let v = a.get::<i64>(i)?;
     u64::try_from(v).map_err(|_| rt_err("Invalid id"))
@@ -270,11 +274,16 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             wasm_bindgen_futures::spawn_local(async move {
                 let cookie = session_cookie();
                 let ct = req.body.as_ref().map(|_| "application/json");
+                let cached_csrf = if req.method == "POST" {
+                    CACHED_CSRF.with(|c| c.borrow().clone())
+                } else {
+                    None
+                };
                 let res = rustudio_account::web::web_http::rbx_fetch(
                     req.method,
                     &req.url,
                     cookie.as_deref(),
-                    None,
+                    cached_csrf.as_deref(),
                     ct,
                     req.body.as_deref(),
                 )
@@ -283,6 +292,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                     Ok(mut r) => {
                         if r.status == 403 && req.method == "POST" {
                             if let Some(csrf) = r.csrf.clone() {
+                                CACHED_CSRF.with(|c| *c.borrow_mut() = Some(csrf.clone()));
                                 if let Ok(r2) = rustudio_account::web::web_http::rbx_fetch(
                                     req.method,
                                     &req.url,
@@ -296,6 +306,8 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
                                     r = r2;
                                 }
                             }
+                        } else if let Some(csrf) = r.csrf.clone() {
+                            CACHED_CSRF.with(|c| *c.borrow_mut() = Some(csrf));
                         }
                         if (200..300).contains(&r.status) {
                             let text = r.text();
@@ -531,25 +543,34 @@ for _, name in {'PlayerOwnsAsset', 'PlayerOwnsAssetAsync', 'PlayerOwnsBundle', '
     end
 end
 
+local pass_cache = {}
 M.UserOwnsGamePassAsync = function(self, user, id)
     local numeric_user, numeric_id = tonumber(user), tonumber(id)
     if not numeric_user or not numeric_id or numeric_user <= 0 or numeric_id <= 0 then return false end
+    local cache_key = tostring(numeric_user) .. ':' .. tostring(numeric_id)
+    local cached = pass_cache[cache_key]
+    if cached ~= nil then return cached end
     local v = fetch('UserOwnsGamePassAsync', numeric_user, numeric_id)
+    local owned = false
     if type(v) == 'table' then
         if v.ownerships then
             for _, entry in v.ownerships do
                 if entry.userId == numeric_user and entry.gamePassId == numeric_id then
-                    return entry.owned == true
+                    owned = entry.owned == true
+                    break
+                end
+            end
+        else
+            for _, entry in v.ownershipIdentifiers or {} do
+                if entry.userId == numeric_user and entry.gamePassId == numeric_id then
+                    owned = true
+                    break
                 end
             end
         end
-        for _, entry in v.ownershipIdentifiers or {} do
-            if entry.userId == numeric_user and entry.gamePassId == numeric_id then
-                return true
-            end
-        end
     end
-    return false
+    pass_cache[cache_key] = owned
+    return owned
 end
 M.PlayerHasPass = function(self, player, id)
     return M.UserOwnsGamePassAsync(game:GetService('MarketplaceService'), player.UserId, id)

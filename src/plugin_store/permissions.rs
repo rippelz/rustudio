@@ -71,17 +71,35 @@ pub fn domain_of(url: &str) -> String {
 
 impl Permissions {
     pub fn load(file: PathBuf) -> Permissions {
+        #[cfg(target_arch = "wasm32")]
+        let plugins = {
+            let key = format!("rustudio.plugin_perms.v1.{}", super::web_fs::norm(&file));
+            super::web_fs::local_storage_get(&key)
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let plugins = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Permissions { file: Some(file), plugins, prompts: Vec::new() }
     }
 
     fn save(&self) {
         if let Some(f) = &self.file {
-            if let Some(d) = f.parent() {
-                let _ = std::fs::create_dir_all(d);
+            #[cfg(target_arch = "wasm32")]
+            {
+                let key = format!("rustudio.plugin_perms.v1.{}", super::web_fs::norm(f));
+                if let Ok(s) = serde_json::to_string(&self.plugins) {
+                    let _ = super::web_fs::local_storage_set(&key, &s);
+                }
             }
-            if let Ok(b) = serde_json::to_vec_pretty(&self.plugins) {
-                let _ = std::fs::write(f, b);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if let Some(d) = f.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                if let Ok(b) = serde_json::to_vec_pretty(&self.plugins) {
+                    let _ = std::fs::write(f, b);
+                }
             }
         }
     }

@@ -178,7 +178,7 @@ pub fn start(lua: &Lua, part: Ref, player: Ref, ray: &LRay, view: Xform, hit: Ve
         let d = w.d();
         let parent = d.dom.get_by_ref(det).map(|i| i.parent()).unwrap_or_else(Ref::none);
         let pivot_inst = if d.class_of(parent).is_some_and(|c| doc::is_a(&c, "PVInstance")) { parent } else { part };
-        let start_pivot = if is_part(d, pivot_inst) { xf(d, pivot_inst, "CFrame").unwrap_or(IDENT) } else { model_pivot(&w, pivot_inst) };
+        let start_pivot = if is_part(d, pivot_inst) { part_pivot(d, pivot_inst).unwrap_or(IDENT) } else { model_pivot(&w, pivot_inst) };
         let response = enum_or(d, det, "ResponseStyle", 1);
         let anchored = boolp(d, part, "Anchored", false);
         let physical = response == 1 && !anchored;
@@ -434,7 +434,7 @@ pub fn restart(lua: &Lua, det: Ref) -> mlua::Result<()> {
     {
         let w = world(lua)?;
         let d = w.d();
-        let now = if is_part(d, dr.pivot_inst) { xf(d, dr.pivot_inst, "CFrame").unwrap_or(IDENT) } else { model_pivot(&w, dr.pivot_inst) };
+        let now = if is_part(d, dr.pivot_inst) { part_pivot(d, dr.pivot_inst).unwrap_or(IDENT) } else { model_pivot(&w, dr.pivot_inst) };
         dr.hit = now.apply(dr.start_pivot.inverse().apply(dr.hit));
         dr.start_pivot = now;
         dr.reference = reference_frame(&w, det);

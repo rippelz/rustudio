@@ -28,19 +28,16 @@ pub(crate) const ROW_H: f32 = 21.0;
 pub(crate) const CAT_H: f32 = 25.0;
 pub(crate) const INDENT: f32 = 25.0;
 pub(crate) const DIVIDER: f32 = 0.48;
-pub(crate) const TEXT: Color32 = Color32::from_rgb(188, 190, 200);
-pub(crate) const READ_ONLY: Color32 = Color32::from_rgb(73, 77, 90);
-pub(crate) const BAND: Color32 = rustudio_engine::theme::PANEL_DARK;
 #[inline]
 fn is_dark_theme() -> bool {
-    true
+    rustudio_engine::theme::appearance() == rustudio_engine::theme::Appearance::Dark
 }
 
 /// Property row primary text colour, derived dynamically from the active UI theme.
 #[inline]
 pub fn text() -> Color32 {
-    let t = rustudio_engine::theme::TEXT;
-    if is_dark_theme() && t == rustudio_engine::theme::TEXT {
+    let t = rustudio_engine::theme::text();
+    if is_dark_theme() && t == rustudio_engine::theme::defaults::TEXT {
         Color32::from_rgb(188, 190, 200)
     } else {
         t
@@ -50,8 +47,8 @@ pub fn text() -> Color32 {
 /// Property row read-only text colour, derived dynamically from the active UI theme.
 #[inline]
 pub fn read_only() -> Color32 {
-    let d = rustudio_engine::theme::TEXT_DIM;
-    if is_dark_theme() && d == rustudio_engine::theme::TEXT_DIM {
+    let d = rustudio_engine::theme::text_dim();
+    if is_dark_theme() && d == rustudio_engine::theme::defaults::TEXT_DIM {
         Color32::from_rgb(73, 77, 90)
     } else {
         d
@@ -61,26 +58,30 @@ pub fn read_only() -> Color32 {
 /// Category header band and row grid separator colour.
 #[inline]
 pub fn band() -> Color32 {
-    rustudio_engine::theme::PANEL_DARK
+    rustudio_engine::theme::panel_dark()
 }
 
 /// Unchecked checkbox / placeholder swatch background.
 #[inline]
 fn box_off() -> Color32 {
-    rustudio_engine::theme::PANEL_ALT
+    rustudio_engine::theme::panel_alt()
 }
 
 #[inline]
 fn row_sel() -> Color32 {
-    Color32::from_rgb(19, 35, 93)
+    if is_dark_theme() && rustudio_engine::theme::select_bg() == rustudio_engine::theme::defaults::SELECT_BG {
+        Color32::from_rgb(19, 35, 93)
+    } else {
+        rustudio_engine::theme::select_bg()
+    }
 }
 
 #[inline]
 fn dropdown_bg(hovered: bool) -> Color32 {
     if hovered {
-        rustudio_engine::theme::ACTIVE_TAB
+        rustudio_engine::theme::active_tab()
     } else {
-        rustudio_engine::theme::PANEL_ALT
+        rustudio_engine::theme::panel_alt()
     }
 }
 pub(crate) const FONT: f32 = 12.5;
@@ -968,11 +969,36 @@ impl Editor {
                 }
                 self.tags_section(&mut p, first, &mut edits);
                 self.attributes_section(&mut p, first);
+                if self.ui.addon_host.has_properties_sections_for(&class) {
+                    let primary_id = crate::addons::doc_bridge::ref_id(first);
+                    let primary_name = self
+                        .game
+                        .doc
+                        .dom
+                        .get_by_ref(first)
+                        .map(|i| i.name.clone())
+                        .unwrap_or_default();
+                    let sel_ids: Vec<String> = sel
+                        .iter()
+                        .map(|&r| crate::addons::doc_bridge::ref_id(r))
+                        .collect();
+                    let ui = p.ui;
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    self.ui.addon_host.render_properties_sections(
+                        ui,
+                        &primary_id,
+                        &class,
+                        &primary_name,
+                        &sel_ids,
+                    );
+                }
             });
         self.hud.property_rows = self.props.drawn.len();
         let ctx = ui.ctx().clone();
         self.color_editors_ui(&ctx, &mut edits);
         self.apply_prop_edits(&sel, first, edits);
+        self.apply_addon_doc_commands();
     }
 
     fn category_folded(&self, cat: &Category) -> bool {
@@ -1062,9 +1088,10 @@ impl Editor {
     /// leaving commits; returns the committed text.
     ///
     /// The mouse selects as Studio's edit box does, on the press rather than
-    /// egui's release: a click opens the cell with everything selected, a
-    /// second click picks the number under the pointer, a third the whole
-    /// text, and dragging after a double-click extends word by word.
+    /// egui's release: a click opens the cell with everything selected, clicking
+    /// inside places the caret where clicked, double-clicking picks the word or
+    /// number under the pointer, triple-clicking selects the whole text, and
+    /// dragging after a double-click extends word by word.
     fn text_cell(&mut self, p: &mut Painter, key: &str, v: Rect, shown: &str, ro: bool, clicked: bool) -> Option<String> {
         text_cell_on(&mut self.props, self.game.frame_no, p, key, v, shown, ro, clicked)
     }
@@ -1376,12 +1403,12 @@ impl Editor {
                 let painter = p.ui.painter();
                 if mixed {
                     // Studio tri-state indeterminate checkbox when multi-selected values differ.
-                    painter.rect_filled(br, 2.0, if ro { read_only() } else { rustudio_engine::theme::TEXT_DIM });
+                    painter.rect_filled(br, 2.0, if ro { read_only() } else { rustudio_engine::theme::text_dim() });
                     let dash = Rect::from_center_size(br.center(), Vec2::new(8.0, 2.0));
-                    painter.rect_filled(dash, 0.5, rustudio_engine::theme::PANEL);
+                    painter.rect_filled(dash, 0.5, rustudio_engine::theme::panel());
                 } else if *b {
-                    painter.rect_filled(br, 2.0, if ro { read_only() } else { rustudio_engine::theme::TEXT });
-                    rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", rustudio_engine::theme::PANEL);
+                    painter.rect_filled(br, 2.0, if ro { read_only() } else { rustudio_engine::theme::text() });
+                    rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", rustudio_engine::theme::panel());
                 } else {
                     painter.rect_filled(br, 2.0, box_off());
                 }
@@ -1658,7 +1685,7 @@ impl Editor {
                                         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
                                         let is_sel = !effective_mixed && *n == effective_cur;
                                         if is_sel || resp.hovered() {
-                                            let bg = if is_sel { row_sel() } else { rustudio_engine::theme::PANEL_ALT };
+                                            let bg = if is_sel { row_sel() } else { rustudio_engine::theme::panel_alt() };
                                             ui.painter().rect_filled(r, 0.0, bg);
                                         }
                                         ui.painter().text(Pos2::new(r.min.x + 6.0, r.center().y), egui::Align2::LEFT_CENTER, k, FontId::proportional(FONT), text());
@@ -1950,7 +1977,7 @@ impl Editor {
                                         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
                                         let is_sel = !fam_mixed && *fam == cur_fam;
                                         if is_sel || resp.hovered() {
-                                            let bg = if is_sel { row_sel() } else { rustudio_engine::theme::PANEL_ALT };
+                                            let bg = if is_sel { row_sel() } else { rustudio_engine::theme::panel_alt() };
                                             ui.painter().rect_filled(r, 0.0, bg);
                                         }
                                         ui.painter().text(Pos2::new(r.min.x + 6.0, r.center().y), egui::Align2::LEFT_CENTER, fam, FontId::proportional(FONT), text());
@@ -2014,7 +2041,7 @@ impl Editor {
                                     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
                                     let is_sel = !w_mixed && *w == f.weight;
                                     if is_sel || resp.hovered() {
-                                        let bg = if is_sel { row_sel() } else { rustudio_engine::theme::PANEL_ALT };
+                                        let bg = if is_sel { row_sel() } else { rustudio_engine::theme::panel_alt() };
                                         ui.painter().rect_filled(r, 0.0, bg);
                                     }
                                     ui.painter().text(Pos2::new(r.min.x + 6.0, r.center().y), egui::Align2::LEFT_CENTER, *lbl, FontId::proportional(FONT), text());
@@ -2061,7 +2088,7 @@ impl Editor {
                                     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
                                     let is_sel = !s_mixed && *st == f.style;
                                     if is_sel || resp.hovered() {
-                                        let bg = if is_sel { row_sel() } else { rustudio_engine::theme::PANEL_ALT };
+                                        let bg = if is_sel { row_sel() } else { rustudio_engine::theme::panel_alt() };
                                         ui.painter().rect_filled(r, 0.0, bg);
                                     }
                                     ui.painter().text(Pos2::new(r.min.x + 6.0, r.center().y), egui::Align2::LEFT_CENTER, *lbl, FontId::proportional(FONT), text());
@@ -2088,11 +2115,11 @@ impl Editor {
                             && self.ref_value_accepts(name, sel, &expected, payload.0[0]);
                         dnd_valid = Some(valid);
                         if valid {
-                            p.ui.painter().rect_filled(v, 2.0, rustudio_engine::theme::SELECT_BG);
+                            p.ui.painter().rect_filled(v, 2.0, rustudio_engine::theme::select_bg());
                             p.ui.painter().rect_stroke(
                                 v,
                                 2.0,
-                                egui::Stroke::new(1.0, rustudio_engine::theme::SELECT),
+                                egui::Stroke::new(1.0, rustudio_engine::theme::select()),
                                 egui::StrokeKind::Inside,
                             );
                             p.ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
@@ -2100,7 +2127,7 @@ impl Editor {
                             p.ui.painter().rect_stroke(
                                 v,
                                 2.0,
-                                egui::Stroke::new(1.0, Color32::from_rgb(240, 96, 86)),
+                                egui::Stroke::new(1.0, rustudio_engine::theme::error()),
                                 egui::StrokeKind::Inside,
                             );
                             p.ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
@@ -2129,8 +2156,8 @@ impl Editor {
                     }
                 }
                 if picking_this && dnd_valid.is_none() {
-                    p.ui.painter().rect_filled(v, 2.0, rustudio_engine::theme::SELECT_BG);
-                    p.ui.painter().rect_stroke(v, 2.0, egui::Stroke::new(1.0, rustudio_engine::theme::SELECT), egui::StrokeKind::Inside);
+                    p.ui.painter().rect_filled(v, 2.0, rustudio_engine::theme::select_bg());
+                    p.ui.painter().rect_stroke(v, 2.0, egui::Stroke::new(1.0, rustudio_engine::theme::select()), egui::StrokeKind::Inside);
                 }
                 let can_clear = !ro && !dragging_any && name != "Parent" && (mixed || cur.is_some());
                 let (label_v, clear_clicked) = if can_clear && v.width() > 36.0 {
@@ -2166,7 +2193,7 @@ impl Editor {
                         value_text(&self.game.doc, &value)
                     };
                     let text_col = if picking_this || dnd_valid == Some(true) {
-                        if is_dark_theme() { Color32::from_rgb(180, 215, 255) } else { rustudio_engine::theme::ACCENT }
+                        if is_dark_theme() { Color32::from_rgb(180, 215, 255) } else { rustudio_engine::theme::accent() }
                     } else {
                         color
                     };
@@ -2316,11 +2343,11 @@ impl Editor {
         );
         let painter = p.ui.painter().clone();
         if edit && btn_resp.hovered() {
-            painter.rect_filled(btn, 2.0, rustudio_engine::theme::PANEL_ALT);
+            painter.rect_filled(btn, 2.0, rustudio_engine::theme::panel_alt());
         }
         if playing {
             // Studio 0.748 Pause icon: two yellow vertical bars with dark outline.
-            let yellow = Color32::from_rgb(240, 200, 90);
+            let yellow = rustudio_engine::theme::warn();
             let edge = Stroke::new(1.0, band());
             let c = btn.center();
             let left_bar = Rect::from_min_size(Pos2::new(c.x - 4.5, c.y - 5.0), Vec2::new(3.5, 10.0));
@@ -2332,7 +2359,7 @@ impl Editor {
         } else {
             // Studio 0.748 Play icon: green right-pointing triangle.
             let green = if edit && len > 0.0 {
-                Color32::from_rgb(78, 201, 120)
+                rustudio_engine::theme::success()
             } else {
                 Color32::from_rgb(65, 118, 78)
             };
@@ -3299,6 +3326,10 @@ fn text_cell_on(
             props.editing = Some((key.to_string(), shown.to_string()));
             props.select_all_pending = true;
             props.edit_open_frame = frame_no;
+            // The opening click selects all; do not count it toward double/triple
+            // click so the next click inside the box always places the caret.
+            props.press_count = 0;
+            props.press_pos = None;
             let mut st = egui::text_edit::TextEditState::default();
             st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(shown.chars().count()))));
             st.store(&ctx, eid);
@@ -3330,6 +3361,7 @@ fn text_cell_on(
         return Some(text);
     }
     let clicked_inside = pressed && pos.is_some_and(cell_hit);
+    let was_dragging = props.drag.is_some();
     let n = text.chars().count();
     if props.select_all_pending {
         let mut st = egui::text_edit::TextEditState::load(&ctx, eid).unwrap_or_default();
@@ -3345,9 +3377,11 @@ fn text_cell_on(
     let mut sel: Option<(usize, usize)> = None;
     if !mobile {
         if let Some((_, galley, gpos, rect)) = props.edit_layout.clone().filter(|l| l.0 == key) {
-            let char_at = |q: Pos2| usize::from(galley.cursor_from_pos(q - gpos).index).min(n);
+            let char_at = |q: Pos2| {
+                usize::from(galley.cursor_from_pos(q - gpos + Vec2::new(galley.rect.left(), 0.0)).index).min(n)
+            };
             match (pos, props.drag) {
-                (Some(q), _) if pressed && rect.contains(q) => {
+                (Some(q), _) if pressed && (rect.contains(q) || v.contains(q)) => {
                     let c = char_at(q);
                     let (a, b) = match props.press_count {
                         1 if shift => {
@@ -3382,6 +3416,7 @@ fn text_cell_on(
         props.drag = None;
     }
     if let Some((a, b)) = sel {
+        props.select_all_pending = false;
         let mut st = egui::text_edit::TextEditState::load(&ctx, eid).unwrap_or_default();
         st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
         st.store(&ctx, eid);
@@ -3393,16 +3428,54 @@ fn text_cell_on(
         })
         .inner;
     let resp = out.response.response.clone();
-    if !mobile {
-        // Sits over the edit box so egui's own click handling never runs on desktop.
-        p.ui.interact(resp.rect, eid.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Text);
-    } else if clicked_inside || resp.clicked() {
-        crate::android_bridge::show_keyboard_now();
+    if !mobile && sel.is_none() && pressed && frame_no > props.edit_open_frame {
+        if let Some(q) = pos.filter(|q| v.contains(*q) || resp.rect.contains(*q)) {
+            let c = usize::from(
+                out.galley
+                    .cursor_from_pos(q - out.galley_pos + Vec2::new(out.galley.rect.left(), 0.0))
+                    .index,
+            )
+            .min(n);
+            let (a, b) = match props.press_count {
+                1 => (c, c),
+                2 => word_bounds(&text, c),
+                _ => (0, n),
+            };
+            props.drag = Some((props.press_count, a, b));
+            props.select_all_pending = false;
+            let mut st = egui::text_edit::TextEditState::load(&ctx, eid).unwrap_or_default();
+            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+            st.store(&ctx, eid);
+            ctx.request_repaint();
+        }
     }
+    let mouse_resp = if !mobile {
+        // Sits over the edit box so egui's own click handling never runs on desktop.
+        Some(
+            p.ui.interact(resp.rect.union(v), eid.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG)
+                .on_hover_cursor(egui::CursorIcon::Text),
+        )
+    } else {
+        if clicked_inside || resp.clicked() {
+            crate::android_bridge::show_keyboard_now();
+        }
+        None
+    };
     props.edit_layout = Some((key.to_string(), out.galley.clone(), out.galley_pos, resp.rect));
-    let keep_focus = frame_no <= props.edit_open_frame + 1 || props.select_all_pending || clicked_inside;
+    let mouse_active = mouse_resp
+        .as_ref()
+        .is_some_and(|m| m.clicked() || m.is_pointer_button_down_on() || m.dragged() || m.drag_stopped());
+    let keep_focus = frame_no <= props.edit_open_frame + 1
+        || props.select_all_pending
+        || clicked_inside
+        || was_dragging
+        || mouse_active;
     if keep_focus {
+        let had_focus = ctx.memory(|m| m.has_focus(eid));
         resp.request_focus();
+        if !had_focus {
+            ctx.request_repaint();
+        }
     }
     let (enter, esc) = p.ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
     if esc {
@@ -4012,6 +4085,128 @@ mod tests {
         assert_eq!(committed.as_deref(), Some("1"));
     }
 
+    /// Regression test: clicking a value cell selects all text, and then
+    /// clicking inside the highlighted box places the caret where clicked
+    /// and keeps focus across mouse release so typing inserts at that caret.
+    #[test]
+    fn text_cell_second_click_places_caret_and_keeps_focus() {
+        let mut props = super::PropertiesState::default();
+        let ctx = egui::Context::default();
+        let key = "Name";
+        let initial = "MyLongPartName";
+        let eid = egui::Id::new(("prop_edit", key));
+        let cell_rect = egui::Rect::from_min_size(egui::pos2(120.0, 40.0), egui::vec2(180.0, 20.0));
+
+        // Frame 1: opening click (press + release modeled by clicked=true).
+        let mut open_input = egui::RawInput::default();
+        open_input.time = Some(1.0);
+        ctx.run_ui(open_input, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            assert!(super::text_cell_on(&mut props, 1, &mut p, key, cell_rect, initial, false, true).is_none());
+        })
+        .textures_delta
+        .clear();
+
+        // Frame 2: TextEdit renders with all text selected and caches layout.
+        let mut idle = egui::RawInput::default();
+        idle.time = Some(1.05);
+        ctx.run_ui(idle, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            assert!(super::text_cell_on(&mut props, 2, &mut p, key, cell_rect, initial, false, false).is_none());
+        })
+        .textures_delta
+        .clear();
+        let (_, galley, gpos, _) = props.edit_layout.clone().expect("edit_layout cached");
+        // Aim squarely at character index 6 ('P' in "MyLongPartName").
+        let target_idx = 6usize;
+        let target_pos = gpos + galley.pos_from_cursor(egui::text::CCursor::new(target_idx)).center().to_vec2();
+
+        // Frame 3: mouse press inside the highlighted box (even within 0.4s of open).
+        let mut press = egui::RawInput::default();
+        press.time = Some(1.15);
+        press.events.push(egui::Event::PointerMoved(target_pos));
+        press.events.push(egui::Event::PointerButton {
+            pos: target_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ctx.run_ui(press, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            assert!(super::text_cell_on(&mut props, 3, &mut p, key, cell_rect, initial, false, false).is_none());
+        })
+        .textures_delta
+        .clear();
+
+        // Frame 4: mouse release at the same spot — must NOT lose focus or commit!
+        let mut release = egui::RawInput::default();
+        release.time = Some(1.20);
+        release.events.push(egui::Event::PointerMoved(target_pos));
+        release.events.push(egui::Event::PointerButton {
+            pos: target_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ctx.run_ui(release, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            let out = super::text_cell_on(&mut props, 4, &mut p, key, cell_rect, initial, false, false);
+            assert!(out.is_none(), "mouse release inside cell must not commit/close edit");
+        })
+        .textures_delta
+        .clear();
+        assert!(props.editing.is_some(), "must remain in edit mode after clicking inside box");
+        assert!(ctx.memory(|m| m.has_focus(eid)), "TextEdit must keep focus after click release");
+
+        // Frame 5: subsequent frame must still keep focus and caret at target_idx.
+        let mut after = egui::RawInput::default();
+        after.time = Some(1.25);
+        after.events.push(egui::Event::PointerMoved(target_pos));
+        ctx.run_ui(after, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            assert!(super::text_cell_on(&mut props, 5, &mut p, key, cell_rect, initial, false, false).is_none());
+        })
+        .textures_delta
+        .clear();
+        assert!(ctx.memory(|m| m.has_focus(eid)), "TextEdit must still be focused on following frame");
+        let range = egui::text_edit::TextEditState::load(&ctx, eid)
+            .and_then(|s| s.cursor.char_range())
+            .expect("TextEdit must have a cursor range");
+        let sorted = range.as_sorted_char_range();
+        assert_eq!(
+            usize::from(sorted.start),
+            usize::from(sorted.end),
+            "click inside highlighted box must collapse selection to a caret"
+        );
+        let caret = usize::from(sorted.start);
+        assert!(
+            caret.abs_diff(target_idx) <= 1,
+            "caret should land near clicked index {target_idx}, got {caret}"
+        );
+
+        // Frame 6: typing "_" + Enter inserts at the caret instead of replacing the whole text.
+        let mut type_in = egui::RawInput::default();
+        type_in.time = Some(1.30);
+        type_in.events.push(egui::Event::Text("_".into()));
+        type_in.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut committed = None;
+        ctx.run_ui(type_in, |ui| {
+            let mut p = super::Painter { ui, width: 300.0, x0: 0.0 };
+            committed = super::text_cell_on(&mut props, 6, &mut p, key, cell_rect, initial, false, false);
+        })
+        .textures_delta
+        .clear();
+        let mut expected = initial.to_string();
+        expected.insert(caret, '_');
+        assert_eq!(committed.as_deref(), Some(expected.as_str()));
+    }
+
     #[test]
     fn numbers_like_studio() {
         assert_eq!(super::fmt_num(0.5), "0.5");
@@ -4210,5 +4405,16 @@ mod tests {
         // Case-insensitive match.
         let i = super::enum_typeahead_step(&items, i, &mut buf, &mut last, 16.0, "NE");
         assert_eq!(i.map(|k| items[k].0.as_str()), Some("Neon"));
+    }
+
+    #[test]
+    fn theme_color_helpers_return_finite_colors_without_recursing() {
+        assert_eq!(super::row_sel(), egui::Color32::from_rgb(19, 35, 93));
+        assert_eq!(super::text(), egui::Color32::from_rgb(188, 190, 200));
+        assert_eq!(super::read_only(), egui::Color32::from_rgb(73, 77, 90));
+        assert_eq!(super::band(), rustudio_engine::theme::defaults::PANEL_DARK);
+        assert_eq!(super::box_off(), rustudio_engine::theme::defaults::PANEL_ALT);
+        assert_eq!(super::dropdown_bg(false), rustudio_engine::theme::defaults::PANEL_ALT);
+        assert_eq!(super::dropdown_bg(true), rustudio_engine::theme::defaults::ACTIVE_TAB);
     }
 }

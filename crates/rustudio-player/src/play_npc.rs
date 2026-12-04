@@ -29,7 +29,7 @@ pub(crate) struct Npc {
     rig: rig::Rig,
     r6: bool,
     shape: rustudio_physics::physics::HumShape,
-    hum: Humanoid,
+    pub(crate) hum: Humanoid,
     had_floor: bool,
     floor_part: Option<Ref>,
     transforms: rustc_hash::FxHashMap<Ref, Xform>,
@@ -93,7 +93,10 @@ pub(super) enum NpcEvent {
 #[derive(Default)]
 pub(crate) struct Npcs {
     // (FxHash: NPCs step in this map's order; see physics.rs)
-    by_model: rustc_hash::FxHashMap<Ref, Npc>,
+    pub(super) by_model: rustc_hash::FxHashMap<Ref, Npc>,
+    /// NPC Humanoids whose Health reached 0 (so `GetState()` reports `Dead`
+    /// and death processing runs once per death).
+    pub(super) dead: rustc_hash::FxHashSet<Ref>,
     scan_in: u32,
     pub(super) events: Vec<NpcEvent>,
     /// Descendant of a driven model → (the model, whether it is a BasePart).
@@ -120,9 +123,17 @@ impl Npcs {
         }
     }
 
-    /// Each driven Humanoid's state name (GetState).
+    /// Current state of a driven NPC model, if any.
+    pub(super) fn state_of(&self, model: Ref) -> Option<State> {
+        self.by_model.get(&model).map(|n| n.hum.state)
+    }
+
+    /// Each driven (or dead) NPC Humanoid's state name (GetState).
     pub fn states(&self) -> impl Iterator<Item = (Ref, &'static str)> + '_ {
-        self.by_model.values().map(|n| (n.humanoid, n.hum.state.enum_name()))
+        self.by_model
+            .values()
+            .map(|n| (n.humanoid, n.hum.state.enum_name()))
+            .chain(self.dead.iter().map(|&h| (h, State::Dead.enum_name())))
     }
 }
 
@@ -289,7 +300,7 @@ impl Game {
 
     /// Hands a character back to the general physics (it died, went away,
     /// was anchored).
-    fn npc_remove(&mut self, model: Ref) {
+    pub(super) fn npc_remove(&mut self, model: Ref) {
         let Some(s) = self.play.as_mut() else { return };
         let Some(n) = s.npcs.by_model.remove(&model) else { return };
         if let Some(v) = &n.view {
@@ -313,6 +324,15 @@ impl Game {
     pub(super) fn npc_pre(&mut self, dt: f32) {
         {
             let Some(s) = self.play.as_mut() else { return };
+            // Drop dead NPC tracking once the Humanoid is destroyed or revived.
+            s.npcs.dead.retain(|&h| {
+                self.doc.exists(h)
+                    && match self.doc.prop_key(h, rustudio_core::ukey!("Health")) {
+                        Some(Variant::Float32(v)) => v <= 0.0,
+                        Some(Variant::Float64(v)) => v <= 0.0,
+                        _ => false,
+                    }
+            });
             s.physics.prune_humanoids(&self.doc);
             if s.npcs.scan_in == 0 {
                 s.npcs.scan_in = SCAN_EVERY;
@@ -349,7 +369,11 @@ impl Game {
                 Some(Variant::Float64(v)) => v as f32,
                 _ => 100.0,
             };
-            if health <= 0.0 || matches!(self.doc.prop_key(root, rustudio_core::ukey!("Anchored")), Some(Variant::Bool(true))) {
+            if health <= 0.0 {
+                self.kill_npc(humanoid);
+                continue;
+            }
+            if matches!(self.doc.prop_key(root, rustudio_core::ukey!("Anchored")), Some(Variant::Bool(true))) {
                 self.npc_remove(model);
                 continue;
             }
@@ -982,6 +1006,65 @@ mod tests {
         tick(&mut game, 240);
         assert_eq!(
             game.run_luau(Side::Server, "local l = _G.latch; assert(l.landed >= 1, 'never landed'); assert(l.jumps == 0, 'jumped again on landing: ' .. l.jumps); assert(l.h.Jump == false, 'Jump still set')"),
+            None
+        );
+    }
+
+    #[test]
+    fn npc_death_breaks_joints_and_reports_dead_state() {
+        let mut game = Game::new(None);
+        game.start_play(RunMode::Run, &mut (), false, None);
+        assert!(game.is_playing());
+        let setup = r#"
+            local m = Instance.new("Model")
+            m.Name = "Bandit"
+            local root = Instance.new("Part")
+            root.Name = "HumanoidRootPart"
+            root.Size = Vector3.new(2, 2, 1)
+            root.CFrame = CFrame.new(0, 10, 0)
+            root.Parent = m
+            local head = Instance.new("Part")
+            head.Name = "Head"
+            head.Size = Vector3.new(1, 1, 1)
+            head.CFrame = CFrame.new(0, 12, 0)
+            head.Parent = m
+            local neck = Instance.new("Motor6D")
+            neck.Name = "Neck"
+            neck.Part0 = root
+            neck.Part1 = head
+            neck.Parent = root
+            local h = Instance.new("Humanoid")
+            h.MaxHealth = 50
+            h.Health = 50
+            h.Parent = m
+            m.PrimaryPart = root
+            m.Parent = workspace
+            _G.bandit = { h = h, m = m, root = root, died = 0, dead_state = 0 }
+            h.Died:Connect(function() _G.bandit.died += 1 end)
+            h.StateChanged:Connect(function(_, new)
+                if new == Enum.HumanoidStateType.Dead then _G.bandit.dead_state += 1 end
+            end)
+        "#;
+        assert_eq!(game.run_luau(Side::Server, setup), None);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+        }
+        assert_eq!(game.run_luau(Side::Server, "_G.bandit.h:TakeDamage(50)"), None);
+        for _ in 0..3 {
+            game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+        }
+        assert_eq!(
+            game.run_luau(
+                Side::Server,
+                r#"
+                    local b = _G.bandit
+                    assert(b.died == 1, 'Died count ' .. b.died)
+                    assert(b.dead_state == 1, 'Dead StateChanged count ' .. b.dead_state)
+                    assert(b.h:GetState() == Enum.HumanoidStateType.Dead, 'state=' .. tostring(b.h:GetState()))
+                    assert(b.root:FindFirstChild("Neck") == nil, 'Motor6D joint should be broken on death')
+                "#
+            ),
             None
         );
     }

@@ -26,7 +26,7 @@ const VERSION: u32 = 1;
 /// How often a changed layout is written while running (and on exit).
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedTab {
     Viewport,
     Explorer,
@@ -41,6 +41,8 @@ pub enum SavedTab {
     FileSync,
     Assistant,
     Profiler,
+    /// A dockable programmable addon panel keyed by `"{addon_id}:{panel_id}"`.
+    Addon(String),
 }
 
 impl SavedTab {
@@ -58,6 +60,7 @@ impl SavedTab {
             Tab::FileSync => SavedTab::FileSync,
             Tab::Assistant => SavedTab::Assistant,
             Tab::Profiler => SavedTab::Profiler,
+            Tab::Addon(id) => SavedTab::Addon((*id).to_string()),
             // (the Controller Emulator starts closed: the controller is off)
             Tab::Script(_) | Tab::Plugin(_) | Tab::ControllerEmulator => return None,
         })
@@ -65,7 +68,7 @@ impl SavedTab {
     /// Converts a saved tab back to a live `Tab`, dropping legacy variants
     /// migrated into modular plugin slots (such as `AnimationEditor`) so old
     /// `layout.json` files continue to load cleanly.
-    pub(crate) fn to_tab(self) -> Option<Tab> {
+    pub(crate) fn to_tab(&self) -> Option<Tab> {
         Some(match self {
             SavedTab::Viewport => Tab::Viewport,
             SavedTab::Explorer => Tab::Explorer,
@@ -80,6 +83,7 @@ impl SavedTab {
             SavedTab::FileSync => Tab::FileSync,
             SavedTab::Assistant => Tab::Assistant,
             SavedTab::Profiler => Tab::Profiler,
+            SavedTab::Addon(id) => Tab::Addon(crate::addons::intern_panel_id(id)),
         })
     }
 }
@@ -126,6 +130,12 @@ pub struct Layout {
     pub grid_size: Option<f32>,
     pub show_gui: Option<bool>,
     pub show_core_gui: Option<bool>,
+    #[serde(default)]
+    pub show_welds: Option<bool>,
+    #[serde(default)]
+    pub show_constraint_details: Option<bool>,
+    #[serde(default)]
+    pub draw_constraints_on_top: Option<bool>,
     pub snap_move: Option<bool>,
     pub move_inc: Option<f32>,
     pub snap_rotate: Option<bool>,
@@ -268,6 +278,9 @@ impl Layout {
         if let Some(v) = self.grid_size.and_then(finite).filter(|v| *v > 0.0) { ed.ui.grid_size = v; }
         if let Some(v) = self.show_gui { ed.ui.show_gui = v; }
         if let Some(v) = self.show_core_gui { ed.ui.show_core_gui = v; }
+        if let Some(v) = self.show_welds { ed.show_welds = v; }
+        if let Some(v) = self.show_constraint_details { ed.show_constraint_details = v; }
+        if let Some(v) = self.draw_constraints_on_top { ed.draw_constraints_on_top = v; }
         if let Some(v) = self.snap_move { ed.game.snap_move = v; }
         if let Some(v) = self.move_inc.and_then(finite).filter(|v| *v > 0.0) { ed.game.move_inc = v; }
         if let Some(v) = self.snap_rotate { ed.game.snap_rotate = v; }
@@ -435,6 +448,9 @@ impl Saver {
             grid_size: Some(ed.ui.grid_size),
             show_gui: Some(ed.ui.show_gui),
             show_core_gui: Some(ed.ui.show_core_gui_saved.unwrap_or(ed.ui.show_core_gui)),
+            show_welds: Some(ed.show_welds),
+            show_constraint_details: Some(ed.show_constraint_details),
+            draw_constraints_on_top: Some(ed.draw_constraints_on_top),
             snap_move: Some(ed.game.snap_move),
             move_inc: Some(ed.game.move_inc),
             snap_rotate: Some(ed.game.snap_rotate),
@@ -637,5 +653,31 @@ mod tests {
         assert!(h.plain(), "opening a place via --open-roblox must keep saved layout");
         h.run.no_ui = true;
         assert!(!h.plain(), "--no-ui must disable saved layout");
+    }
+
+    #[test]
+    fn saved_tab_addon_round_trips_through_json_dock_and_popped() {
+        let addon_tab = Tab::Addon(crate::addons::intern_panel_id("acme.tools:inspector"));
+        let saved_tab = SavedTab::from_tab(&addon_tab).expect("addon tab must serialize");
+        assert_eq!(saved_tab, SavedTab::Addon("acme.tools:inspector".into()));
+        let json = serde_json::to_string(&saved_tab).unwrap();
+        let back: SavedTab = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, saved_tab);
+        assert_eq!(back.to_tab(), Some(addon_tab));
+
+        let mut dock = default_dock();
+        let panels = Panels::default();
+        crate::panels::place(&mut dock, addon_tab, &panels.homes);
+        assert!(dock.find_tab(&addon_tab).is_some());
+
+        let layout = Layout {
+            version: VERSION,
+            dock: Some(saved_dock(&dock)),
+            ..Default::default()
+        };
+        let layout_json = serde_json::to_string_pretty(&layout).unwrap();
+        let restored_layout: Layout = serde_json::from_str(&layout_json).unwrap();
+        let restored_dock = restored_layout.dock().expect("restored dock");
+        assert!(restored_dock.find_tab(&addon_tab).is_some());
     }
 }

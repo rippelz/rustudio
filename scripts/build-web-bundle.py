@@ -309,6 +309,7 @@ def collect_split_studio_files() -> tuple[dict[str, bytes], dict[str, bytes]]:
     add_tree(extra, "content/configs")
     add_tree(extra, "content/fonts")
     add_tree(extra, "content/textures")
+    add_tree(extra, "content/studio_svg_textures")
     add_tree(extra, "ExtraContent/textures")
     add_tree(extra, "ExtraContent/scripts/PlayerScripts")
 

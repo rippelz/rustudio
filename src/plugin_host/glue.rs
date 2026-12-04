@@ -78,13 +78,18 @@ impl Editor {
                     self.plugins.reload_bundled(&path);
                 }
                 SuiteAction::OpenSuiteFolder(dir) => {
-                    let _ = std::fs::create_dir_all(&dir);
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&dir).spawn();
-                    #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let _ = std::fs::create_dir_all(&dir);
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(&dir).spawn();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = dir;
                 }
             }
         }
@@ -389,6 +394,71 @@ impl Editor {
         self.sync_native_plugin_widgets();
     }
 
+    /// Releases any live Animation Editor rig pose (autosaving dirty edits and
+    /// restoring rest `Motor6D.Transform` / `BasePart.CFrame` values) before
+    /// entering Play mode so temporary animation edits never carry over into
+    /// the running world.
+    pub(crate) fn release_anim_editor_for_play(&mut self) {
+        if let Some(hosted) = self
+            .plugins
+            .native_mut()
+            .find_mut(crate::anim_editor::host::PLUGIN_ID)
+        {
+            if let Some(p) = hosted
+                .plugin
+                .as_any_mut()
+                .downcast_mut::<crate::anim_editor::host::AnimationEditorPlugin>()
+            {
+                if p.state.active || p.state.rig_cache.root_ref.is_some() {
+                    p.release(&mut self.game.doc);
+                    p.state.last_synced_selection.clear();
+                }
+            }
+        }
+    }
+
+    /// Temporarily restores the Animation Editor's active rig to its pre-edit
+    /// rest pose while `f` runs (e.g. saving/encoding the place), then re-applies
+    /// the current animation frame so editing continues uninterrupted.
+    pub(crate) fn with_restored_anim_pose<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let mut had_active_rig = false;
+        if let Some(hosted) = self
+            .plugins
+            .native_mut()
+            .find_mut(crate::anim_editor::host::PLUGIN_ID)
+        {
+            if let Some(p) = hosted
+                .plugin
+                .as_any_mut()
+                .downcast_mut::<crate::anim_editor::host::AnimationEditorPlugin>()
+            {
+                if p.state.active && p.state.rig_cache.root_ref.is_some() {
+                    crate::anim_editor::rig::reset_rig_pose(&mut self.game.doc, &p.state.rig_cache);
+                    had_active_rig = true;
+                }
+            }
+        }
+        let out = f(self);
+        if had_active_rig {
+            if let Some(hosted) = self
+                .plugins
+                .native_mut()
+                .find_mut(crate::anim_editor::host::PLUGIN_ID)
+            {
+                if let Some(p) = hosted
+                    .plugin
+                    .as_any_mut()
+                    .downcast_mut::<crate::anim_editor::host::AnimationEditorPlugin>()
+                {
+                    if p.state.active && p.state.rig_cache.root_ref.is_some() {
+                        p.step_rig(&mut self.game.doc);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Renders one modular native plugin's dockable panel (`Tab::Plugin(slot)`).
     pub fn native_plugin_render_widget(&mut self, native_id: &str, ui: &mut egui::Ui) {
         let mut reqs = Vec::new();
@@ -426,6 +496,33 @@ impl Editor {
                 requests: &mut reqs,
             };
             hosted.plugin.on_file_dialog(tag, path, &mut ctx);
+        }
+        self.apply_native_plugin_requests(Some(plugin_id), reqs);
+    }
+
+    /// Routes raw file bytes chosen in a browser file picker (`wasm32`) back to
+    /// the modular native plugin that requested it.
+    pub fn native_plugin_handle_file_bytes(
+        &mut self,
+        plugin_id: &str,
+        tag: &str,
+        name: String,
+        bytes: Vec<u8>,
+    ) {
+        let mut reqs = Vec::new();
+        let is_playing = self.game.is_playing();
+        let play_side = self.native_play_side_label();
+        let interactive = self.harness.plain();
+        if let Some(hosted) = self.plugins.native_mut().find_mut(plugin_id) {
+            let mut ctx = NativeHostCtx {
+                doc: &mut self.game.doc,
+                cam: &mut self.game.cam,
+                is_playing,
+                play_side,
+                interactive,
+                requests: &mut reqs,
+            };
+            hosted.plugin.on_file_dialog_bytes(tag, name, bytes, &mut ctx);
         }
         self.apply_native_plugin_requests(Some(plugin_id), reqs);
     }
@@ -556,6 +653,7 @@ impl Editor {
             // Studio is signed in before plugins run (GetStudioUserId, the
             // installed list): a --no-ui run lets the session check answer
             // first, as Play's start does (at most 10 s).
+            #[cfg(not(target_arch = "wasm32"))]
             if self.harness.run.no_ui {
                 for (level, text) in self.game.account.settle_for_play(std::time::Duration::from_secs(10), false) {
                     self.push_log(level, text);

@@ -28,6 +28,7 @@ pub enum DialogOutcome {
     ApplyReduction(AnimationData),
     ConfirmFbxImport {
         path: PathBuf,
+        bytes: Option<Vec<u8>>,
         scale_factor: f32,
         is_r15: bool,
     },
@@ -658,6 +659,7 @@ pub fn show_active_dialog(
                                 .unwrap_or(1.0);
                             outcome = DialogOutcome::ConfirmFbxImport {
                                 path: imp.fbx_path.clone().unwrap_or_default(),
+                                bytes: imp.fbx_bytes.clone(),
                                 scale_factor: (unit.factor * mult) as f32,
                                 is_r15: imp.rig_type_index == 0,
                             };

@@ -423,7 +423,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | Images | ImageLabel / ImageButton: Image (local asset store, upload ledger, cache, content folder; Decal assets point at their image), ImageColor3, ImageTransparency, ImageRectOffset / ImageRectSize, ScaleType Stretch / Slice (SliceCenter, SliceScale) / Tile (TileSize) / Fit / Crop | Roblox docs |
 | Fonts | Studio's own font files: Font / FontFace families from the content folder's fonts/families/*.json, the nearest weight on disk when a face isn't (Studio's offline warnings name the same missing faces); Enum.Font mapped as Font.fromEnum does (Gotham → Montserrat) | Roblox docs; Studio content folder |
 | Text size | a line is TextSize tall: font em = TextSize × 1.04 ÷ the font's line height per em | Roblox Studio (offline Studio): TextService:GetTextSize("START GAME", n, Oswald) = 46 / 58 / 78 / 104 px wide at 14 / 18 / 24 / 32, height = TextSize |
-| Text layout | TextXAlignment / TextYAlignment, TextWrapped, TextScaled (largest size ≤ 100 that fits, or MaxTextSize), TextTruncate (…), LineHeight, TextTransparency, TextStrokeColor3 / Transparency (1 px outline), RichText (b, i, u, s, font color / size / transparency / weight, br, uppercase / smallcaps, XML escapes); TextBounds is the drawn text's size | Roblox docs |
+| Text layout | TextXAlignment / TextYAlignment, TextWrapped, TextScaled (largest size ≤ 100 that fits, or MaxTextSize), TextTruncate (…), LineHeight, TextTransparency, TextStrokeColor3 / Transparency (1 px outline), RichText (b, i, u, s, font color / size / transparency / weight, br, uppercase / smallcaps, XML escapes); TextBounds is the drawn text's size, and Changed / GetPropertyChangedSignal("TextBounds") fire when the layout pass measures a different size than scripts last saw (a label that sizes itself from TextBounds follows its Text) | Roblox docs; Roblox Studio (a pill sized TextBounds.X + 28 from the signal follows each Text change) |
 | SurfaceGui | on the Adornee's (or parent part's) Face, CanvasSize (FixedSize) or PixelsPerStud, drawn in perspective, only from in front of the face, MaxDistance; a canvas reaching behind the camera is cut at the near plane (`NEAR`), not dropped (the camera inside a booth of SurfaceGui walls). In the world (not AlwaysOnTop) the GPU projects the kept canvas triangles with the frame's placement of the canvas, clipping at `NEAR` and interpolating perspective-correctly, each mesh uploaded once while the GUI keeps it; AlwaysOnTop ones are projected on the CPU, their triangles split until within `GUI_SURFACE_AFFINE_ERR_PX` of perspective-correct | Roblox docs; Place A's lobby menu panels; the near-plane cut as the GPU cuts any surface (estimated) |
 | BillboardGui | over a part, attachment or model's centre, StudsOffset (camera space), StudsOffsetWorldSpace, Size scale in studs at that distance plus pixels, MaxDistance | Roblox docs |
 | ViewportFrame | its parts (boxes; MeshParts thinned to ~3 000 triangles) drawn flat-shaded from its CurrentCamera with Ambient, LightColor and LightDirection, back to front | Roblox docs; shading estimated |
@@ -666,6 +666,12 @@ Measured:   −1.487 on rustudio's default R15 rig, root 1.99 over the seat's ce
   the seated root at seat · C0 · C1⁻¹ from the weld itself (play.rs), so a
   script editing the SeatWeld moves the sitter as in Roblox. (The old fixed
   1.5-stud offset was only the R6 case.)
+- A jump gets a seated humanoid up only when it can jump: its Jumping
+  state enabled and a jump height (JumpHeight, or JumpPower with
+  UseJumpPower) above 0. Measured in Studio 0.749 with Humanoid.Jump and
+  the PlayerModule's jump action: Jumping disabled keeps it seated, so does
+  JumpHeight 0 with Jumping enabled; JumpHeight 7.2 with Jumping enabled
+  gets it up. Games use this to make Space a car's handbrake.
 
 **Ragdoll**:
 
@@ -921,6 +927,14 @@ use Studio's own wording:
 
 The box takes each   part's half size through the absolute   rotation matrix: the parts' real extents, not   their centres. rustudio's `model_pivot` fallback did the centres only;   now the extents (two parts 10 and 2 studs long at x 0 and 10: pivot x 3,   was 5). (With a PrimaryPart rustudio keeps the documented   PrimaryPart.CFrame · PivotOffset.)
 - Setter: records an undo step when the value changes , applies it through the model's virtual setter, then   raises the property-changed signal for WorldPivot (descriptor ). rustudio now fires Changed("WorldPivot") /   GetPropertyChangedSignal("WorldPivot") after storing it (PrimaryPart's   PivotOffset, else WorldPivotData).
+
+**BasePart pivot**: a part's pivot is CFrame · PivotOffset, as in Roblox.
+`BasePart:GetPivot()` returns it, `BasePart:PivotTo(target)` sets
+CFrame = target · PivotOffset⁻¹, and a DragDetector on a part drags that
+pivot. rustudio used the part's CFrame for all three, so a mesh with a
+PivotOffset 17 studs up (pivot at its top) landed 17 studs too high.
+Source: Roblox docs (PVInstance:PivotTo, BasePart.PivotOffset); test
+`part_pivot_to_and_get_pivot_use_the_pivot_offset`.
 
 **UserInputService:GetGamepadConnected** (registration, implementation): the UserInputType is looked up (FNV-1a over its 4 bytes: basis 0xcbf29ce484222325, prime 0x100000001b3) in the service's gamepad table; found → that entry's connected byte, not found → false. No error for non-gamepad values. rustudio: Gamepad1…8 against the pads its device scan saw, else false.
 

@@ -7,17 +7,22 @@
 //! `Editor` or `viewport.rs`.
 
 use std::any::Any;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::Ui;
 use rbx_dom_weak::types::Ref;
+use serde::{Deserialize, Serialize};
 
 use rustudio_core::doc::Document;
 use rustudio_core::rustudio_settings::BuiltinTool;
 use rustudio_render::render::LineVertex;
 
 use crate::anim_editor::constants::{AUTOMATIC_SAVE_NAME, DEFAULT_ANIMATION_NAME};
+use crate::anim_editor::model::{AnimationData, KeyframeValue, Track};
 use crate::anim_editor::publish::{self, PublishCreator, PublishMsg, PublishRequest};
 use crate::anim_editor::state::{
     ActiveDialog, ImportSettingsDialogState, MigrationChoice, MigrationItem, PlayState,
@@ -44,6 +49,338 @@ pub const CAPABILITY: &str = "clip_editor";
 const TAG_IMPORT_FBX: &str = "import_fbx";
 const TAG_IMPORT_RBXM: &str = "import_rbxm";
 const TAG_EXPORT_RBXM: &str = "export_rbxm";
+
+/// Debounce after the most recent animation edit before running periodic autosave.
+const AUTOSAVE_DEBOUNCE_SECS: f64 = 3.0;
+/// Maximum interval between autosaves during continuous editing.
+const AUTOSAVE_MAX_WAIT_SECS: f64 = 12.0;
+/// Minimum interval between fingerprint polls while the Animation Editor is open.
+const AUTOSAVE_POLL_SECS: f64 = 0.5;
+/// Crash-recovery storage key (`localStorage` on web).
+#[cfg(target_arch = "wasm32")]
+const ANIM_RECOVERY_STORAGE_KEY: &str = "rustudio.anim_autosave.v1";
+/// Maximum raw `.rbxm` size stored in crash-recovery storage per rig (256 KiB).
+const MAX_RECOVERY_RBXM_BYTES: usize = 256 * 1024;
+/// Maximum number of recent rigs kept in the crash-recovery map.
+const MAX_RECOVERY_ENTRIES: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RecoveryEntry {
+    clip_name: String,
+    timestamp: u64,
+    rbxm_b64: String,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct RecoveryStore {
+    entries: BTreeMap<String, RecoveryEntry>,
+}
+
+fn recovery_key(doc: &Document, rig_name: &str) -> String {
+    let place = if let Some(cloud) = doc.cloud.as_ref() {
+        format!("cloud:{}:{}", cloud.universe_id, cloud.place_id)
+    } else if let Some(path) = doc.path.as_ref() {
+        format!("file:{}", path.display())
+    } else {
+        format!("title:{}", doc.title)
+    };
+    format!("{place}::{rig_name}")
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+fn recovery_file_path() -> PathBuf {
+    rustudio_core::paths::config()
+        .join("rustudio")
+        .join("anim_autosave.json")
+}
+
+fn load_recovery_store() -> RecoveryStore {
+    #[cfg(test)]
+    {
+        return RecoveryStore::default();
+    }
+    #[cfg(all(target_arch = "wasm32", not(test)))]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(Some(raw)) = storage.get_item(ANIM_RECOVERY_STORAGE_KEY) {
+                if let Ok(store) = serde_json::from_str::<RecoveryStore>(&raw) {
+                    return store;
+                }
+            }
+        }
+        return RecoveryStore::default();
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        let path = recovery_file_path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(store) = serde_json::from_str::<RecoveryStore>(&raw) {
+                return store;
+            }
+        }
+        RecoveryStore::default()
+    }
+}
+
+fn save_recovery_store(store: &RecoveryStore) {
+    #[cfg(test)]
+    {
+        let _ = store;
+        return;
+    }
+    #[cfg(all(target_arch = "wasm32", not(test)))]
+    {
+        if let Ok(raw) = serde_json::to_string(store) {
+            if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item(ANIM_RECOVERY_STORAGE_KEY, &raw);
+            }
+        }
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        let path = recovery_file_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string(store) {
+            let _ = std::fs::write(&path, raw);
+        }
+    }
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for c in input.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(input: &[u8]) -> Option<Vec<u8>> {
+    if input.len() % 4 != 0 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let groups = input.len() / 4;
+    for (gi, g) in input.chunks(4).enumerate() {
+        let last = gi + 1 == groups;
+        let pad = g.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, &c) in g.iter().enumerate() {
+            let v = if i >= 4 - pad { 0 } else { val(c)? };
+            n = (n << 6) | v;
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+fn persist_recovery_backup(
+    doc: &Document,
+    rig: &crate::anim_editor::state::RigCache,
+    data: &AnimationData,
+    timestamp: u64,
+) {
+    if rig.root_name.is_empty() {
+        return;
+    }
+    let Ok(bytes) = serialization::encode_clip_to_rbxm_bytes(data, Some(rig)) else {
+        return;
+    };
+    if bytes.len() > MAX_RECOVERY_RBXM_BYTES {
+        return;
+    }
+    let rbxm_b64 = b64_encode(&bytes);
+    let key = recovery_key(doc, &rig.root_name);
+    let mut store = load_recovery_store();
+    store.entries.insert(
+        key,
+        RecoveryEntry {
+            clip_name: data.metadata.name.clone(),
+            timestamp,
+            rbxm_b64,
+        },
+    );
+    while store.entries.len() > MAX_RECOVERY_ENTRIES {
+        if let Some(oldest_key) = store
+            .entries
+            .iter()
+            .min_by_key(|(_, e)| e.timestamp)
+            .map(|(k, _)| k.clone())
+        {
+            store.entries.remove(&oldest_key);
+        } else {
+            break;
+        }
+    }
+    save_recovery_store(&store);
+}
+
+fn clear_recovery_backup(doc: &Document, rig_name: &str) {
+    if rig_name.is_empty() {
+        return;
+    }
+    let key = recovery_key(doc, rig_name);
+    let mut store = load_recovery_store();
+    if store.entries.remove(&key).is_some() {
+        save_recovery_store(&store);
+    }
+}
+
+fn load_newer_recovery_backup(
+    doc: &Document,
+    rig_name: &str,
+    latest_saved_ts: u64,
+    frame_rate: u32,
+) -> Option<AnimationData> {
+    if rig_name.is_empty() {
+        return None;
+    }
+    let key = recovery_key(doc, rig_name);
+    let store = load_recovery_store();
+    let entry = store.entries.get(&key)?;
+    if entry.timestamp <= latest_saved_ts {
+        return None;
+    }
+    let bytes = b64_decode(entry.rbxm_b64.as_bytes())?;
+    let mut data =
+        serialization::import_clip_from_rbxm_bytes(&bytes, &entry.clip_name, frame_rate).ok()?;
+    if !entry.clip_name.is_empty() {
+        data.metadata.name = entry.clip_name.clone();
+    }
+    Some(data)
+}
+
+fn hash_f32(h: &mut DefaultHasher, v: f32) {
+    let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+    bits.hash(h);
+}
+
+fn hash_track_recursive(h: &mut DefaultHasher, track: &Track) {
+    track.is_curve_track.hash(h);
+    std::mem::discriminant(&track.track_type).hash(h);
+    track.euler_angles_order.hash(h);
+    track.data.len().hash(h);
+    for (tick, kf) in &track.data {
+        tick.hash(h);
+        match kf.value {
+            KeyframeValue::CFrame(xf) => {
+                0u8.hash(h);
+                for v in xf.pos.to_array() {
+                    hash_f32(h, v);
+                }
+                for v in xf.rot.to_cols_array() {
+                    hash_f32(h, v);
+                }
+            }
+            KeyframeValue::Position(p) => {
+                1u8.hash(h);
+                for v in p.to_array() {
+                    hash_f32(h, v);
+                }
+            }
+            KeyframeValue::Quaternion(q) => {
+                2u8.hash(h);
+                for v in q.to_array() {
+                    hash_f32(h, v);
+                }
+            }
+            KeyframeValue::Number(v) => {
+                3u8.hash(h);
+                hash_f32(h, v);
+            }
+            KeyframeValue::Angle(v) => {
+                4u8.hash(h);
+                hash_f32(h, v);
+            }
+            KeyframeValue::Facs(v) => {
+                5u8.hash(h);
+                hash_f32(h, v);
+            }
+        }
+        kf.easing_style.hash(h);
+        kf.easing_direction.hash(h);
+        kf.interpolation_mode.hash(h);
+        if let Some(ls) = kf.left_slope {
+            1u8.hash(h);
+            hash_f32(h, ls);
+        } else {
+            0u8.hash(h);
+        }
+        if let Some(rs) = kf.right_slope {
+            1u8.hash(h);
+            hash_f32(h, rs);
+        } else {
+            0u8.hash(h);
+        }
+    }
+    track.components.len().hash(h);
+    for (k, child) in &track.components {
+        k.hash(h);
+        hash_track_recursive(h, child);
+    }
+}
+
+/// Fast content fingerprint for `AnimationData` used to trigger debounced
+/// periodic autosaves only when edits actually changed.
+pub(crate) fn animation_fingerprint(data: &AnimationData) -> u64 {
+    let mut h = DefaultHasher::new();
+    data.metadata.name.hash(&mut h);
+    data.metadata.looping.hash(&mut h);
+    data.metadata.priority.hash(&mut h);
+    data.metadata.start_tick.hash(&mut h);
+    data.metadata.end_tick.hash(&mut h);
+    data.is_channel_animation().hash(&mut h);
+    data.instances.len().hash(&mut h);
+    for (inst_name, inst) in &data.instances {
+        inst_name.hash(&mut h);
+        inst.tracks.len().hash(&mut h);
+        for (tname, track) in &inst.tracks {
+            tname.hash(&mut h);
+            hash_track_recursive(&mut h, track);
+        }
+    }
+    data.events.data.len().hash(&mut h);
+    for (tick, map) in &data.events.data {
+        tick.hash(&mut h);
+        for (ename, param) in map {
+            ename.hash(&mut h);
+            param.hash(&mut h);
+        }
+    }
+    data.events.named_keyframes.len().hash(&mut h);
+    for (tick, name) in &data.events.named_keyframes {
+        tick.hash(&mut h);
+        name.hash(&mut h);
+    }
+    h.finish()
+}
 
 fn now_secs() -> f64 {
     rustudio_core::time::SystemTime::now()
@@ -83,6 +420,12 @@ pub struct AnimationEditorPlugin {
     pub state: AnimationEditor,
     publish_tx: Option<Sender<PublishMsg>>,
     publish_rx: Option<Receiver<PublishMsg>>,
+    last_autosave_check_at: f64,
+    last_seen_dirty_fp: u64,
+    last_autosaved_fp: u64,
+    last_edit_at: f64,
+    first_unsaved_edit_at: Option<f64>,
+    last_autosave_at: f64,
 }
 
 impl AnimationEditorPlugin {
@@ -198,13 +541,41 @@ impl AnimationEditorPlugin {
             })
             .collect();
 
+        let latest_saved_ts = latest.as_ref().and_then(|e| e.timestamp_tag).unwrap_or(0);
         self.state.rig_cache = cache;
         self.state.active = true;
         self.state.ik.enabled = false;
         self.state.ik.pinned_parts.clear();
         self.state.viewport_dragger.hovered_part = None;
+        self.reset_autosave_tracking();
 
-        if let Some(entry) = latest {
+        let recovered = load_newer_recovery_backup(
+            doc,
+            &self.state.rig_cache.root_name,
+            latest_saved_ts,
+            self.state.frame_rate,
+        );
+        if let Some(data) = recovered {
+            let fp = animation_fingerprint(&data);
+            ops::load_animation_data(&mut self.state, data);
+            self.state.is_dirty = true;
+            self.last_autosaved_fp = fp;
+            self.last_seen_dirty_fp = fp;
+            self.step_rig(doc);
+            if let Some(cur) = self.state.animation_data.clone() {
+                let ts = now_secs().max(0.0) as u64;
+                let _ = rig::save_clip_to_anim_saves_at(
+                    doc,
+                    &mut self.state.rig_cache,
+                    &cur,
+                    AUTOMATIC_SAVE_NAME,
+                    ts,
+                );
+            }
+            self.state
+                .toast
+                .show_notice("Recovered unsaved animation from autosave", now_secs());
+        } else if let Some(entry) = latest {
             self.load_ref(doc, entry.anim_ref, requests);
         } else {
             self.state.animation_data = None;
@@ -219,18 +590,95 @@ impl AnimationEditorPlugin {
         }
     }
 
+    fn reset_autosave_tracking(&mut self) {
+        self.last_autosave_check_at = 0.0;
+        self.last_seen_dirty_fp = 0;
+        self.last_autosaved_fp = 0;
+        self.last_edit_at = 0.0;
+        self.first_unsaved_edit_at = None;
+    }
+
+    /// Writes `"Automatic Save"` into `ServerStorage.RBX_ANIMSAVES` and mirrors
+    /// the clip to crash-recovery storage (`localStorage` on web, config disk on
+    /// desktop) with the exact same Unix timestamp.
+    pub(crate) fn write_autosave(&mut self, doc: &mut Document, now: f64) -> bool {
+        let Some(data) = self.state.animation_data.clone() else {
+            return false;
+        };
+        if self.state.rig_cache.root_ref.is_none() {
+            return false;
+        }
+        let ts = now.max(0.0) as u64;
+        if rig::save_clip_to_anim_saves_at(
+            doc,
+            &mut self.state.rig_cache,
+            &data,
+            AUTOMATIC_SAVE_NAME,
+            ts,
+        )
+        .is_ok()
+        {
+            persist_recovery_backup(doc, &self.state.rig_cache, &data, ts);
+            let fp = animation_fingerprint(&data);
+            self.last_autosaved_fp = fp;
+            self.last_seen_dirty_fp = fp;
+            self.first_unsaved_edit_at = None;
+            self.last_autosave_at = now;
+            return true;
+        }
+        false
+    }
+
+    /// Periodically autosaves dirty animation edits after a short debounce
+    /// (3 s idle after last edit, or at least every 12 s during continuous edits),
+    /// skipping while actively dragging or playing back so interaction stays smooth.
+    pub(crate) fn maybe_periodic_autosave(&mut self, doc: &mut Document, is_playing: bool, now: f64) -> bool {
+        if !self.state.active
+            || !self.state.is_dirty
+            || is_playing
+            || self.state.rig_cache.root_ref.is_none()
+            || self.state.drag_context.is_some()
+            || self.state.viewport_dragger.dragging
+            || self.state.playback.play_state != PlayState::Pause
+        {
+            return false;
+        }
+        if self.last_autosave_check_at > 0.0
+            && (now - self.last_autosave_check_at) < AUTOSAVE_POLL_SECS
+        {
+            return false;
+        }
+        self.last_autosave_check_at = now;
+
+        let Some(data) = self.state.animation_data.as_ref() else {
+            return false;
+        };
+        let fp = animation_fingerprint(data);
+        if fp == self.last_autosaved_fp {
+            self.first_unsaved_edit_at = None;
+            return false;
+        }
+        if fp != self.last_seen_dirty_fp {
+            self.last_seen_dirty_fp = fp;
+            self.last_edit_at = now;
+            if self.first_unsaved_edit_at.is_none() {
+                self.first_unsaved_edit_at = Some(now);
+            }
+            return false;
+        }
+        let idle_elapsed = now - self.last_edit_at;
+        let total_elapsed = now - self.first_unsaved_edit_at.unwrap_or(now);
+        if idle_elapsed >= AUTOSAVE_DEBOUNCE_SECS || total_elapsed >= AUTOSAVE_MAX_WAIT_SECS {
+            return self.write_autosave(doc, now);
+        }
+        false
+    }
+
     /// Detaches the Animation Editor from the active rig: autosaves
     /// `"Automatic Save"` when dirty, restores rest poses, and clears active state.
     pub fn release(&mut self, doc: &mut Document) {
         if self.state.is_dirty {
-            if let Some(data) = self.state.animation_data.clone() {
-                let _ = rig::save_clip_to_anim_saves(
-                    doc,
-                    &mut self.state.rig_cache,
-                    &data,
-                    AUTOMATIC_SAVE_NAME,
-                );
-            }
+            let _ = self.write_autosave(doc, now_secs());
         }
         if self.state.rig_cache.root_ref.is_some() {
             rig::reset_rig_pose(doc, &self.state.rig_cache);
@@ -246,6 +694,7 @@ impl AnimationEditorPlugin {
         self.state.selected_track_instances.clear();
         self.state.is_dirty = false;
         self.state.drag_context = None;
+        self.reset_autosave_tracking();
         history::clear_history(&mut self.state);
     }
 
@@ -330,26 +779,38 @@ impl AnimationEditorPlugin {
 
     fn handle_menu_cmd(&mut self, cmd: MenuCommand, ctx: &mut NativeHostCtx<'_>) {
         match cmd {
-            MenuCommand::LoadSaved(anim_ref) => self.load_ref(ctx.doc, anim_ref, ctx.requests),
+            MenuCommand::LoadSaved(anim_ref) => {
+                clear_recovery_backup(ctx.doc, &self.state.rig_cache.root_name);
+                self.reset_autosave_tracking();
+                self.load_ref(ctx.doc, anim_ref, ctx.requests);
+            }
             MenuCommand::Save => {
                 if let Some(data) = self.state.animation_data.clone() {
                     let name = data.metadata.name.clone();
-                    match rig::save_clip_to_anim_saves(
+                    let now = now_secs();
+                    let ts = now.max(0.0) as u64;
+                    match rig::save_clip_to_anim_saves_at(
                         ctx.doc,
                         &mut self.state.rig_cache,
                         &data,
                         &name,
+                        ts,
                     ) {
                         Ok(_) => {
+                            persist_recovery_backup(ctx.doc, &self.state.rig_cache, &data, ts);
+                            let fp = animation_fingerprint(&data);
+                            self.last_autosaved_fp = fp;
+                            self.last_seen_dirty_fp = fp;
+                            self.first_unsaved_edit_at = None;
                             self.state.is_dirty = false;
                             self.state
                                 .toast
-                                .show_notice(format!("Saved \"{name}\""), now_secs());
+                                .show_notice(format!("Saved \"{name}\""), now);
                         }
                         Err(e) => {
                             self.state
                                 .toast
-                                .show_notice(format!("Save failed: {e}"), now_secs());
+                                .show_notice(format!("Save failed: {e}"), now);
                         }
                     }
                 }
@@ -359,27 +820,37 @@ impl AnimationEditorPlugin {
                     data.metadata.name = name.clone();
                 }
                 if let Some(data) = self.state.animation_data.clone() {
-                    match rig::save_clip_to_anim_saves(
+                    let now = now_secs();
+                    let ts = now.max(0.0) as u64;
+                    match rig::save_clip_to_anim_saves_at(
                         ctx.doc,
                         &mut self.state.rig_cache,
                         &data,
                         &name,
+                        ts,
                     ) {
                         Ok(_) => {
+                            persist_recovery_backup(ctx.doc, &self.state.rig_cache, &data, ts);
+                            let fp = animation_fingerprint(&data);
+                            self.last_autosaved_fp = fp;
+                            self.last_seen_dirty_fp = fp;
+                            self.first_unsaved_edit_at = None;
                             self.state.is_dirty = false;
                             self.state
                                 .toast
-                                .show_notice(format!("Saved as \"{name}\""), now_secs());
+                                .show_notice(format!("Saved as \"{name}\""), now);
                         }
                         Err(e) => {
                             self.state
                                 .toast
-                                .show_notice(format!("Save failed: {e}"), now_secs());
+                                .show_notice(format!("Save failed: {e}"), now);
                         }
                     }
                 }
             }
             MenuCommand::CreateNew(name) => {
+                clear_recovery_backup(ctx.doc, &self.state.rig_cache.root_name);
+                self.reset_autosave_tracking();
                 ops::create_new_animation(&mut self.state, name);
                 self.step_rig(ctx.doc);
             }
@@ -447,6 +918,35 @@ impl AnimationEditorPlugin {
                     .as_ref()
                     .map(|a| format!("{}.rbxm", a.metadata.name))
                     .unwrap_or_else(|| "Animation.rbxm".to_string());
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if let Some(data) = self.state.animation_data.as_ref() {
+                        let rig_opt = self
+                            .state
+                            .rig_cache
+                            .root_ref
+                            .is_some()
+                            .then_some(&self.state.rig_cache);
+                        match serialization::encode_clip_to_rbxm_bytes(data, rig_opt) {
+                            Ok(bytes) => {
+                                crate::file_dialog::download_bytes(&default_name, &bytes);
+                                self.state
+                                    .toast
+                                    .show_notice(format!("Exported {default_name}"), now_secs());
+                            }
+                            Err(e) => {
+                                self.state
+                                    .toast
+                                    .show_notice(format!("Export failed: {e}"), now_secs());
+                                ctx.requests.push(NativePluginRequest::Log(
+                                    Level::Error,
+                                    format!("Animation export failed: {e}"),
+                                ));
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 ctx.requests.push(NativePluginRequest::OpenFileDialog {
                     tag: TAG_EXPORT_RBXM.to_string(),
                     title: "Export Animation Clip".to_string(),
@@ -543,15 +1043,31 @@ impl AnimationEditorPlugin {
             }
             DialogOutcome::ConfirmFbxImport {
                 path,
+                bytes,
                 scale_factor,
                 is_r15,
             } => {
-                match serialization::import_fbx_file(
-                    &path,
-                    &self.state.rig_cache,
-                    scale_factor,
-                    is_r15,
-                ) {
+                let imported = if let Some(raw) = bytes {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(crate::anim_editor::constants::DEFAULT_IMPORTED_NAME);
+                    serialization::import_fbx_bytes(
+                        &raw,
+                        stem,
+                        &self.state.rig_cache,
+                        scale_factor,
+                        is_r15,
+                    )
+                } else {
+                    serialization::import_fbx_file(
+                        &path,
+                        &self.state.rig_cache,
+                        scale_factor,
+                        is_r15,
+                    )
+                };
+                match imported {
                     Ok(data) => {
                         ops::load_animation_data(&mut self.state, data);
                         self.state.is_dirty = true;
@@ -672,6 +1188,9 @@ impl NativePlugin for AnimationEditorPlugin {
             self.release(ctx.doc);
         }
         self.sync_selection(ctx, widget_open);
+        if widget_open {
+            self.maybe_periodic_autosave(ctx.doc, ctx.is_playing, now_secs());
+        }
     }
 
     fn render_widget(&mut self, ui: &mut Ui, ctx: &mut NativeHostCtx<'_>) {
@@ -811,6 +1330,54 @@ impl NativePlugin for AnimationEditorPlugin {
                                 format!("Animation export failed: {e}"),
                             ));
                         }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_file_dialog_bytes(
+        &mut self,
+        tag: &str,
+        name: String,
+        bytes: Vec<u8>,
+        ctx: &mut NativeHostCtx<'_>,
+    ) {
+        match tag {
+            TAG_IMPORT_FBX => {
+                self.state.active_dialog =
+                    ActiveDialog::ImportSettings(ImportSettingsDialogState {
+                        fbx_path: Some(PathBuf::from(name)),
+                        fbx_bytes: Some(bytes),
+                        rig_type_index: usize::from(
+                            self.state.rig_cache.rig_type != RigTypeKind::R15,
+                        ),
+                        ..Default::default()
+                    });
+            }
+            TAG_IMPORT_RBXM => {
+                match serialization::import_clip_from_rbxm_bytes(
+                    &bytes,
+                    &name,
+                    self.state.frame_rate,
+                ) {
+                    Ok(data) => {
+                        ops::load_animation_data(&mut self.state, data);
+                        self.state.is_dirty = true;
+                        self.step_rig(ctx.doc);
+                        self.state
+                            .toast
+                            .show_notice("Imported animation clip", now_secs());
+                    }
+                    Err(e) => {
+                        self.state
+                            .toast
+                            .show_notice(format!("Import failed: {e}"), now_secs());
+                        ctx.requests.push(NativePluginRequest::Log(
+                            Level::Error,
+                            format!("Animation import failed: {e}"),
+                        ));
                     }
                 }
             }

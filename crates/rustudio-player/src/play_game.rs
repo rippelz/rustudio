@@ -46,6 +46,34 @@ pub struct PlayInput {
     pub(crate) ray_clicks: Vec<(Pointer, u8)>,
 }
 
+/// Mouse presses accepted by the 3D world. Their matching releases belong
+/// to it even if the pointer moves over a GUI or outside the viewport.
+#[derive(Default)]
+struct WorldMouseButtons {
+    held: [bool; 2],
+}
+
+impl WorldMouseButtons {
+    fn event(&mut self, button: u8, pressed: bool, accepts_press: bool) -> bool {
+        let Some(held) = button.checked_sub(1).and_then(|index| self.held.get_mut(usize::from(index))) else {
+            return false;
+        };
+        if pressed {
+            if !accepts_press || *held {
+                return false;
+            }
+            *held = true;
+            true
+        } else {
+            std::mem::take(held)
+        }
+    }
+
+    fn is_held(&self, button: u8) -> bool {
+        button.checked_sub(1).and_then(|index| self.held.get(usize::from(index))).copied().unwrap_or(false)
+    }
+}
+
 struct Equipped {
     tool: Ref,
     /// Each tool part relative to the handle.
@@ -89,11 +117,15 @@ pub struct Flash {
 #[derive(Default)]
 pub struct GameState {
     pub input: PlayInput,
+    // Viewport-side capture, retained between frames (not sent to the worker).
+    world_mouse: WorldMouseButtons,
     pub(crate) last_pointer: Option<Pointer>,
     hover_detector: Option<(Ref, bool)>,
     /// Whether the cursor is over something clickable (hand cursor).
     pub clickable: bool,
     equipped: Option<Equipped>,
+    active_server_tool: Option<Ref>,
+    active_client_tool: Option<Ref>,
     /// A Tool only the client has, equipped by a client script (client refs): Studio's
     /// client welds it to its own character's hand and the server never hears of it
     /// (a game's script hands out its tools that way).
@@ -946,30 +978,67 @@ impl Game {
         }
 
         // Mouse buttons: the equipped tool activates; the Mouse object fires.
-        let equipped = self
-            .play
-            .as_ref()
-            .and_then(|s| s.game.equipped.as_ref().map(|e| e.tool));
         let mouse = self
             .play
             .as_ref()
             .and_then(|s| s.client.as_ref())
             .and_then(|c| c.world.as_ref())
             .and_then(|w| w.input.mouse);
-        let client_tool = self.play.as_ref().and_then(|s| s.game.client_tool.as_ref().map(|e| e.tool));
         for (button, down) in input.buttons {
             if button == 1 {
-                if let Some(t) = equipped {
-                    self.fire_both(t, if down { "Activated" } else { "Deactivated" });
-                }
-                if let Some(t) = client_tool {
-                    self.with_side(Side::Client, |rt, _, _| rt.fire(t, if down { "Activated" } else { "Deactivated" }, vec![]));
+                if down {
+                    self.activate_pointer_tools();
+                } else {
+                    self.release_server_tool();
+                    self.release_client_tool();
                 }
             }
             if let Some(m) = mouse {
                 let ev = format!("Button{button}{}", if down { "Down" } else { "Up" });
                 self.with_side(Side::Client, |rt, _, _| rt.fire(m, &ev, vec![]));
             }
+        }
+    }
+
+    fn pointer_tool_allowed(d: &Document, tool: Ref, model: Ref) -> bool {
+        d.dom.get_by_ref(tool).is_some_and(|i| i.parent() == model)
+            && !matches!(d.prop(tool, "Enabled"), Some(Variant::Bool(false)))
+            && !matches!(d.prop(tool, "ManualActivationOnly"), Some(Variant::Bool(true)))
+    }
+
+    fn activate_pointer_tools(&mut self) {
+        // Resolve on each edge: callbacks and slot changes can alter the equipment.
+        let Some(model) = self.character_model() else { return };
+        let Some(s) = self.play.as_ref() else { return };
+        let server = s.game.equipped.as_ref().map(|e| e.tool)
+            .filter(|t| s.game.active_server_tool.is_none() && Self::pointer_tool_allowed(&self.doc, *t, model));
+        let client = s.game.client_tool.as_ref().map(|e| e.tool)
+            .filter(|t| s.game.active_client_tool.is_none() &&
+                s.other_doc.as_ref().zip(s.map.s2c.get(&model).copied())
+                    .is_some_and(|(d, m)| Self::pointer_tool_allowed(d, *t, m)));
+        if let Some(s) = self.play.as_mut() {
+            if server.is_some() { s.game.active_server_tool = server; }
+            if client.is_some() { s.game.active_client_tool = client; }
+        }
+        if let Some(t) = server { self.fire_both(t, "Activated"); }
+        if let Some(t) = client {
+            self.with_side(Side::Client, |rt, _, _| rt.fire(t, "Activated", vec![]));
+        }
+    }
+
+    // Clear ownership before invoking callbacks. Do not release the unrelated side
+    // when a client-only or a server-backed tool is independently unequipped.
+    fn release_server_tool(&mut self) {
+        let tool = self.play.as_mut().and_then(|s| s.game.active_server_tool.take());
+        if let Some(t) = tool.filter(|t| self.doc.exists(*t)) {
+            self.fire_both(t, "Deactivated");
+        }
+    }
+
+    fn release_client_tool(&mut self) {
+        let tool = self.play.as_mut().and_then(|s| s.game.active_client_tool.take());
+        if let Some(t) = tool.filter(|t| self.play.as_ref().and_then(|s| s.other_doc.as_ref()).is_some_and(|d| d.exists(*t))) {
+            self.with_side(Side::Client, |rt, _, _| rt.fire(t, "Deactivated", vec![]));
         }
     }
 
@@ -1311,6 +1380,7 @@ impl Game {
     /// Lets go of the client-only Tool: back into the client's Backpack (`to_backpack`,
     /// an UnequipTools) or left where a script put it.
     fn unequip_client_tool(&mut self, to_backpack: bool) {
+        self.release_client_tool();
         let Some(s) = self.play.as_mut() else { return };
         let Some(e) = s.game.client_tool.take() else { return };
         let parts: Vec<Ref> = e.offsets.iter().map(|(r, _)| *r).collect();
@@ -1450,6 +1520,7 @@ impl Game {
     /// Forgets the equipped tool without putting it back in the Backpack
     /// (its character is going, and the tool with it).
     pub(super) fn drop_equipped(&mut self) {
+        self.release_server_tool();
         let Some(e) = self.play.as_mut().and_then(|s| s.game.equipped.take()) else {
             return;
         };
@@ -1460,6 +1531,7 @@ impl Game {
     }
 
     fn unequip_tool(&mut self) {
+        self.release_server_tool();
         let Some(e) = self.play.as_mut().and_then(|s| s.game.equipped.take()) else {
             return;
         };
@@ -2354,6 +2426,14 @@ impl Game {
             .filter(|p| p.mode == RunMode::Play && p.showing == Side::Client)
             .map(|p| p.showing)
         else {
+            if let Some(s) = self.play.as_mut() {
+                for b in [1, 2] {
+                    if s.game.world_mouse.event(b, false, false) {
+                        s.game.input.buttons.push((b, false));
+                        s.game.uis_mouse.push((b, false, true));
+                    }
+                }
+            }
             return false;
         };
         let ctx = ui.ctx().clone();
@@ -2373,7 +2453,8 @@ impl Game {
             }
         });
         let core_menu = rustudio_engine::gui::share().core_menu_open;
-        let over_gui = gui_took || self.gui.pointer_over_sink() || core_menu;
+        let menu = self.show_core_gui && self.play.as_ref().is_some_and(|s| s.game.menu_open);
+        let over_gui = gui_took || self.gui.pointer_over_sink() || core_menu || menu;
         let mut pointer = if threaded {
             pointer
         } else {
@@ -2402,23 +2483,36 @@ impl Game {
         }
         let mut buttons = Vec::new();
         let mut uis = Vec::new();
-        if resp.hovered() {
+        let touch_mode = self.touch_mode();
+        let native_touch = touch_mode && (self.multi_touch_active_frame || self.native_touch_mode());
+        if let Some(capture) = self.play.as_mut().filter(|_| !native_touch).map(|s| &mut s.game.world_mouse) {
             ctx.input(|i| {
                 for e in &i.events {
-                    if let egui::Event::PointerButton {
-                        button, pressed, ..
-                    } = e
-                    {
+                    if let egui::Event::PointerButton { pos, button, pressed, .. } = e {
                         let b = match button {
                             egui::PointerButton::Primary => 1,
                             egui::PointerButton::Secondary => 2,
                             _ => continue,
                         };
-                        // UserInputService hears every click (gameProcessedEvent when GUI or menu took it).
-                        uis.push((b, *pressed, over_gui));
-                        if !over_gui {
+                        let was_held = capture.is_held(b);
+                        let in_view = rect.contains(*pos) && resp.hovered();
+                        if resp.hovered() || (!*pressed && was_held) {
+                            // A release closing a world press is delivered to UIS as well.
+                            uis.push((b, *pressed, over_gui || !in_view));
+                        }
+                        if capture.event(b, *pressed, in_view && !over_gui && i.focused && (!touch_mode || b == 1)) {
                             buttons.push((b, *pressed));
                         }
+                    }
+                }
+                // A window/browser can lose focus without delivering PointerButton Up.
+                // Reconcile against egui's physical state, without inventing a new press.
+                for (button, b) in [(egui::PointerButton::Primary, 1), (egui::PointerButton::Secondary, 2)] {
+                    if (!i.focused || !i.pointer.button_down(button) || (touch_mode && b == 2))
+                        && capture.event(b, false, false)
+                    {
+                        buttons.push((b, false));
+                        uis.push((b, false, true));
                     }
                 }
             });
@@ -2465,27 +2559,40 @@ impl Game {
         }
         // The open menu has the mouse and keys: none of it reaches the game
         // (SettingsHub's Modal shield and RbxSettingsHubStopCharacter).
-        let menu = self.show_core_gui && self.play.as_ref().is_some_and(|s| s.game.menu_open);
         if self.show_core_gui && core_menu {
             slots.clear();
+        }
+        if menu || core_menu {
+            for b in [1, 2] {
+                if let Some(s) = self.play.as_mut() {
+                    if s.game.world_mouse.event(b, false, false) {
+                        buttons.push((b, false));
+                        uis.push((b, false, true));
+                    }
+                }
+            }
         }
         if menu {
             clicks.clear();
             ray_clicks.clear();
-            buttons.clear();
+            buttons.retain(|(_, down)| !*down);
             slots.clear();
-            // A button let go while it's open still ends what its press began
-            // (UserInputService.InputEnded, gameProcessedEvent true): a camera
-            // pan or a held drag can't stay stuck holding the mouse after Resume.
-            uis = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => Some((1, false, true)),
-                        egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed: false, .. } => Some((2, false, true)),
-                        _ => None,
-                    })
-                    .collect()
+            // Preserve physical releases for GUI-origin presses as well as
+            // releases synthesized for captured world presses.
+            uis.retain(|(_, down, _)| !*down);
+            for (_, _, processed) in &mut uis { *processed = true; }
+            ctx.input(|i| {
+                for event in &i.events {
+                    let egui::Event::PointerButton { button, pressed: false, .. } = event else { continue };
+                    let b = match button {
+                        egui::PointerButton::Primary => 1,
+                        egui::PointerButton::Secondary => 2,
+                        _ => continue,
+                    };
+                    if !uis.iter().any(|(id, down, _)| *id == b && !*down) {
+                        uis.push((b, false, true));
+                    }
+                }
             });
         }
         let painter = ui.painter_at(rect);
@@ -2528,7 +2635,8 @@ impl Game {
         let info = self.play_hotbar();
         if !core_scripts && self.show_core_gui && backpack_on && !info.is_empty() {
             let doc_dir = self.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
-            let rects = self.gui.draw_hotbar(&ctx, &painter, &mut self.assets, doc_dir.as_deref(), rect, &info);
+            let hotbar_rect = if self.device.is_none() { self.native_safe_rect(rect) } else { rect };
+            let rects = self.gui.draw_hotbar(&ctx, &painter, &mut self.assets, doc_dir.as_deref(), hotbar_rect, &info);
             for (n, r) in rects.into_iter().enumerate() {
                 let click = ui.interact(r, ui.id().with(("slot", n)), egui::Sense::click());
                 if click.clicked() {
@@ -2611,40 +2719,69 @@ impl Game {
                 // equipped Tools (Tool.Activated / Mouse.Button1Down) and ClickDetectors
                 // fire reliably on world taps—even while another finger holds the
                 // thumbstick—without triggering on GUI taps or camera drags.
-                buttons.clear();
+                buttons.retain(|(_, down)| !*down);
                 clicks.clear();
                 ray_clicks.clear();
+                // A switch from mouse to native touch must not strand a held world press.
+                if let Some(s) = self.play.as_mut() {
+                    for b in [1, 2] {
+                        if s.game.world_mouse.event(b, false, false) {
+                            buttons.push((b, false));
+                        }
+                    }
+                }
                 if !menu {
+                    let mut make_touch_ptr = |gpos: egui::Pos2, click: bool| -> Pointer {
+                        let win_pos = self.gui_pos_to_window(gpos);
+                        let ray = self.cam.ray(rect, win_pos);
+                        let mut tap_ptr = Pointer {
+                            origin: ray.origin,
+                            dir: ray.dir,
+                            hit: None,
+                            click: None,
+                            xy: self.view_xy(win_pos),
+                            view: self.script_view_size(),
+                            side,
+                        };
+                        if !threaded {
+                            tap_ptr = self.resolve_play_pointer(tap_ptr);
+                        }
+                        if click {
+                            if threaded {
+                                ray_clicks.push((tap_ptr, 1));
+                            } else if let Some((r, at)) = tap_ptr.click {
+                                clicks.push((r, at, 1));
+                            }
+                        }
+                        tap_ptr
+                    };
                     for (ev, gpe) in &touch_events {
                         if *gpe {
                             continue;
                         }
-                        if let crate::touch::TouchEvent::Tap { positions } = ev {
-                            if let Some(&gpos) = positions.first() {
-                                let win_pos = self.gui_pos_to_window(gpos);
-                                let ray = self.cam.ray(rect, win_pos);
-                                let mut tap_ptr = Pointer {
-                                    origin: ray.origin,
-                                    dir: ray.dir,
-                                    hit: None,
-                                    click: None,
-                                    xy: self.view_xy(win_pos),
-                                    view: self.script_view_size(),
-                                    side,
-                                };
-                                if !threaded {
-                                    tap_ptr = self.resolve_play_pointer(tap_ptr);
+                        match ev {
+                            crate::touch::TouchEvent::Tap { positions } => {
+                                if let Some(&gpos) = positions.first() {
+                                    pointer = Some(make_touch_ptr(gpos, true));
+                                    touch_pointer_override = true;
                                 }
-                                if threaded {
-                                    ray_clicks.push((tap_ptr, 1));
-                                } else if let Some((r, at)) = tap_ptr.click {
-                                    clicks.push((r, at, 1));
-                                }
-                                pointer = Some(tap_ptr);
-                                touch_pointer_override = true;
+                                buttons.push((1, true));
+                                buttons.push((1, false));
                             }
-                            buttons.push((1, true));
-                            buttons.push((1, false));
+                            crate::touch::TouchEvent::LongPress { positions, state } => match state {
+                                crate::touch::GestureState::Begin => {
+                                    if let Some(&gpos) = positions.first() {
+                                        pointer = Some(make_touch_ptr(gpos, false));
+                                        touch_pointer_override = true;
+                                    }
+                                    buttons.push((1, true));
+                                }
+                                crate::touch::GestureState::End => {
+                                    buttons.push((1, false));
+                                }
+                                crate::touch::GestureState::Change => {}
+                            },
+                            _ => {}
                         }
                     }
                 }
@@ -2682,7 +2819,7 @@ impl Game {
                 }
             }
             uis.clear();
-            buttons.retain(|(b, _)| *b == 1);
+            buttons.retain(|(b, down)| *b == 1 || !*down);
         } else if !self.touch.fingers().is_empty() || self.multi_touch.has_active() {
             self.touch = Default::default();
             self.multi_touch.clear();
@@ -2745,7 +2882,10 @@ impl Game {
         let vy = gpos.y + mech::GUI_TOP_INSET;
         match &self.device {
             Some(v) => v.to_window(egui::pos2(vx + v.safe.left, vy + v.safe.top)),
-            None => egui::pos2(self.viewport_rect.min.x + vx, self.viewport_rect.min.y + vy),
+            None => {
+                let [l, t, _, _] = self.active_native_safe_insets(self.viewport_rect);
+                egui::pos2(self.viewport_rect.min.x + l + vx, self.viewport_rect.min.y + t + vy)
+            }
         }
     }
 
@@ -2930,6 +3070,78 @@ mod tool_tests {
         assert_eq!(tool_handle(&d, Ref::new()), None);
     }
 
+    #[test]
+    fn pointer_tool_guard_checks_parent_enabled_and_manual_only() {
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        let model = d.dom.insert(ws, InstanceBuilder::new("Model"));
+        let other = d.dom.insert(ws, InstanceBuilder::new("Model"));
+        let tool = d.dom.insert(model, InstanceBuilder::new("Tool")
+            .with_property("Enabled", true)
+            .with_property("ManualActivationOnly", false));
+        assert!(Game::pointer_tool_allowed(&d, tool, model));
+        assert!(!Game::pointer_tool_allowed(&d, tool, other));
+        assert!(!Game::pointer_tool_allowed(&d, Ref::new(), model));
+        let props = &mut d.dom.get_by_ref_mut(tool).unwrap().properties;
+        props.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(false));
+        assert!(!Game::pointer_tool_allowed(&d, tool, model));
+        let props = &mut d.dom.get_by_ref_mut(tool).unwrap().properties;
+        props.insert(rbx_dom_weak::ustr("Enabled"), Variant::Bool(true));
+        props.insert(rbx_dom_weak::ustr("ManualActivationOnly"), Variant::Bool(true));
+        assert!(!Game::pointer_tool_allowed(&d, tool, model));
+    }
+
+    #[test]
+    fn pointer_tool_switch_closes_original_press() {
+        let mut game = Game::new(None);
+        game.play_shows_client = false;
+        let pack = game.doc.find_child(game.doc.dom.root_ref(), "StarterPack").unwrap();
+        for name in ["First", "Second"] {
+            let tool = game.doc.dom.insert(pack, InstanceBuilder::new("Tool").with_name(name));
+            game.doc.dom.insert(tool, InstanceBuilder::new("Part").with_name("Handle"));
+        }
+        game.start_play_joined();
+        let ctx = egui::Context::default();
+        let tick = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        tick(&mut game, 120);
+        let bp = game.backpack().unwrap();
+        let first = game.doc.find_named(bp, "First").unwrap();
+        let second = game.doc.find_named(bp, "Second").unwrap();
+        assert_eq!(game.run_luau(Side::Server, r#"
+            local bp = game:GetService("Players"):GetPlayers()[1].Backpack
+            _G.pointerToolEvents = {}
+            for _, name in {"First", "Second"} do
+                local tool = bp:FindFirstChild(name)
+                tool.Activated:Connect(function()
+                    table.insert(_G.pointerToolEvents, name .. ":down")
+                end)
+                tool.Deactivated:Connect(function()
+                    table.insert(_G.pointerToolEvents, name .. ":up")
+                end)
+            end
+        "#), None);
+        game.equip_tool(first);
+        game.activate_pointer_tools();
+        assert_eq!(game.play.as_ref().unwrap().game.active_server_tool, Some(first));
+        game.equip_tool(second);
+        assert_eq!(game.play.as_ref().unwrap().game.active_server_tool, None);
+        game.release_server_tool();
+        assert_eq!(game.play.as_ref().unwrap().game.active_server_tool, None);
+        game.activate_pointer_tools();
+        assert_eq!(game.play.as_ref().unwrap().game.active_server_tool, Some(second));
+        game.release_server_tool();
+        assert_eq!(game.play.as_ref().unwrap().game.active_server_tool, None);
+        tick(&mut game, 3);
+        assert_eq!(game.run_luau(Side::Server, r#"
+            local seen = table.concat(_G.pointerToolEvents, ",")
+            assert(seen == "First:down,First:up,Second:down,Second:up", seen)
+        "#), None);
+    }
+
     /// Roblox's Backpack CoreScript (what RUSTUDIO_CORE_SCRIPTS=1 runs)
     /// equips a hotbar slot with `tool.Parent = Character` from the client.
     /// In local Play that is the character's equip: Equipped fires on both
@@ -3041,5 +3253,75 @@ mod click_tests {
         assert_eq!(click_detector_in(&d, p), Some(det));
         let loose = part(&mut d, ws, 0.0);
         assert_eq!(click_detector_in(&d, loose), None);
+    }
+}
+
+#[cfg(test)]
+mod world_mouse_tests {
+    use super::*;
+
+    #[test]
+    fn viewport_releases_world_click_over_gui_and_on_focus_loss() {
+        let mut game = Game::new(None);
+        game.show_core_gui = false;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let rect = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(640.0, 480.0));
+        game.viewport_rect = rect;
+        game.start_play_joined();
+        let ctx = egui::Context::default();
+        let frame = |game: &mut Game, events, gui_took, focused| {
+            let raw = egui::RawInput { focused, screen_rect: Some(screen), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| {
+                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                game.game_viewport(ui, rect, &resp, gui_took);
+            }).textures_delta.clear();
+            std::mem::take(&mut game.play.as_mut().unwrap().game.input.buttons)
+        };
+        let inside = rect.center();
+        let outside = egui::pos2(800.0, 600.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default(),
+        };
+        for _ in 0..3 {
+            frame(&mut game, vec![egui::Event::PointerMoved(inside)], false, true);
+        }
+        for _ in 0..20 {
+            frame(&mut game, vec![egui::Event::PointerMoved(inside)], false, true);
+            assert_eq!(frame(&mut game, vec![button(inside, true)], false, true), vec![(1, true)]);
+            assert_eq!(frame(&mut game, vec![egui::Event::PointerMoved(outside), button(outside, false)], true, true), vec![(1, false)]);
+        }
+        frame(&mut game, vec![egui::Event::PointerMoved(inside)], false, true);
+        assert_eq!(frame(&mut game, vec![button(inside, true)], false, true), vec![(1, true)]);
+        assert_eq!(frame(&mut game, vec![], false, false), vec![(1, false)]);
+        assert!(frame(&mut game, vec![], false, false).is_empty());
+    }
+
+    #[test]
+    fn repeated_world_clicks_release_even_over_gui_or_outside_viewport() {
+        let mut capture = WorldMouseButtons::default();
+        for _ in 0..20 {
+            assert!(capture.event(1, true, true));
+            assert!(capture.is_held(1));
+            assert!(!capture.event(1, true, true));
+            assert!(capture.event(1, false, false));
+            assert!(!capture.is_held(1));
+            assert!(!capture.event(1, false, false));
+        }
+    }
+
+    #[test]
+    fn gui_press_does_not_produce_world_release_and_buttons_are_independent() {
+        let mut capture = WorldMouseButtons::default();
+        assert!(!capture.event(0, true, true));
+        assert!(!capture.event(3, true, true));
+        assert!(!capture.is_held(0));
+        assert!(!capture.is_held(255));
+        assert!(!capture.event(1, true, false));
+        assert!(!capture.event(1, false, true));
+        assert!(capture.event(1, true, true));
+        assert!(capture.event(2, true, true));
+        assert!(capture.event(2, false, false));
+        assert!(capture.is_held(1));
+        assert!(capture.event(1, false, false));
     }
 }

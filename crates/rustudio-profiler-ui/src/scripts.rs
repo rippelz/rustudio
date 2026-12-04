@@ -21,16 +21,53 @@ use crate::TabCtx;
 
 /// The profiler window's palette (crate::theme) plus this tab's badges.
 mod pal {
-    pub use crate::theme::{ACCENT, BAD, BAR_TEXT, DEEP, FAINT, LINE, LINE2, MUTED, PANEL, PANEL2, TEXT, WARN, WHITE};
+    pub use crate::theme::{accent, bad, bar_text, deep, faint, line, line2, muted, panel, panel2, text, warn, white};
     use egui::Color32;
-    pub const SEL: Color32 = crate::theme::SEL_ROW;
-    pub const HOVER: Color32 = Color32::from_rgb(0x2a, 0x2c, 0x34);
-    pub const ENGINE: Color32 = Color32::from_rgb(0x6c, 0x72, 0x80);
+    use rustudio_engine::theme as ui;
+
+    #[inline]
+    fn dark() -> bool {
+        ui::appearance() == ui::Appearance::Dark
+    }
+    #[inline]
+    pub fn sel() -> Color32 { crate::theme::sel_row() }
+    #[inline]
+    pub fn hover() -> Color32 { ui::hover_bg() }
+    #[inline]
+    pub fn engine() -> Color32 { ui::text_dim() }
     /// (background, text) of the context badges.
-    pub const SERVER: (Color32, Color32) = (Color32::from_rgb(0x3b, 0x2f, 0x22), Color32::from_rgb(0xf0, 0xc5, 0x8a));
-    pub const CLIENT: (Color32, Color32) = (Color32::from_rgb(0x22, 0x34, 0x4a), Color32::from_rgb(0x9c, 0xcb, 0xff));
-    pub const EDIT: (Color32, Color32) = (Color32::from_rgb(0x30, 0x32, 0x3b), Color32::from_rgb(0xb8, 0xbc, 0xc6));
-    pub const NATIVE: (Color32, Color32) = (Color32::from_rgb(0x24, 0x40, 0x2f), Color32::from_rgb(0x8f, 0xe0, 0xb0));
+    #[inline]
+    pub fn server() -> (Color32, Color32) {
+        if dark() {
+            (Color32::from_rgb(0x3b, 0x2f, 0x22), Color32::from_rgb(0xf0, 0xc5, 0x8a))
+        } else {
+            (Color32::from_rgb(0xfc, 0xec, 0xd4), Color32::from_rgb(0x8a, 0x52, 0x00))
+        }
+    }
+    #[inline]
+    pub fn client() -> (Color32, Color32) {
+        if dark() {
+            (Color32::from_rgb(0x22, 0x34, 0x4a), Color32::from_rgb(0x9c, 0xcb, 0xff))
+        } else {
+            (Color32::from_rgb(0xdc, 0xeb, 0xfd), Color32::from_rgb(0x0b, 0x57, 0xb5))
+        }
+    }
+    #[inline]
+    pub fn edit() -> (Color32, Color32) {
+        if dark() {
+            (Color32::from_rgb(0x30, 0x32, 0x3b), Color32::from_rgb(0xb8, 0xbc, 0xc6))
+        } else {
+            (Color32::from_rgb(0xe8, 0xea, 0xf0), Color32::from_rgb(0x46, 0x4c, 0x5a))
+        }
+    }
+    #[inline]
+    pub fn native() -> (Color32, Color32) {
+        if dark() {
+            (Color32::from_rgb(0x24, 0x40, 0x2f), Color32::from_rgb(0x8f, 0xe0, 0xb0))
+        } else {
+            (Color32::from_rgb(0xd8, 0xf3, 0xe2), Color32::from_rgb(0x16, 0x6f, 0x3b))
+        }
+    }
 }
 
 fn ui_font(size: f32) -> FontId {
@@ -269,8 +306,8 @@ fn button(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), ui_font(12.0), color);
     let size = vec2(galley.size().x + 20.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if resp.hovered() { Color32::from_rgb(0x33, 0x35, 0x3e) } else { pal::PANEL2 };
-    ui.painter().rect(rect, CornerRadius::same(3), fill, Stroke::new(1.0, pal::LINE), StrokeKind::Inside);
+    let fill = if resp.hovered() { Color32::from_rgb(0x33, 0x35, 0x3e) } else { pal::panel2() };
+    ui.painter().rect(rect, CornerRadius::same(3), fill, Stroke::new(1.0, pal::line()), StrokeKind::Inside);
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, color);
     resp
 }
@@ -289,9 +326,9 @@ fn badge(painter: &egui::Painter, x: f32, cy: f32, text: &str, (bg, fg): (Color3
 
 fn context_badge(vm: VmKind) -> (&'static str, (Color32, Color32)) {
     match vm {
-        VmKind::Server => ("Server", pal::SERVER),
-        VmKind::Client => ("Client", pal::CLIENT),
-        VmKind::Edit => ("Edit", pal::EDIT),
+        VmKind::Server => ("Server", pal::server()),
+        VmKind::Client => ("Client", pal::client()),
+        VmKind::Edit => ("Edit", pal::edit()),
     }
 }
 
@@ -312,7 +349,7 @@ fn header_cell(ui: &mut Ui, rect: Rect, label: &str, right: bool, sorted: Option
         Some(false) => " ▴",
         None => "",
     };
-    let color = if resp.hovered() { pal::TEXT } else { pal::MUTED };
+    let color = if resp.hovered() { pal::text() } else { pal::muted() };
     let text = format!("{label}{arrow}");
     let (pos, align) = if right {
         (pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER)
@@ -332,7 +369,7 @@ pub fn show(ui: &mut Ui, state: &mut ScriptsTabState, ctx: &TabCtx<'_>) {
         ui.ctx().request_repaint_after(REFRESH);
     }
     let full = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(full, CornerRadius::ZERO, crate::theme::BG);
+    ui.painter().rect_filled(full, CornerRadius::ZERO, crate::theme::bg());
 
     // Toolbar row.
     let bar = Rect::from_min_size(full.min, vec2(full.width(), 40.0));
@@ -350,7 +387,7 @@ pub fn show(ui: &mut Ui, state: &mut ScriptsTabState, ctx: &TabCtx<'_>) {
     let list_w = state.list_width.min(body.width() * 0.55).clamp(300.0, (body.width() - 280.0).max(300.0));
     let left = Rect::from_min_max(body.min, pos2(body.left() + list_w, body.bottom()));
     let right = Rect::from_min_max(pos2(left.right() + 1.0, body.top()), body.max);
-    ui.painter().vline(left.right() + 0.5, body.y_range(), Stroke::new(1.0, pal::LINE));
+    ui.painter().vline(left.right() + 0.5, body.y_range(), Stroke::new(1.0, pal::line()));
     // Drag the divider.
     let div = Rect::from_center_size(pos2(left.right(), body.center().y), vec2(6.0, body.height()));
     let dresp = ui.interact(div, ui.id().with("scripts-divider"), Sense::drag());
@@ -375,7 +412,7 @@ pub fn show(ui: &mut Ui, state: &mut ScriptsTabState, ctx: &TabCtx<'_>) {
 }
 
 fn toolbar(ui: &mut Ui, bar: Rect, state: &mut ScriptsTabState, snap: &Snapshot, ctx: &TabCtx<'_>) {
-    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal::LINE2));
+    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal::line2()));
     let inner = bar.shrink2(vec2(10.0, 8.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let ui = &mut child;
@@ -399,7 +436,7 @@ fn toolbar(ui: &mut Ui, bar: Rect, state: &mut ScriptsTabState, snap: &Snapshot,
     } else {
         "● Record".to_string()
     };
-    let color = if recording { pal::BAD } else if ctx.live { pal::TEXT } else { pal::MUTED };
+    let color = if recording { pal::bad() } else if ctx.live { pal::text() } else { pal::muted() };
     let r = button(ui, &label, color);
     if r.clicked() && ctx.live {
         if recording {
@@ -430,7 +467,7 @@ fn toolbar(ui: &mut Ui, bar: Rect, state: &mut ScriptsTabState, snap: &Snapshot,
     // Search box.
     crate::theme::search(ui, &mut state.filter, "Filter scripts or functions…", 220.0);
 
-    ui.label(egui::RichText::new("Sampling").font(ui_font(13.0)).color(pal::MUTED));
+    ui.label(egui::RichText::new("Sampling").font(ui_font(13.0)).color(pal::muted()));
     let hz_on = if state.sample_hz >= 10_000 { 1 } else { 0 };
     let r = segmented(ui, &["1 kHz", "10 kHz"], hz_on);
     if let Some(i) = r {
@@ -450,7 +487,7 @@ fn toolbar(ui: &mut Ui, bar: Rect, state: &mut ScriptsTabState, snap: &Snapshot,
 
     // Export at the right edge.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let er = button(ui, "Export ▾", pal::TEXT);
+        let er = button(ui, "Export ▾", pal::text());
         egui::Popup::menu(&er).show(|ui| {
             ui.set_min_width(220.0);
             if ui.button("Script profile (.json)").clicked() {
@@ -530,8 +567,8 @@ fn script_rows(snap: &Snapshot, state: &ScriptsTabState) -> Vec<ScriptRow> {
 fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snapshot, rows: &[ScriptRow], ctx: &TabCtx<'_>) {
     let painter = ui.painter_at(rect);
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 32.0));
-    painter.rect_filled(head, CornerRadius::ZERO, pal::PANEL);
-    painter.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, pal::LINE));
+    painter.rect_filled(head, CornerRadius::ZERO, pal::panel());
+    painter.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, pal::line()));
     // Column layout (right edges), scaled from the 690 px design.
     let w = rect.width();
     let cols: [(ScriptCol, &str, f32, bool); 6] = [
@@ -573,7 +610,7 @@ fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snap
         } else {
             "No script matches the filter."
         };
-        child.painter().text(pos2(body.center().x, body.top() + 40.0), Align2::CENTER_CENTER, msg, ui_font(13.0), pal::MUTED);
+        child.painter().text(pos2(body.center().x, body.top() + 40.0), Align2::CENTER_CENTER, msg, ui_font(13.0), pal::muted());
         return;
     }
     egui::ScrollArea::vertical().id_salt("scripts-list").auto_shrink([false, false]).show_rows(
@@ -587,23 +624,23 @@ fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snap
                 let p = ui.painter();
                 let selected = state.selected.as_ref().is_some_and(|(vm, path)| *vm == r.vm && path.as_str() == &*r.path);
                 if selected {
-                    p.rect_filled(row, CornerRadius::ZERO, pal::SEL);
+                    p.rect_filled(row, CornerRadius::ZERO, pal::sel());
                 } else if resp.hovered() {
-                    p.rect_filled(row, CornerRadius::ZERO, pal::HOVER);
+                    p.rect_filled(row, CornerRadius::ZERO, pal::hover());
                 }
-                p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, pal::LINE2));
+                p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, pal::line2()));
                 let x = |f: f32| row.left() + f * row.width();
                 let (name, parent) = short_name(&r.path);
                 let two = !parent.is_empty();
                 let ny = if two { row.top() + row_h * 0.36 } else { row.center().y };
-                text_clip(p, pos2(row.left() + 10.0, ny), Align2::LEFT_CENTER, name, ui_font(13.0), pal::TEXT, x(184.0 / 690.0) - row.left() - 16.0);
+                text_clip(p, pos2(row.left() + 10.0, ny), Align2::LEFT_CENTER, name, ui_font(13.0), pal::text(), x(184.0 / 690.0) - row.left() - 16.0);
                 if two {
-                    text_clip(p, pos2(row.left() + 10.0, row.top() + row_h * 0.7), Align2::LEFT_CENTER, parent, ui_font(11.0), pal::FAINT, x(184.0 / 690.0) - row.left() - 16.0);
+                    text_clip(p, pos2(row.left() + 10.0, row.top() + row_h * 0.7), Align2::LEFT_CENTER, parent, ui_font(11.0), pal::faint(), x(184.0 / 690.0) - row.left() - 16.0);
                 }
                 let (ctxl, colors) = context_badge(r.vm);
                 let bx = badge(p, x(184.0 / 690.0) + 10.0, row.center().y, ctxl, colors);
                 if r.native {
-                    badge(p, bx + 4.0, row.center().y, "native", pal::NATIVE);
+                    badge(p, bx + 4.0, row.center().y, "native", pal::native());
                 }
                 // Activity: a 3 px-per-% bar, then the value.
                 let ax = x(305.0 / 690.0) + 10.0;
@@ -614,11 +651,11 @@ fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snap
                 if bar_w > 0.0 {
                     p.rect_filled(Rect::from_min_size(pos2(ax, row.center().y - 3.0), vec2(bar_w, 6.0)), CornerRadius::same(3), ctx.style.cat_color(Cat::Script));
                 }
-                let act_color = if r.activity_pct >= 10.0 { pal::WARN } else { pal::TEXT };
+                let act_color = if r.activity_pct >= 10.0 { pal::warn() } else { pal::text() };
                 p.text(pos2(ax + bar_w + 6.0, row.center().y), Align2::LEFT_CENTER, format!("{:.1} %", r.activity_pct), num_font(), act_color);
-                p.text(pos2(x(518.0 / 690.0) - 10.0, row.center().y), Align2::RIGHT_CENTER, format!("{}/s", r.rate_hz), num_font(), pal::TEXT);
-                p.text(pos2(x(609.0 / 690.0) - 10.0, row.center().y), Align2::RIGHT_CENTER, fmt_ms(r.ms_per_frame), num_font(), pal::TEXT);
-                p.text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, fmt_bytes(r.heap_bytes), num_font(), pal::TEXT);
+                p.text(pos2(x(518.0 / 690.0) - 10.0, row.center().y), Align2::RIGHT_CENTER, format!("{}/s", r.rate_hz), num_font(), pal::text());
+                p.text(pos2(x(609.0 / 690.0) - 10.0, row.center().y), Align2::RIGHT_CENTER, fmt_ms(r.ms_per_frame), num_font(), pal::text());
+                p.text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, fmt_bytes(r.heap_bytes), num_font(), pal::text());
                 if resp.clicked() {
                     state.selected = Some((r.vm, r.path.to_string()));
                     state.selected_fn = None;
@@ -629,7 +666,7 @@ fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snap
                     ui.label(format!("{} VM{}", r.vm.label(), if r.native { " · --!native" } else { "" }));
                     egui::Grid::new("script-tip").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
                         let kv = |ui: &mut Ui, k: &str, v: String| {
-                            ui.label(egui::RichText::new(k).color(pal::MUTED));
+                            ui.label(egui::RichText::new(k).color(pal::muted()));
                             ui.label(egui::RichText::new(v).font(num_font()));
                             ui.end_row();
                         };
@@ -650,7 +687,7 @@ fn script_list(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snap
                     });
                     if !r.entries.is_empty() {
                         ui.separator();
-                        ui.label(egui::RichText::new("Entered by").color(pal::MUTED));
+                        ui.label(egui::RichText::new("Entered by").color(pal::muted()));
                         egui::Grid::new("script-entries").num_columns(4).spacing([12.0, 2.0]).show(ui, |ui| {
                             for e in r.entries.iter().take(8) {
                                 let what = match (&e.event, &e.handler) {
@@ -778,24 +815,24 @@ fn function_table(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &S
     let painter = ui.painter_at(rect);
     // Caption.
     let cap = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
-    painter.hline(cap.x_range(), cap.bottom() - 0.5, Stroke::new(1.0, pal::LINE2));
+    painter.hline(cap.x_range(), cap.bottom() - 0.5, Stroke::new(1.0, pal::line2()));
     let title = state.selected.as_ref().map(|(_, p)| short_name(p).0.to_string()).unwrap_or_default();
-    let g = painter.layout_no_wrap(title.clone(), egui::FontId::new(13.0, egui::FontFamily::Proportional), pal::WHITE);
+    let g = painter.layout_no_wrap(title.clone(), egui::FontId::new(13.0, egui::FontFamily::Proportional), pal::white());
     let tw = g.size().x;
-    painter.galley(pos2(cap.left() + 12.0, cap.center().y - g.size().y / 2.0), g.clone(), pal::WHITE);
+    painter.galley(pos2(cap.left() + 12.0, cap.center().y - g.size().y / 2.0), g.clone(), pal::white());
     // (bold: draw twice, offset by a fraction of a pixel)
-    painter.galley(pos2(cap.left() + 12.4, cap.center().y - g.size().y / 2.0), g, pal::WHITE);
+    painter.galley(pos2(cap.left() + 12.4, cap.center().y - g.size().y / 2.0), g, pal::white());
     let mode = if tree.exact { "exact" } else { "sampled" };
     let caption = if title.is_empty() {
         "Select a script".to_string()
     } else {
         format!(" · functions · avg over recording ({mode}) · click a row to open the script at that line")
     };
-    text_clip(&painter, pos2(cap.left() + 12.0 + tw + 2.0, cap.center().y), Align2::LEFT_CENTER, &caption, ui_font(13.0), pal::MUTED, rect.right() - (cap.left() + 12.0 + tw + 2.0) - 8.0);
+    text_clip(&painter, pos2(cap.left() + 12.0 + tw + 2.0, cap.center().y), Align2::LEFT_CENTER, &caption, ui_font(13.0), pal::muted(), rect.right() - (cap.left() + 12.0 + tw + 2.0) - 8.0);
 
     let head = Rect::from_min_size(pos2(rect.left(), cap.bottom()), vec2(rect.width(), 30.0));
-    painter.rect_filled(head, CornerRadius::ZERO, pal::PANEL);
-    painter.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, pal::LINE));
+    painter.rect_filled(head, CornerRadius::ZERO, pal::panel());
+    painter.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, pal::line()));
     // Numeric columns from the right edge at their designed widths (Calls
     // 122, Self 81, Total 90, Line 67); a narrow panel drops Self, then Line.
     let calls_label = if tree.exact { "Calls / frame" } else { "Samples" };
@@ -852,7 +889,7 @@ fn function_table(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &S
         } else {
             "No function matches the filter."
         };
-        child.painter().text(pos2(body.center().x, body.top() + 40.0), Align2::CENTER_CENTER, msg, ui_font(13.0), pal::MUTED);
+        child.painter().text(pos2(body.center().x, body.top() + 40.0), Align2::CENTER_CENTER, msg, ui_font(13.0), pal::muted());
         return;
     }
     let frames = state.selected.as_ref().map(|s| frames_of(snap, s.0)).unwrap_or(1.0);
@@ -870,36 +907,36 @@ fn function_table(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &S
                 let p = ui.painter();
                 let selected = state.selected_fn.as_deref() == Some(fr.key.as_str());
                 if selected {
-                    p.rect_filled(row, CornerRadius::ZERO, pal::SEL);
+                    p.rect_filled(row, CornerRadius::ZERO, pal::sel());
                 } else if resp.hovered() {
-                    p.rect_filled(row, CornerRadius::ZERO, pal::HOVER);
+                    p.rect_filled(row, CornerRadius::ZERO, pal::hover());
                 }
-                p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, pal::LINE2));
+                p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, pal::line2()));
                 let indent = row.left() + 10.0 + fr.depth as f32 * 16.0;
                 let cy = row.center().y;
                 // Twisty.
                 let tw_rect = Rect::from_min_size(pos2(indent - 2.0, row.top()), vec2(16.0, row_h));
                 if fr.has_children {
                     let t = if fr.collapsed { "▸" } else { "▾" };
-                    p.text(pos2(indent, cy), Align2::LEFT_CENTER, t, ui_font(13.0), pal::FAINT);
+                    p.text(pos2(indent, cy), Align2::LEFT_CENTER, t, ui_font(13.0), pal::faint());
                 }
-                let name_color = if n.engine { pal::MUTED } else { pal::TEXT };
+                let name_color = if n.engine { pal::muted() } else { pal::text() };
                 let label = fn_label(n);
                 let shown = if n.engine { format!("{label}  ({})", n.script) } else { label.clone() };
                 text_clip(p, pos2(indent + 14.0, cy), Align2::LEFT_CENTER, &shown, ui_font(13.0), name_color, (name_right - indent - 20.0).max(40.0));
                 let line = if n.c { "[C]".to_string() } else if n.line > 0 { n.line.to_string() } else { "—".into() };
-                let line_color = if !n.c && n.line == 0 { pal::FAINT } else { pal::ACCENT };
+                let line_color = if !n.c && n.line == 0 { pal::faint() } else { pal::accent() };
                 if let Some(x) = col_x(FnCol::Line) {
                     p.text(pos2(x - 10.0, cy), Align2::RIGHT_CENTER, line, num_font(), line_color);
                 }
                 if let Some(x) = col_x(FnCol::Total) {
-                    p.text(pos2(x - 10.0, cy), Align2::RIGHT_CENTER, fmt_ms(n.total_ms / frames), num_font(), pal::TEXT);
+                    p.text(pos2(x - 10.0, cy), Align2::RIGHT_CENTER, fmt_ms(n.total_ms / frames), num_font(), pal::text());
                 }
                 if let Some(x) = col_x(FnCol::Self_) {
-                    p.text(pos2(x - 10.0, cy), Align2::RIGHT_CENTER, fmt_ms(n.self_ms / frames), num_font(), pal::TEXT);
+                    p.text(pos2(x - 10.0, cy), Align2::RIGHT_CENTER, fmt_ms(n.self_ms / frames), num_font(), pal::text());
                 }
                 let last = if tree.exact { fmt_calls(n.calls as f64 / frames) } else { n.total_samples.to_string() };
-                p.text(pos2(row.right() - 10.0, cy), Align2::RIGHT_CENTER, last, num_font(), pal::TEXT);
+                p.text(pos2(row.right() - 10.0, cy), Align2::RIGHT_CENTER, last, num_font(), pal::text());
 
                 let twisty_hit = fr.has_children && resp.clicked() && resp.interact_pointer_pos().is_some_and(|pt| tw_rect.contains(pt));
                 if twisty_hit || (fr.has_children && resp.double_clicked()) {
@@ -939,10 +976,10 @@ fn function_tip(ui: &mut Ui, n: &TreeNode, snap: &Snapshot, frames: f64, exact: 
     } else {
         n.script.to_string()
     };
-    ui.label(egui::RichText::new(where_).color(pal::MUTED));
+    ui.label(egui::RichText::new(where_).color(pal::muted()));
     egui::Grid::new("fn-tip").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
         let kv = |ui: &mut Ui, k: &str, v: String| {
-            ui.label(egui::RichText::new(k).color(pal::MUTED));
+            ui.label(egui::RichText::new(k).color(pal::muted()));
             ui.label(egui::RichText::new(v).font(num_font()));
             ui.end_row();
         };
@@ -964,14 +1001,14 @@ fn function_tip(ui: &mut Ui, n: &TreeNode, snap: &Snapshot, frames: f64, exact: 
     if let Some(f) = snap.functions.iter().find(|f| f.vm == n.vm && f.script == n.script && f.name == n.name && f.line == n.line) {
         if !f.hot_lines.is_empty() {
             ui.separator();
-            ui.label(egui::RichText::new("Hot lines (self samples)").color(pal::MUTED));
+            ui.label(egui::RichText::new("Hot lines (self samples)").color(pal::muted()));
             for (l, c) in f.hot_lines.iter().take(5) {
                 ui.label(egui::RichText::new(format!("line {l:>5}   {c}")).font(num_font()));
             }
         }
     }
     if !n.c && n.line > 0 {
-        ui.label(egui::RichText::new("Click to open the script at this line").color(pal::FAINT));
+        ui.label(egui::RichText::new("Click to open the script at this line").color(pal::faint()));
     }
 }
 
@@ -979,8 +1016,8 @@ fn function_tip(ui: &mut Ui, n: &TreeNode, snap: &Snapshot, frames: f64, exact: 
 
 fn flame_view(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snapshot, tree: &FnTree<'_>, ctx: &TabCtx<'_>) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, pal::DEEP);
-    painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, pal::LINE));
+    painter.rect_filled(rect, CornerRadius::ZERO, pal::deep());
+    painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, pal::line()));
     // The selected function, else the script's heaviest entry.
     let sel = state
         .selected_fn
@@ -990,7 +1027,7 @@ fn flame_view(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snaps
         .or_else(|| tree.root.and_then(|r| tree.kids[r].iter().copied().max_by(|&a, &b| tree.nodes[a].total_ms.total_cmp(&tree.nodes[b].total_ms))));
     let script = state.selected.as_ref().map(|(_, p)| short_name(p).0.to_string()).unwrap_or_default();
     let Some(top) = sel else {
-        painter.text(pos2(rect.left() + 10.0, rect.top() + 14.0), Align2::LEFT_CENTER, "Flame view", ui_font(11.5), pal::MUTED);
+        painter.text(pos2(rect.left() + 10.0, rect.top() + 14.0), Align2::LEFT_CENTER, "Flame view", ui_font(11.5), pal::muted());
         return;
     };
     let frames = state.selected.as_ref().map(|s| frames_of(snap, s.0)).unwrap_or(1.0);
@@ -1000,7 +1037,7 @@ fn flame_view(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snaps
         Align2::LEFT_CENTER,
         format!("Flame view · {script}.{} (avg frame)", fn_label(tn)),
         ui_font(11.5),
-        pal::MUTED,
+        pal::muted(),
     );
     let area = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 28.0), pos2(rect.right() - 10.0, rect.bottom() - 4.0));
     let total = tn.total_ms.max(1e-9);
@@ -1024,7 +1061,7 @@ fn flame_view(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snaps
         let (name, color) = match node {
             Some(i) => {
                 let n = &tree.nodes[i];
-                let c = if n.engine { pal::ENGINE } else { base };
+                let c = if n.engine { pal::engine() } else { base };
                 (fn_label(n), c)
             }
             None => ("(self)".to_string(), base),
@@ -1038,7 +1075,7 @@ fn flame_view(ui: &mut Ui, rect: Rect, state: &mut ScriptsTabState, snap: &Snaps
         painter.rect_filled(r, CornerRadius::same(2), color);
         let label = format!("{name} · {:.2} ms", w_ms / frames);
         if r.width() > 24.0 {
-            text_clip(&painter, pos2(r.left() + 5.0, r.center().y), Align2::LEFT_CENTER, &label, ui_font(11.0), pal::BAR_TEXT, r.width() - 8.0);
+            text_clip(&painter, pos2(r.left() + 5.0, r.center().y), Align2::LEFT_CENTER, &label, ui_font(11.0), pal::bar_text(), r.width() - 8.0);
         }
         let resp = ui.interact(r, ui.id().with(("flame", owner, node.is_none(), depth)), Sense::click());
         if let Some(i) = node {

@@ -75,9 +75,10 @@ pub struct PluginManager {
     pub publishing: bool,
     /// Signed in (as of the last tick).
     pub signed_in: bool,
-    last_user_check: Option<std::time::Instant>,
+    last_user_check: Option<rustudio_core::time::Instant>,
     pub lines: Vec<Line>,
     pub ui: super::ui::ManageUi,
+    repaint_ctx: Option<egui::Context>,
 }
 
 impl Default for PluginManager {
@@ -120,7 +121,12 @@ impl PluginManager {
             last_user_check: None,
             lines: Vec::new(),
             ui: Default::default(),
+            repaint_ctx: None,
         }
+    }
+
+    pub fn set_repaint_context(&mut self, ctx: egui::Context) {
+        self.repaint_ctx = Some(ctx);
     }
 
     fn info(&mut self, t: impl Into<String>) {
@@ -215,9 +221,24 @@ impl PluginManager {
     pub fn tick(&mut self, client: Option<SharedClient>, frame_no: u64) {
         if !self.started {
             self.started = true;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = super::web_fs::poll_hydrate();
+            }
             self.queue_startup();
+            #[cfg(not(target_arch = "wasm32"))]
             if self.loading_on() {
                 self.watcher = Some(Watcher::new(&self.store.plugins_dir));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if super::web_fs::poll_hydrate() && self.loading_on() {
+            let loaded: HashSet<String> = self.runtime.loaded().into_iter().collect();
+            let queued: HashSet<String> = self.startup.iter().map(|p| p.id.clone()).collect();
+            for p in self.store.enabled() {
+                if !loaded.contains(&p.id) && !queued.contains(&p.id) {
+                    self.startup.push_back(p);
+                }
             }
         }
         // One plugin a frame, from the second frame.
@@ -242,7 +263,7 @@ impl PluginManager {
         // The account: check who is signed in about once a second.
         let check = self.last_user_check.is_none_or(|t| t.elapsed().as_millis() > 1000);
         if check {
-            self.last_user_check = Some(std::time::Instant::now());
+            self.last_user_check = Some(rustudio_core::time::Instant::now());
             // Account workers can be using the session during a network request.
             // Keep the last sign-in state until the next tick if the lock is busy.
             let who = match client.as_ref() {
@@ -267,6 +288,7 @@ impl PluginManager {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn spawn(&self, f: impl FnOnce(Sender<Msg>) + Send + 'static) {
         let tx = self.tx.clone();
         std::thread::Builder::new().name("plugins".into()).spawn(move || f(tx)).ok();
@@ -275,6 +297,28 @@ impl PluginManager {
     /// Reads the account's plugins from Roblox (background).
     pub fn sync(&mut self, client: SharedClient) {
         self.synced = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let r = async {
+                    let (s, user_id) = session_of(&client).ok_or(Failure::SignedOut)?;
+                    let perms = rp::permissions_async(&s).await.unwrap_or_default();
+                    let rows = rp::installed_async(&s).await?;
+                    let ids: Vec<u64> = rows.iter().map(|r| r.plugin_asset_id).collect();
+                    let details = rp::item_details_async(&s, &ids).await.unwrap_or_default();
+                    let info = rp::plugin_info_async(&s, &ids).await.unwrap_or_default();
+                    Ok(Box::new(Synced { user_id, rows, info, details, perms }))
+                }
+                .await;
+                let _ = tx.send(Msg::Synced(r));
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let r = (|| {
                 let (s, user_id) = session_of(&client).ok_or(Failure::SignedOut)?;
@@ -302,6 +346,26 @@ impl PluginManager {
             return;
         }
         self.errors.remove(&id);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let r = async {
+                    let (s, uid) = session_of(&client).ok_or(Failure::SignedOut)?;
+                    fetch_for_install_async(&s, uid, asset_id, true).await
+                }
+                .await;
+                let _ = tx.send(match r {
+                    Ok((meta, bytes)) => Msg::Downloaded { meta, bytes, why: Why::Install },
+                    Err(failure) => Msg::Failed { id, what: "install", failure },
+                });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let r = (|| {
                 let (s, uid) = session_of(&client).ok_or(Failure::SignedOut)?;
@@ -329,6 +393,38 @@ impl PluginManager {
             return;
         }
         let known = self.store.meta.plugin_metadata.iter().find(|m| m.plugin_asset_id == asset_id).cloned();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let r = async {
+                    let (s, _) = session_of(&client).ok_or(Failure::SignedOut)?;
+                    let mut meta = known.unwrap_or(InstalledMeta { plugin_asset_id: asset_id, enabled: true, ..Default::default() });
+                    let want = if why == Why::Fetch && meta.asset_version_id != 0 {
+                        meta.asset_version_id
+                    } else {
+                        let info = rp::plugin_info_async(&s, &[asset_id]).await?;
+                        let i = info.get(&asset_id).ok_or(Failure::NotFound)?;
+                        meta.latest_version = i.version_id;
+                        meta.updated = i.updated.clone();
+                        i.version_id
+                    };
+                    let bytes = rp::download_async(&s, asset_id, if why == Why::Fetch { Some(want) } else { None }).await?;
+                    meta.asset_version_id = want;
+                    Ok((meta, bytes))
+                }
+                .await;
+                let _ = tx.send(match r {
+                    Ok((meta, bytes)) => Msg::Downloaded { meta, bytes, why },
+                    Err(failure) => Msg::Failed { id, what: if why == Why::Update { "update" } else { "download" }, failure },
+                });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let r = (|| {
                 let (s, _) = session_of(&client).ok_or(Failure::SignedOut)?;
@@ -366,6 +462,35 @@ impl PluginManager {
             .filter(|a| self.busy.insert(super::cloud_id(**a)))
             .map(|a| self.store.meta.plugin_metadata.iter().find(|m| m.plugin_asset_id == *a).cloned().unwrap_or(InstalledMeta { plugin_asset_id: *a, enabled: true, ..Default::default() }))
             .collect();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                for mut meta in metas {
+                    let id = super::cloud_id(meta.plugin_asset_id);
+                    let r = async {
+                        let (s, _) = session_of(&client).ok_or(Failure::SignedOut)?;
+                        let want = meta.asset_version_id;
+                        let by_id = want == 0 || meta.latest_version == want;
+                        let bytes = rp::download_async(&s, meta.plugin_asset_id, if by_id { None } else { Some(want) }).await?;
+                        if want == 0 {
+                            meta.asset_version_id = meta.latest_version;
+                        }
+                        Ok(bytes)
+                    }
+                    .await;
+                    let _ = tx.send(match r {
+                        Ok(bytes) => Msg::Downloaded { meta, bytes, why: Why::Fetch },
+                        Err(failure) => Msg::Failed { id, what: "download", failure },
+                    });
+                    if let Some(ctx) = &repaint {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             for mut meta in metas {
                 let id = super::cloud_id(meta.plugin_asset_id);
@@ -433,12 +558,45 @@ impl PluginManager {
         }
     }
 
+    /// Removes a local plugin (used on Web where there is no native OS Plugins folder).
+    pub fn remove_local(&mut self, id: &str) {
+        if self.runtime.loaded().contains(&id.to_string()) {
+            self.runtime.unload(id);
+        }
+        match self.store.remove_local(id) {
+            Ok(()) => {
+                if let Ok(mut g) = permissions::global().lock() {
+                    g.forget(id);
+                }
+                self.info(format!("Removed local plugin {id}"));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
     pub fn search(&mut self, client: Option<SharedClient>, query: String) {
         let Some(client) = client else {
             self.search = Some((query, Err(Failure::SignedOut.describe())));
             return;
         };
         self.searching = true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = async {
+                    let (s, _) = session_of(&client).ok_or(Failure::SignedOut)?;
+                    rp::search_async(&s, &query, None).await
+                }
+                .await;
+                let _ = tx.send(Msg::Search { query, result });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let result = session_of(&client).ok_or(Failure::SignedOut).and_then(|(s, _)| rp::search(&s, &query, None));
             let _ = tx.send(Msg::Search { query, result });
@@ -452,6 +610,30 @@ impl PluginManager {
         if ids.is_empty() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some((s, _)) = session_of(&client) else { return };
+                for chunk in ids.chunks(50) {
+                    let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+                    let url = format!("https://thumbnails.roblox.com/v1/assets?assetIds={list}&returnPolicy=PlaceHolder&size=150x150&format=Png&isCircular=false");
+                    let Ok((200, t)) = s.get_text_async(&url).await else { continue };
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { continue };
+                    for e in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+                        let (Some(id), Some(u)) = (e.get("targetId").and_then(|x| x.as_u64()), e.get("imageUrl").and_then(|x| x.as_str())) else { continue };
+                        if let Ok((200, png)) = s.fetch_bytes_async(u, false).await {
+                            let _ = tx.send(Msg::Icon { asset_id: id, png });
+                            if let Some(ctx) = &repaint {
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let Some((s, _)) = session_of(&client) else { return };
             for chunk in ids.chunks(50) {
@@ -477,6 +659,23 @@ impl PluginManager {
             return;
         };
         self.publishing = true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let tx = self.tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = async {
+                    let (s, _) = session_of(&client).ok_or(Failure::SignedOut)?;
+                    rp::publish_async(&s, &req, &rbxm).await
+                }
+                .await;
+                let _ = tx.send(Msg::Published { result, overwrite: req.overwrite, name: req.name });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.spawn(move |tx| {
             let result = session_of(&client).ok_or(Failure::SignedOut).and_then(|(s, _)| rp::publish(&s, &req, &rbxm));
             let _ = tx.send(Msg::Published { result, overwrite: req.overwrite, name: req.name });
@@ -570,10 +769,17 @@ impl PluginManager {
     /// Writes a model as a local plugin file and loads it now (Save as
     /// Local Plugin).
     pub fn save_local(&mut self, path: &std::path::Path, bytes: &[u8]) -> Result<PluginSource, String> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::web_fs::write(path, bytes.to_vec(), true);
         }
-        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         let id = super::local_id(&self.store.plugins_dir, path);
         let p = self.store.get(&id).ok_or_else(|| format!("{} is not in the Plugins folder", path.display()))?;
         // The watcher would see it as new: tell it it's known.
@@ -592,6 +798,7 @@ impl PluginManager {
 
 /// Install steps on a background thread: check it's a plugin, Get it when
 /// free and not owned, download its current version.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_for_install(s: &Session, user_id: u64, asset_id: u64, acquire: bool) -> Result<(InstalledMeta, Vec<u8>), Failure> {
     let det = rp::item_details(s, &[asset_id])?;
     let d = det.get(&asset_id).cloned().ok_or(Failure::NotFound)?;
@@ -608,6 +815,43 @@ pub fn fetch_for_install(s: &Session, user_id: u64, asset_id: u64, acquire: bool
     let info = rp::plugin_info(s, &[asset_id])?;
     let i = info.get(&asset_id).cloned().unwrap_or_default();
     let bytes = rp::download(s, asset_id, None)?;
+    let meta = InstalledMeta {
+        plugin_asset_id: asset_id,
+        asset_version_id: i.version_id,
+        latest_version: i.version_id,
+        enabled: true,
+        plugin_name: if i.name.is_empty() { d.name.clone() } else { i.name.clone() },
+        creator_name: d.creator_name.clone(),
+        updated: i.updated.clone(),
+        description: d.description.clone(),
+        local_only: true,
+        ..Default::default()
+    };
+    Ok((meta, bytes))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn fetch_for_install_async(
+    s: &Session,
+    user_id: u64,
+    asset_id: u64,
+    acquire: bool,
+) -> Result<(InstalledMeta, Vec<u8>), Failure> {
+    let det = rp::item_details_async(s, &[asset_id]).await?;
+    let d = det.get(&asset_id).cloned().ok_or(Failure::NotFound)?;
+    if d.type_id != rp::PLUGIN_ASSET_TYPE {
+        return Err(Failure::NotAPlugin);
+    }
+    if !rp::owns_async(s, user_id, asset_id).await.unwrap_or(false) {
+        if acquire && d.is_free == Some(true) {
+            rp::acquire_free_async(s, asset_id).await?;
+        } else {
+            return Err(Failure::NotOwned);
+        }
+    }
+    let info = rp::plugin_info_async(s, &[asset_id]).await?;
+    let i = info.get(&asset_id).cloned().unwrap_or_default();
+    let bytes = rp::download_async(s, asset_id, None).await?;
     let meta = InstalledMeta {
         plugin_asset_id: asset_id,
         asset_version_id: i.version_id,

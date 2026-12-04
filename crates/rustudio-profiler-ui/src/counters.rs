@@ -166,9 +166,9 @@ pub(crate) fn chip(ui: &mut Ui, cap: &Capture, def: &CardDef, style: &Style) {
     let tw = text_width(ui, &value, &mono()).max(text_width(ui, def.title, &egui::FontId::proportional(11.0)));
     let (r, _) = ui.allocate_exact_size(Vec2::new(tw + 56.0 + 24.0, 34.0), Sense::hover());
     let p = ui.painter();
-    p.rect(r, 3.0, PANEL2, Stroke::new(1.0, LINE2), StrokeKind::Inside);
-    p.text(Pos2::new(r.left() + 8.0, r.top() + 3.0), Align2::LEFT_TOP, def.title, egui::FontId::proportional(11.0), MUTED);
-    p.text(Pos2::new(r.left() + 8.0, r.top() + 17.0), Align2::LEFT_TOP, value, mono(), TEXT);
+    p.rect(r, 3.0, crate::theme::panel2(), Stroke::new(1.0, crate::theme::line2()), StrokeKind::Inside);
+    p.text(Pos2::new(r.left() + 8.0, r.top() + 3.0), Align2::LEFT_TOP, def.title, egui::FontId::proportional(11.0), crate::theme::muted());
+    p.text(Pos2::new(r.left() + 8.0, r.top() + 17.0), Align2::LEFT_TOP, value, mono(), crate::theme::text());
     sparkline(p, Rect::from_min_size(Pos2::new(r.right() - 64.0, r.top() + 7.0), Vec2::new(56.0, 20.0)), &s.values, tint_color(def.color, style));
 }
 
@@ -194,7 +194,7 @@ fn ordered<'a>(w: &ProfilerWindow, cap: &'a Capture) -> Vec<(String, Option<&'st
 pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
     let r = ui.max_rect();
     let bar = Rect::from_min_size(r.left_top(), Vec2::new(r.width(), SUBBAR_H));
-    hline(ui, bar.left(), bar.right(), bar.bottom() - 1.0, LINE2);
+    hline(ui, bar.left(), bar.right(), bar.bottom() - 1.0, crate::theme::line2());
     {
         let mut c = crate::region(ui, bar.shrink2(Vec2::new(10.0, 0.0)), "ctr-bar");
         c.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -209,7 +209,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
             let hint = "Pinned counters show in the top bar · drag cards to reorder";
             if ui.available_width() > text_width(ui, hint, &body()) + 16.0 {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(hint).font(body()).color(MUTED));
+                    ui.label(egui::RichText::new(hint).font(body()).color(crate::theme::muted()));
                 });
             }
         });
@@ -226,7 +226,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
         .collect();
     let mut inner = crate::region(ui, body_r.shrink2(Vec2::new(10.0, 12.0)), "ctr-body");
     if cards.is_empty() {
-        inner.label(egui::RichText::new("No counters recorded yet (they are sampled while the profiler records).").font(body()).color(FAINT));
+        inner.label(egui::RichText::new("No counters recorded yet (they are sampled while the profiler records).").font(body()).color(crate::theme::faint()));
         return;
     }
     let mut drop_on: Option<String> = None;
@@ -244,7 +244,7 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
             if in_group.is_empty() {
                 continue;
             }
-            ui.label(egui::RichText::new(g.to_uppercase()).font(egui::FontId::proportional(11.0)).color(FAINT).extra_letter_spacing(0.6));
+            ui.label(egui::RichText::new(g.to_uppercase()).font(egui::FontId::proportional(11.0)).color(crate::theme::faint()).extra_letter_spacing(0.6));
             ui.add_space(7.0);
             // (cards at least ~330 px wide: fewer per row in a narrow window)
             let cols = ((ui.available_width() + 10.0) / 340.0).floor().clamp(1.0, 4.0) as usize;
@@ -264,23 +264,23 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
                         let pinned = w.prefs.pinned_counters.iter().any(|k| k == key);
                         let p = ui.painter();
                         let dragging = w.counters.dragging.as_deref() == Some(key.as_str());
-                        let border = if !dragging && w.counters.dragging.is_some() && resp.contains_pointer() { ACCENT } else { LINE2 };
-                        p.rect(cr, 4.0, if dragging { PANEL2 } else { PANEL }, Stroke::new(1.0, border), StrokeKind::Inside);
-                        p.text(cr.left_top() + Vec2::new(12.0, 11.0), Align2::LEFT_TOP, title, small(), MUTED);
+                        let border = if !dragging && w.counters.dragging.is_some() && resp.contains_pointer() { crate::theme::accent() } else { crate::theme::line2() };
+                        p.rect(cr, 4.0, if dragging { crate::theme::panel2() } else { crate::theme::panel() }, Stroke::new(1.0, border), StrokeKind::Inside);
+                        p.text(cr.left_top() + Vec2::new(12.0, 11.0), Align2::LEFT_TOP, title, small(), crate::theme::muted());
                         let pin_text = if pinned { "pinned" } else { "pin" };
                         let pin_w = text_width(ui, pin_text, &small()) + if pinned { 16.0 } else { 0.0 };
                         let pr = Rect::from_min_size(Pos2::new(cr.right() - 12.0 - pin_w, cr.top() + 8.0), Vec2::new(pin_w, 18.0));
                         if pinned {
-                            rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(pr.left() + 6.0, pr.center().y), Vec2::splat(12.0)), "pin", ACCENT);
+                            rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(pr.left() + 6.0, pr.center().y), Vec2::splat(12.0)), "pin", crate::theme::accent());
                         }
-                        p.text(Pos2::new(pr.right(), pr.center().y), Align2::RIGHT_CENTER, pin_text, small(), if pinned { ACCENT } else { FAINT });
-                        p.text(cr.left_top() + Vec2::new(12.0, 30.0), Align2::LEFT_TOP, fmt_value(&s), egui::FontId::monospace(19.0), WHITE);
+                        p.text(Pos2::new(pr.right(), pr.center().y), Align2::RIGHT_CENTER, pin_text, small(), if pinned { crate::theme::accent() } else { crate::theme::faint() });
+                        p.text(cr.left_top() + Vec2::new(12.0, 30.0), Align2::LEFT_TOP, fmt_value(&s), egui::FontId::monospace(19.0), crate::theme::white());
                         let mm = if s.mean.abs() > 1e-9 {
                             format!("min {:.2}× · max {:.2}×", s.lo / s.mean, s.hi / s.mean)
                         } else {
                             format!("min {} · max {}", s.unit.format(s.lo), s.unit.format(s.hi))
                         };
-                        p.text(Pos2::new(cr.left() + 12.0, cr.bottom() - 10.0), Align2::LEFT_BOTTOM, mm, egui::FontId::monospace(11.0), FAINT);
+                        p.text(Pos2::new(cr.left() + 12.0, cr.bottom() - 10.0), Align2::LEFT_BOTTOM, mm, egui::FontId::monospace(11.0), crate::theme::faint());
                         sparkline(p, Rect::from_min_size(Pos2::new(cr.right() - 162.0, cr.bottom() - 48.0), Vec2::new(150.0, 38.0)), &s.values, tint_color(tint, &w.prefs.style));
                         if resp.clicked() && ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| pr.expand(4.0).contains(q)) {
                             toggle_pin = Some(key.clone());
@@ -326,12 +326,12 @@ pub(crate) fn show(w: &mut ProfilerWindow, ui: &mut Ui, cap: &Capture) {
 fn list(w: &ProfilerWindow, ui: &mut Ui, cap: &Capture, cards: &[(String, Option<&'static CardDef>, Option<Adhoc<'_>>)], t0: u64, t1: u64, toggle_pin: &mut Option<String>) {
     let cols = [("Counter", 260.0), ("Group", 150.0), ("Now", 130.0), ("Min", 130.0), ("Mean", 130.0), ("Max", 130.0), ("", 70.0), ("History", 0.0)];
     let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
-    ui.painter().rect_filled(hr, 0.0, PANEL);
+    ui.painter().rect_filled(hr, 0.0, crate::theme::panel());
     let mut x = hr.left();
     for (i, (t, wd)) in cols.iter().enumerate() {
         let right = (2..=5).contains(&i);
         let pos = if right { Pos2::new(x + wd - 10.0, hr.center().y) } else { Pos2::new(x + 10.0, hr.center().y) };
-        ui.painter().text(pos, if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, t, egui::FontId::proportional(11.5), MUTED);
+        ui.painter().text(pos, if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, t, egui::FontId::proportional(11.5), crate::theme::muted());
         x += wd;
     }
     for (key, def, adhoc) in cards {
@@ -342,7 +342,7 @@ fn list(w: &ProfilerWindow, ui: &mut Ui, cap: &Capture, cards: &[(String, Option
         };
         let Some(s) = series(cap, &names, &of, t0, t1, 40) else { continue };
         let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), w.prefs.style.row_height()), Sense::click());
-        hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, LINE2);
+        hline(ui, rr.left(), rr.right(), rr.bottom() - 1.0, crate::theme::line2());
         let p = ui.painter();
         let cy = rr.center().y;
         let vals = [title.to_string(), group.to_string(), fmt_value(&s), s.unit.format(s.lo), s.unit.format(s.mean), s.unit.format(s.hi)];
@@ -350,15 +350,15 @@ fn list(w: &ProfilerWindow, ui: &mut Ui, cap: &Capture, cards: &[(String, Option
         for (i, v) in vals.iter().enumerate() {
             let wd = cols[i].1;
             if (2..=5).contains(&i) {
-                p.text(Pos2::new(x + wd - 10.0, cy), Align2::RIGHT_CENTER, v, mono(), TEXT);
+                p.text(Pos2::new(x + wd - 10.0, cy), Align2::RIGHT_CENTER, v, mono(), crate::theme::text());
             } else {
-                p.text(Pos2::new(x + 10.0, cy), Align2::LEFT_CENTER, v, body(), if i == 0 { TEXT } else { MUTED });
+                p.text(Pos2::new(x + 10.0, cy), Align2::LEFT_CENTER, v, body(), if i == 0 { crate::theme::text() } else { crate::theme::muted() });
             }
             x += wd;
         }
         let pinned = w.prefs.pinned_counters.iter().any(|k| k == key);
         let pr = Rect::from_min_size(Pos2::new(x, rr.top()), Vec2::new(70.0, rr.height()));
-        p.text(Pos2::new(pr.left() + 10.0, cy), Align2::LEFT_CENTER, if pinned { "pinned" } else { "pin" }, small(), if pinned { ACCENT } else { FAINT });
+        p.text(Pos2::new(pr.left() + 10.0, cy), Align2::LEFT_CENTER, if pinned { "pinned" } else { "pin" }, small(), if pinned { crate::theme::accent() } else { crate::theme::faint() });
         x += 70.0;
         sparkline(p, Rect::from_min_size(Pos2::new(x + 10.0, rr.top() + 5.0), Vec2::new(120.0, rr.height() - 10.0)), &s.values, tint_color(tint, &w.prefs.style));
         if resp.clicked() && ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| pr.contains(q)) {

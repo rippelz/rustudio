@@ -82,11 +82,20 @@ const HAS_EFFECT: &[(&str, &str)] = &[
     ("Studio", "Show Hidden Objects in Explorer"),
     ("Studio", "Show Core GUI in Explorer while Playing"),
     ("Studio", "Show Plugin GUI Service in Explorer"),
+    ("Studio", "Show Light Guides"),
+    ("Studio", "Select/Hover Color"),
+    ("Studio", "Line Thickness"),
     ("Studio", "DraggerSoftSnapMarginFactor"),
     ("Studio", "Use Bounding Box Move Handles"),
+    ("Studio", "DraggerShowTargetSnap"),
+    ("Studio", "DraggerShowMeasurement"),
+    ("Studio", "DraggerActiveColor"),
+    ("Studio", "DraggerPassiveColor"),
+    ("Studio", "Pivot Snap To Geometry Color"),
     ("Studio", "Show Hover Over"),
     ("Studio", "Select Color"),
     ("Studio", "Hover Over Color"),
+    ("Studio", "Active Color"),
     ("Studio", "Selection Line Thickness"),
     ("Studio", "Hover Line Thickness"),
     ("Studio", "Font"),
@@ -106,6 +115,8 @@ const HAS_EFFECT: &[(&str, &str)] = &[
     ("Studio", "Format On Type"),
     ("Studio", "Auto Clean Empty Line"),
     ("PhysicsSettings", "AllowSleep"),
+    ("PhysicsSettings", "AreAnchorsShown"),
+    ("RenderSettings", "ShowBoundingBoxes"),
 ];
 
 pub fn has_effect(d: &Def) -> bool {
@@ -223,7 +234,6 @@ pub fn init(persist: bool) {
 /// runtime calls this (through `init`; `#[cfg(test)]` code that builds one
 /// without the app's start-up calls it too).
 pub fn install_hooks() {
-    #[cfg(not(target_arch = "wasm32"))]
     // The engine's view of the store (settings() items and the runtime's
     // ScriptTimeoutLength, crates/rustudio-engine/src/domains/settings_host.rs): this is that hook.
     rustudio_engine::runtime::domains::settings_host::install(&HOST);
@@ -235,7 +245,22 @@ pub fn install_hooks() {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+const WEB_STORAGE_KEY: &str = "rustudio_studio_settings_v1";
+
 fn load_into(s: &mut Store, f: &std::path::Path) {
+    #[cfg(target_arch = "wasm32")]
+    let text = {
+        let _ = f;
+        let Some(t) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|st| st.get_item(WEB_STORAGE_KEY).ok().flatten())
+        else {
+            return;
+        };
+        t
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let Ok(text) = std::fs::read_to_string(f) else { return };
     let map: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&text) {
         Ok(m) => m,
@@ -302,13 +327,24 @@ pub fn flush() {
         let Some(f) = s.file.clone() else { return };
         (f, file_text(&s))
     };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = file;
+        if let Some(st) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = st.set_item(WEB_STORAGE_KEY, &text);
+        }
+        return;
     }
-    // Written beside it, then renamed: a crash mid-write keeps the old.
-    let tmp = file.with_extension("json.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &file);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written beside it, then renamed: a crash mid-write keeps the old.
+        let tmp = file.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
     }
 }
 
@@ -572,22 +608,33 @@ pub fn parse(d: &Def, text: &str) -> Option<Val> {
 
 // ------------------------------------------------------------------ the dialog
 
-/// Colours of Studio's dialog (sampled from checks/studio-settings/vinegar).
+/// Dynamic theme-aware colors for the Studio Settings dialog.
 mod c {
     use egui::Color32;
-    pub const BG: Color32 = Color32::from_rgb(25, 26, 31);
-    pub const LIST: Color32 = Color32::from_rgb(39, 41, 48);
-    pub const LIST_SEL: Color32 = Color32::from_rgb(19, 35, 93);
-    pub const LIST_HOVER: Color32 = Color32::from_rgb(45, 48, 58);
-    pub const SEARCH: Color32 = Color32::from_rgb(40, 41, 49);
-    pub const ROW: Color32 = Color32::from_rgb(32, 34, 39);
-    pub const ROW_HOVER: Color32 = Color32::from_rgb(41, 43, 50);
-    pub const BUTTON: Color32 = Color32::from_rgb(53, 55, 65);
-    pub const TEXT: Color32 = Color32::from_rgb(222, 223, 226);
-    pub const TEXT_DIM: Color32 = Color32::from_rgb(110, 112, 118);
-    pub const CHECK_ON: Color32 = Color32::from_rgb(247, 247, 248);
-    pub const CHECK_OFF: Color32 = Color32::from_rgb(44, 46, 54);
-    pub const CHECK_MARK: Color32 = Color32::from_rgb(32, 34, 39);
+    use rustudio_engine::theme;
+    #[inline] pub fn bg() -> Color32 { theme::panel() }
+    #[inline] pub fn list() -> Color32 { theme::menu_bar() }
+    #[inline] pub fn list_sel() -> Color32 {
+        if theme::is_dark() && theme::panel() == theme::defaults::PANEL {
+            Color32::from_rgb(19, 35, 93)
+        } else {
+            theme::select_bg()
+        }
+    }
+    #[inline] pub fn list_hover() -> Color32 { theme::hover_bg() }
+    #[inline] pub fn search() -> Color32 { theme::panel_alt() }
+    #[inline] pub fn row() -> Color32 { theme::panel_dark() }
+    #[inline] pub fn row_hover() -> Color32 { theme::hover_bg() }
+    #[inline] pub fn button() -> Color32 { theme::panel_alt() }
+    #[inline] pub fn text() -> Color32 { theme::text() }
+    #[inline] pub fn text_dim() -> Color32 { theme::text_dim() }
+    #[inline] pub fn check_on() -> Color32 {
+        if theme::is_dark() { theme::text() } else { theme::accent() }
+    }
+    #[inline] pub fn check_off() -> Color32 { theme::panel_alt() }
+    #[inline] pub fn check_mark() -> Color32 {
+        if theme::is_dark() { theme::panel_dark() } else { theme::selection_text() }
+    }
 }
 
 const ROW_H: f32 = 22.0;
@@ -617,6 +664,8 @@ pub struct Dialog {
     pub reveal: Option<usize>,
     /// Set by the Diagnostics section's "Send Debug Report…" button.
     pub open_debug_report_requested: bool,
+    /// Set by the Addons section's "Manage Addons…" button.
+    pub open_manage_addons_requested: bool,
     #[cfg(target_arch = "wasm32")]
     web_debug_tag: Option<String>,
     #[cfg(target_arch = "wasm32")]
@@ -676,7 +725,7 @@ impl Dialog {
         let mut win = egui::Window::new("Studio Settings")
             .id(egui::Id::new("studio_settings_dialog"))
             .collapsible(false)
-            .frame(egui::Frame::window(&ctx.global_style()).fill(c::BG).inner_margin(egui::Margin::same(0)).corner_radius(0));
+            .frame(egui::Frame::window(&ctx.global_style()).fill(c::bg()).inner_margin(egui::Margin::same(0)).corner_radius(0));
         if self.fill {
             win = win.title_bar(false).fixed_rect(screen);
         } else {
@@ -704,27 +753,27 @@ impl Dialog {
         let full = if full.height() < 200.0 { Rect::from_min_size(full.min, Vec2::new(full.width(), 560.0)) } else { full };
         ui.allocate_rect(full, Sense::hover());
         let p = ui.painter().clone();
-        p.rect_filled(full, 0.0, c::BG);
+        p.rect_filled(full, 0.0, c::bg());
 
         // Search bar (Studio: 26 px, the magnifier, "Search...").
         let sr = Rect::from_min_size(full.min + Vec2::new(0.0, 10.0), Vec2::new(full.width(), 26.0));
-        p.rect_filled(sr, 0.0, c::SEARCH);
-        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(16.0)), "search", c::TEXT_DIM);
+        p.rect_filled(sr, 0.0, c::search());
+        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(16.0)), "search", c::text_dim());
         let te = Rect::from_min_max(Pos2::new(sr.min.x + 28.0, sr.min.y + 3.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 3.0));
         let mut search = self.search.clone();
         ui.put(
             te,
             egui::TextEdit::singleline(&mut search)
                 .id(egui::Id::new("studio_settings_search"))
-                .hint_text(egui::RichText::new("Search...").color(c::TEXT_DIM))
+                .hint_text(egui::RichText::new("Search...").color(c::text_dim()))
                 .frame(egui::Frame::NONE)
                 .font(FontId::proportional(FONT))
-                .text_color(c::TEXT),
+                .text_color(c::text()),
         );
         if !search.is_empty() {
             let xr = Rect::from_center_size(Pos2::new(sr.max.x - 14.0, sr.center().y), Vec2::splat(14.0));
             let x = ui.interact(xr, egui::Id::new("studio_settings_search_x"), Sense::click());
-            rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { c::TEXT } else { c::TEXT_DIM });
+            rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { c::text() } else { c::text_dim() });
             if x.clicked() {
                 search.clear();
             }
@@ -751,22 +800,22 @@ impl Dialog {
         let bottom = full.max.y - 44.0;
         let list_w = (full.width() / 3.0).round();
         let list = Rect::from_min_max(Pos2::new(full.min.x, top), Pos2::new(full.min.x + list_w, bottom));
-        p.rect_filled(list, 0.0, c::LIST);
+        p.rect_filled(list, 0.0, c::list());
         for (n, &i) in visible.iter().enumerate() {
             // (rustudio's page sits apart from Studio's, below a rule.)
             let gap = if i == RUSTUDIO_PAGE && n > 0 { 9.0 } else { 0.0 };
             let r = Rect::from_min_size(Pos2::new(list.min.x, list.min.y + n as f32 * LIST_ROW_H + gap), Vec2::new(list_w, LIST_ROW_H));
             if gap > 0.0 {
-                p.hline(list.min.x + 4.0..=list.max.x - 4.0, r.min.y - gap / 2.0, egui::Stroke::new(1.0, c::TEXT_DIM.gamma_multiply(0.6)));
+                p.hline(list.min.x + 4.0..=list.max.x - 4.0, r.min.y - gap / 2.0, egui::Stroke::new(1.0, c::text_dim().gamma_multiply(0.6)));
             }
             let resp = ui.interact(r, egui::Id::new(("studio_settings_page", i)), Sense::click());
             self.hits.push((Hit::Page(i), r));
             if i == self.page {
-                p.rect_filled(r, 0.0, c::LIST_SEL);
+                p.rect_filled(r, 0.0, c::list_sel());
             } else if resp.hovered() {
-                p.rect_filled(r, 0.0, c::LIST_HOVER);
+                p.rect_filled(r, 0.0, c::list_hover());
             }
-            p.text(Pos2::new(r.min.x + 4.0, r.center().y), egui::Align2::LEFT_CENTER, page_name(i), FontId::proportional(FONT), c::TEXT);
+            p.text(Pos2::new(r.min.x + 4.0, r.center().y), egui::Align2::LEFT_CENTER, page_name(i), FontId::proportional(FONT), c::text());
             if resp.clicked() && i != self.page {
                 self.page = i;
                 self.editing = None;
@@ -789,13 +838,13 @@ impl Dialog {
         let font = FontId::proportional(FONT);
         let button = |ui: &mut egui::Ui, r: Rect, id: &str, text: &str| {
             let resp = ui.interact(r, egui::Id::new(id), Sense::click());
-            let fill = if resp.hovered() { c::LIST_HOVER.gamma_multiply(1.2) } else { c::BUTTON };
+            let fill = if resp.hovered() { c::list_hover().gamma_multiply(1.2) } else { c::button() };
             ui.painter().rect_filled(r, 0.0, fill);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, font.clone(), c::TEXT);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, font.clone(), c::text());
             resp.clicked()
         };
         let by = full.max.y - 22.0;
-        let rw = ui.fonts_mut(|f| f.layout_no_wrap("Reset all settings".into(), font.clone(), c::TEXT).size().x) + 10.0;
+        let rw = ui.fonts_mut(|f| f.layout_no_wrap("Reset all settings".into(), font.clone(), c::text()).size().x) + 10.0;
         if button(ui, Rect::from_center_size(Pos2::new(full.min.x + 4.0 + rw / 2.0, by), Vec2::new(rw, 24.0)), "studio_settings_reset", "Reset all settings") {
             self.confirm_reset = true;
         }
@@ -843,7 +892,7 @@ impl Dialog {
         // the first column to its contents).
         let label_w = rows
             .iter()
-            .map(|&i| ui.fonts_mut(|f| f.layout_no_wrap(DEFS[i].label.to_string(), font.clone(), c::TEXT).size().x))
+            .map(|&i| ui.fonts_mut(|f| f.layout_no_wrap(DEFS[i].label.to_string(), font.clone(), c::text()).size().x))
             .fold(0.0f32, f32::max);
         let col = 22.0 + label_w + 8.0;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -888,11 +937,11 @@ impl Dialog {
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
         let inner = Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - 1.0));
         let p = ui.painter().clone();
-        p.rect_filled(inner, 0.0, if resp.hovered() { c::ROW_HOVER } else { c::ROW });
+        p.rect_filled(inner, 0.0, if resp.hovered() { c::row_hover() } else { c::row() });
         // The column divider.
-        p.vline(r.min.x + col - 4.0, inner.y_range(), egui::Stroke::new(1.0, c::BG));
+        p.vline(r.min.x + col - 4.0, inner.y_range(), egui::Stroke::new(1.0, c::bg()));
         let ro = matches!(d.kind, Kind::ReadOnly);
-        let tc = if ro { c::TEXT_DIM } else { c::TEXT };
+        let tc = if ro { c::text_dim() } else { c::text() };
         let font = FontId::proportional(FONT);
         p.text(Pos2::new(r.min.x + 22.0, r.center().y), egui::Align2::LEFT_CENTER, d.label, font.clone(), tc);
         let v = store().read().unwrap().vals[i].clone();
@@ -912,10 +961,10 @@ impl Dialog {
             (Kind::Bool, Val::Bool(b)) => {
                 let br = Rect::from_center_size(Pos2::new(vx + 10.0, r.center().y), Vec2::splat(15.0));
                 if *b {
-                    p.rect_filled(br, 2.0, c::CHECK_ON);
-                    rustudio_engine::ti::paint(&p, br.shrink(1.0), "check", c::CHECK_MARK);
+                    p.rect_filled(br, 2.0, c::check_on());
+                    rustudio_engine::ti::paint(&p, br.shrink(1.0), "check", c::check_mark());
                 } else {
-                    p.rect_filled(br, 2.0, c::CHECK_OFF);
+                    p.rect_filled(br, 2.0, c::check_off());
                 }
                 if vresp.clicked() {
                     set(d.class, d.prop, Val::Bool(!b));
@@ -942,9 +991,9 @@ impl Dialog {
                             for (_, n, s) in items.iter() {
                                 let (ir, iresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.0), Sense::click());
                                 if *n == *e || iresp.hovered() {
-                                    ui.painter().rect_filled(ir, 0.0, if *n == *e { c::LIST_SEL } else { c::LIST_HOVER });
+                                    ui.painter().rect_filled(ir, 0.0, if *n == *e { c::list_sel() } else { c::list_hover() });
                                 }
-                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::TEXT);
+                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::text());
                                 if iresp.clicked() {
                                     picked = Some(*n);
                                 }
@@ -956,7 +1005,7 @@ impl Dialog {
                 }
             }
             (Kind::ReadOnly, _) => {
-                p.text(Pos2::new(vx + 3.0, r.center().y), egui::Align2::LEFT_CENTER, shown(d, &v), font.clone(), c::TEXT_DIM);
+                p.text(Pos2::new(vx + 3.0, r.center().y), egui::Align2::LEFT_CENTER, shown(d, &v), font.clone(), c::text_dim());
             }
             _ => {
                 // Typed values: the text, or a line edit while editing.
@@ -1021,7 +1070,7 @@ impl Dialog {
         let font = FontId::proportional(FONT);
         let label_w = rows
             .iter()
-            .map(|&i| ui.fonts_mut(|f| f.layout_no_wrap(OPTS[i].label.to_string(), font.clone(), c::TEXT).size().x))
+            .map(|&i| ui.fonts_mut(|f| f.layout_no_wrap(OPTS[i].label.to_string(), font.clone(), c::text()).size().x))
             .fold(0.0f32, f32::max);
         let col = 22.0 + label_w + 8.0;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -1091,17 +1140,17 @@ impl Dialog {
                 note = format!("{reason} {note}");
             }
             let galley = ui.fonts_mut(|f| {
-                f.layout(note, FontId::proportional(DESC_FONT), c::TEXT_DIM, (w - 22.0 - 8.0).max(80.0))
+                f.layout(note, FontId::proportional(DESC_FONT), c::text_dim(), (w - 22.0 - 8.0).max(80.0))
             });
             let h = ROW_H + galley.size().y + 5.0;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
             let inner = Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - 1.0));
             let p = ui.painter().clone();
-            p.rect_filled(inner, 0.0, if resp.hovered() { c::ROW_HOVER } else { c::ROW });
+            p.rect_filled(inner, 0.0, if resp.hovered() { c::row_hover() } else { c::row() });
             let top = Rect::from_min_size(r.min, Vec2::new(w, ROW_H));
-            p.vline(r.min.x + col - 4.0, top.y_range(), egui::Stroke::new(1.0, c::BG));
+            p.vline(r.min.x + col - 4.0, top.y_range(), egui::Stroke::new(1.0, c::bg()));
             let dim = disabled;
-            let tc = if dim { c::TEXT_DIM } else { c::TEXT };
+            let tc = if dim { c::text_dim() } else { c::text() };
             let label = p.text(Pos2::new(r.min.x + 22.0, top.center().y), egui::Align2::LEFT_CENTER, o.label, font.clone(), tc);
             if rs::restart_pending(o) {
                 p.text(
@@ -1112,7 +1161,7 @@ impl Dialog {
                     egui::Color32::from_rgb(245, 166, 35),
                 );
             }
-            p.galley(Pos2::new(r.min.x + 22.0, top.max.y + 1.0), galley, c::TEXT_DIM);
+            p.galley(Pos2::new(r.min.x + 22.0, top.max.y + 1.0), galley, c::text_dim());
             let vx = r.min.x + col;
             let vr = Rect::from_min_max(Pos2::new(vx, top.min.y), Pos2::new(top.max.x, top.max.y - 1.0));
             let vresp = ui.interact(
@@ -1131,12 +1180,12 @@ impl Dialog {
                         b
                     };
                     let br = Rect::from_center_size(Pos2::new(vx + 10.0, top.center().y), Vec2::splat(15.0));
-                    let on = if dim { c::TEXT_DIM } else { c::CHECK_ON };
+                    let on = if dim { c::text_dim() } else { c::check_on() };
                     if effective_b {
                         p.rect_filled(br, 2.0, on);
-                        rustudio_engine::ti::paint(&p, br.shrink(1.0), "check", c::CHECK_MARK);
+                        rustudio_engine::ti::paint(&p, br.shrink(1.0), "check", c::check_mark());
                     } else {
-                        p.rect_filled(br, 2.0, c::CHECK_OFF);
+                        p.rect_filled(br, 2.0, c::check_off());
                     }
                     if vresp.clicked() {
                         if o.key == "debug_logging" {
@@ -1174,7 +1223,7 @@ impl Dialog {
                     }
                     if !is_default && !disabled
                         && child
-                            .add(egui::Button::new(egui::RichText::new("Reset").size(11.0).color(c::TEXT_DIM)).frame(false))
+                            .add(egui::Button::new(egui::RichText::new("Reset").size(11.0).color(c::text_dim())).frame(false))
                             .clicked()
                     {
                         reset = true;
@@ -1231,7 +1280,7 @@ impl Dialog {
                             egui::Popup::open_id(ui.ctx(), id);
                         }
                     }
-                    rustudio_engine::ti::paint(&p, arrow.shrink(3.0), "caret-down-filled", if disabled { c::TEXT_DIM } else { tc });
+                    rustudio_engine::ti::paint(&p, arrow.shrink(3.0), "caret-down-filled", if disabled { c::text_dim() } else { tc });
                     let width = vr.width().clamp(140.0, 320.0);
                     let mut picked = None;
                     egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
@@ -1247,9 +1296,9 @@ impl Dialog {
                                 let sel = rs::parse_fps(v) == current;
                                 let (ir, iresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.0), Sense::click());
                                 if sel || iresp.hovered() {
-                                    ui.painter().rect_filled(ir, 0.0, if sel { c::LIST_SEL } else { c::LIST_HOVER });
+                                    ui.painter().rect_filled(ir, 0.0, if sel { c::list_sel() } else { c::list_hover() });
                                 }
-                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::TEXT);
+                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::text());
                                 if iresp.clicked() {
                                     picked = Some(n);
                                 }
@@ -1281,9 +1330,9 @@ impl Dialog {
                             for (n, (_, s)) in items.iter().enumerate() {
                                 let (ir, iresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.0), Sense::click());
                                 if n == sel || iresp.hovered() {
-                                    ui.painter().rect_filled(ir, 0.0, if n == sel { c::LIST_SEL } else { c::LIST_HOVER });
+                                    ui.painter().rect_filled(ir, 0.0, if n == sel { c::list_sel() } else { c::list_hover() });
                                 }
-                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::TEXT);
+                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), c::text());
                                 if iresp.clicked() {
                                     picked = Some(n);
                                 }
@@ -1291,6 +1340,137 @@ impl Dialog {
                         });
                     if let Some(n) = picked {
                         rs::set_choice(o.key, items[n].0, items[0].0);
+                    }
+                }
+                (OptKind::UiTheme, Shown::Text(current_id)) => {
+                    let choices = crate::addons::ui_theme_choices();
+                    let label = choices
+                        .iter()
+                        .find(|(id, _, _)| *id == current_id)
+                        .map(|(_, name, app)| format!("{name} ({})", app.label()))
+                        .unwrap_or_else(|| current_id.clone());
+                    p.text(Pos2::new(vx + 3.0, top.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), tc);
+                    let arrow = Rect::from_min_max(
+                        Pos2::new(top.max.x - 20.0, top.min.y + 1.0),
+                        Pos2::new(top.max.x - 2.0, top.max.y - 2.0),
+                    );
+                    rustudio_engine::ti::paint(
+                        &p,
+                        arrow.shrink(3.0),
+                        "caret-down-filled",
+                        if disabled { c::text_dim() } else { tc },
+                    );
+                    let id = egui::Id::new(("rustudio_option_ui_theme", i));
+                    if vresp.clicked() && !disabled {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    let width = vr.width().clamp(160.0, 320.0);
+                    let mut picked: Option<String> = None;
+                    egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
+                        .kind(egui::PopupKind::Menu)
+                        .open_memory(None)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .width(width)
+                        .frame(egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
+                        .show(|ui| {
+                            ui.set_width(width - 4.0);
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            for (tid, name, app) in &choices {
+                                let sel = *tid == current_id;
+                                let (ir, iresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.0), Sense::click());
+                                if sel || iresp.hovered() {
+                                    ui.painter().rect_filled(ir, 0.0, if sel { c::list_sel() } else { c::list_hover() });
+                                }
+                                let item_label = format!("{name} ({})", app.label());
+                                ui.painter().text(
+                                    Pos2::new(ir.min.x + 6.0, ir.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    item_label,
+                                    FontId::proportional(FONT),
+                                    c::text(),
+                                );
+                                if iresp.clicked() {
+                                    picked = Some(tid.clone());
+                                }
+                            }
+                        });
+                    if let Some(tid) = picked {
+                        crate::addons::select_ui_theme(&tid);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                (
+                    OptKind::ScriptTheme
+                    | OptKind::IconPack
+                    | OptKind::FontPack
+                    | OptKind::KeymapPreset,
+                    Shown::Text(current_id),
+                ) => {
+                    let choices: Vec<(String, String)> = match o.kind {
+                        OptKind::ScriptTheme => crate::addons::script_theme_choices(),
+                        OptKind::IconPack => crate::addons::icon_pack_choices(),
+                        OptKind::FontPack => crate::addons::font_pack_choices(),
+                        OptKind::KeymapPreset => crate::addons::keymap_choices(),
+                        _ => Vec::new(),
+                    };
+                    let label = choices
+                        .iter()
+                        .find(|(id, _)| *id == current_id)
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_else(|| current_id.clone());
+                    p.text(Pos2::new(vx + 3.0, top.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), tc);
+                    let arrow = Rect::from_min_max(
+                        Pos2::new(top.max.x - 20.0, top.min.y + 1.0),
+                        Pos2::new(top.max.x - 2.0, top.max.y - 2.0),
+                    );
+                    rustudio_engine::ti::paint(
+                        &p,
+                        arrow.shrink(3.0),
+                        "caret-down-filled",
+                        if disabled { c::text_dim() } else { tc },
+                    );
+                    let id = egui::Id::new(("rustudio_option_addon_choice", i));
+                    if vresp.clicked() && !disabled {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    let width = vr.width().clamp(160.0, 320.0);
+                    let mut picked: Option<String> = None;
+                    egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
+                        .kind(egui::PopupKind::Menu)
+                        .open_memory(None)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .width(width)
+                        .frame(egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
+                        .show(|ui| {
+                            ui.set_width(width - 4.0);
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            for (cid, name) in &choices {
+                                let sel = *cid == current_id;
+                                let (ir, iresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.0), Sense::click());
+                                if sel || iresp.hovered() {
+                                    ui.painter().rect_filled(ir, 0.0, if sel { c::list_sel() } else { c::list_hover() });
+                                }
+                                ui.painter().text(
+                                    Pos2::new(ir.min.x + 6.0, ir.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    name,
+                                    FontId::proportional(FONT),
+                                    c::text(),
+                                );
+                                if iresp.clicked() {
+                                    picked = Some(cid.clone());
+                                }
+                            }
+                        });
+                    if let Some(cid) = picked {
+                        match o.kind {
+                            OptKind::ScriptTheme => { crate::addons::select_script_theme(&cid); }
+                            OptKind::IconPack => { crate::addons::select_icon_pack(&cid); }
+                            OptKind::FontPack => { crate::addons::select_font_pack(&cid); }
+                            OptKind::KeymapPreset => { crate::addons::select_keymap(&cid); }
+                            _ => {}
+                        }
+                        ui.ctx().request_repaint();
                     }
                 }
                 (OptKind::Path, Shown::Path(path)) => {
@@ -1321,7 +1501,7 @@ impl Dialog {
                             self.editing = Some((ei, text));
                         }
                     } else {
-                        let (t, col) = if path.is_empty() { ("(off)".to_string(), c::TEXT_DIM) } else { (path.clone(), tc) };
+                        let (t, col) = if path.is_empty() { ("(off)".to_string(), c::text_dim()) } else { (path.clone(), tc) };
                         p.text(Pos2::new(vx + 3.0, top.center().y), egui::Align2::LEFT_CENTER, t, font.clone(), col);
                         if vresp.clicked() {
                             self.editing = Some((ei, path));
@@ -1330,15 +1510,39 @@ impl Dialog {
                 }
                 _ => {}
             }
+            if o.key == "addon_ui_theme" {
+                self.addons_extras(ui, w);
+            }
             if o.key == "debug_logging" {
                 self.debug_logging_extras(ui, w);
             }
         }
     }
 
+    fn addons_extras(&mut self, ui: &mut egui::Ui, w: f32) {
+        let frame = egui::Frame::new()
+            .fill(c::row())
+            .corner_radius(0)
+            .inner_margin(egui::Margin { left: 22, right: 10, top: 6, bottom: 8 });
+        frame.show(ui, |ui| {
+            ui.set_width((w - 32.0).max(160.0));
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Manage Addons…").clicked() {
+                    self.open_manage_addons_requested = true;
+                }
+                ui.label(
+                    egui::RichText::new("Browse built-in and installed theme addons, reload, or inspect diagnostics")
+                        .size(DESC_FONT)
+                        .color(c::text_dim()),
+                );
+            });
+        });
+    }
+
     fn debug_logging_extras(&mut self, ui: &mut egui::Ui, w: f32) {
         let frame = egui::Frame::new()
-            .fill(c::ROW)
+            .fill(c::row())
             .corner_radius(0)
             .inner_margin(egui::Margin { left: 22, right: 10, top: 6, bottom: 8 });
         #[cfg(target_arch = "wasm32")]
@@ -1363,7 +1567,7 @@ impl Dialog {
                 ui.set_width((w - 32.0).max(160.0));
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Tag / Username:").size(FONT).color(c::TEXT));
+                    ui.label(egui::RichText::new("Tag / Username:").size(FONT).color(c::text()));
                     let te = ui.add(
                         egui::TextEdit::singleline(&mut tag_buf)
                             .desired_width(150.0)
@@ -1378,7 +1582,7 @@ impl Dialog {
                 });
                 let sid = crate::debug_report::web_get_sid();
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Session ID:").size(FONT).color(c::TEXT));
+                    ui.label(egui::RichText::new("Session ID:").size(FONT).color(c::text()));
                     if enabled && !sid.is_empty() {
                         ui.label(
                             egui::RichText::new(&sid)
@@ -1393,7 +1597,7 @@ impl Dialog {
                         ui.label(
                             egui::RichText::new("(enable Debug logging above)")
                                 .size(DESC_FONT)
-                                .color(c::TEXT_DIM),
+                                .color(c::text_dim()),
                         );
                     }
                 });
@@ -1459,7 +1663,7 @@ impl Dialog {
                     ui.label(
                         egui::RichText::new("Preview, copy, save, or send a scrubbed report")
                             .size(DESC_FONT)
-                            .color(c::TEXT_DIM),
+                            .color(c::text_dim()),
                     );
                 });
             });
@@ -1471,27 +1675,26 @@ impl Dialog {
 fn paint_category(ui: &egui::Ui, r: Rect, cat: &str, open: bool) {
     let p = ui.painter();
     let tri = Rect::from_center_size(Pos2::new(r.min.x + 9.0, r.center().y), Vec2::splat(12.0));
-    rustudio_engine::ti::paint(p, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, c::TEXT);
+    rustudio_engine::ti::paint(p, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, c::text());
     let mut job = egui::text::LayoutJob::default();
     job.append(
         cat,
         0.0,
         egui::TextFormat {
             font_id: FontId::new(FONT, egui::FontFamily::Name("bold".into())),
-            color: c::TEXT,
+            color: c::text(),
             extra_letter_spacing: 1.5,
             ..Default::default()
         },
     );
     let g = ui.fonts_mut(|f| f.layout_job(job));
-    p.galley(Pos2::new(r.min.x + 22.0, r.center().y - g.size().y / 2.0), g, c::TEXT);
+    p.galley(Pos2::new(r.min.x + 22.0, r.center().y - g.size().y / 2.0), g, c::text());
 }
 
 // ------------------------------------------------------------------ Luau (settings())
 
 /// Reads settings().<item>.<member> for a row in the store: None for
 /// members the dialog doesn't have (the generic path answers those).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn lua_get(lua: &mlua::Lua, class: &str, key: &str) -> mlua::Result<Option<mlua::Value>> {
     use mlua::Value;
     let Some(i) = index(class, key) else { return Ok(None) };
@@ -1524,7 +1727,6 @@ pub fn lua_get(lua: &mlua::Lua, class: &str, key: &str) -> mlua::Result<Option<m
 
 /// settings().<item>.<member> = value: Ok(Some(changed)) when the store took
 /// it (changed: the stored value differs), None for a member without a row.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn lua_set(class: &str, key: &str, value: &mlua::Value) -> mlua::Result<Option<bool>> {
     use mlua::Value;
     let Some(i) = index(class, key) else { return Ok(None) };
@@ -1582,13 +1784,10 @@ pub fn lua_set(class: &str, key: &str, value: &mlua::Value) -> mlua::Result<Opti
 /// The store as the engine sees it (crates/rustudio-engine/src/domains/settings_host.rs): the hook
 /// `init` installs, for the settings() items the `services` domain answers
 /// and the runtime's ScriptTimeoutLength. One for the process.
-#[cfg(not(target_arch = "wasm32"))]
 struct Host;
 
-#[cfg(not(target_arch = "wasm32"))]
 static HOST: Host = Host;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl rustudio_engine::runtime::domains::settings_host::StudioSettingsHost for Host {
     fn lua_get(&self, lua: &mlua::Lua, class: &str, key: &str) -> mlua::Result<Option<mlua::Value>> {
         lua_get(lua, class, key)
@@ -1604,7 +1803,6 @@ impl rustudio_engine::runtime::domains::settings_host::StudioSettingsHost for Ho
 }
 
 /// An EnumItem of `en`, its number, or an item's name.
-#[cfg(not(target_arch = "wasm32"))]
 fn enum_from_lua(v: &mlua::Value, en: &str, items: &[(&str, u32, &str)]) -> Option<u32> {
     match v {
         mlua::Value::UserData(u) => {

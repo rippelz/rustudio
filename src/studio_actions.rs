@@ -26,9 +26,9 @@ pub(crate) fn menu_item_at(ui: &mut egui::Ui, label: &str, shortcut: &str, enabl
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), sense);
     let p = ui.painter();
     if enabled && resp.hovered() {
-        p.rect_filled(r, 2.0, theme::HOVER_BG);
+        p.rect_filled(r, 2.0, theme::hover_bg());
     }
-    let c = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+    let c = if enabled { theme::text() } else { theme::text_dim() };
     if checked == Some(true) {
         let cr = Rect::from_center_size(egui::pos2(r.min.x + 11.0, r.center().y), Vec2::splat(14.0));
         rustudio_engine::ti::paint(p, cr, "check", c);
@@ -49,7 +49,7 @@ fn menu_metrics(
     shortcuts: &mut crate::shortcuts::ShortcutBindings,
 ) -> (f32, f32) {
     let font = egui::FontId::proportional(13.0);
-    let width = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), theme::TEXT).size().x);
+    let width = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), theme::text()).size().x);
     let (mut label, mut sc) = (0.0f32, 0.0f32);
     for m in items {
         match m {
@@ -189,12 +189,16 @@ impl Editor {
             "debug_logging" => (true, Some(crate::debug_report::is_debug_logging_enabled())),
             "logs_folder" => (!cfg!(target_arch = "wasm32"), None),
             "customize_shortcuts" => (true, Some(self.plugin_bar.shortcuts.open)),
+            "manage_addons" => (true, Some(self.ui.manage_addons.open)),
+            "command_palette" => (true, Some(self.ui.command_palette.open)),
+            a if a.starts_with("addon_panel:") || a.starts_with("addon_cmd:") => (true, None),
+            a if a.starts_with("ui_theme:") => (true, None),
             a if a.starts_with("studio_settings:") || a.starts_with("studio_settings_fill:") || a.starts_with("ribbon_tab:") => (true, None),
             "undo" => (self.game.doc.can_undo().is_some(), None),
             "redo" => (self.game.doc.can_redo().is_some(), None),
             "cut" | "copy" | "duplicate" | "delete" => (sel, None),
-            "paste" | "paste_original" => (self.clipboard.is_some(), None),
-            "paste_into" | "paste_into_original" => (self.clipboard.is_some() && sel, None),
+            "paste" | "paste_original" => (self.has_paste_data(), None),
+            "paste_into" | "paste_into_original" => (self.has_paste_data() && sel, None),
             "group" | "group_folder" => (sel, None),
             "ungroup" => (
                 self.game
@@ -224,6 +228,7 @@ impl Editor {
                 let prop = if a == "lock" { "Locked" } else { "Anchored" };
                 (any, Some(any && self.selected_parts_all(prop)))
             }
+            "lock_tool" => (edit, Some(self.tool == Tool::Lock)),
             "unlock_all" | "select_all" => (true, None),
             "zoom_in" | "zoom_out" => (true, None),
             "full_screen" => if crate::viewport_fullscreen::supported() {
@@ -305,6 +310,7 @@ impl Editor {
             "show_welds" => (true, Some(self.show_welds)),
             "constraint_details" => (true, Some(self.show_constraint_details)),
             "draw_constraints_on_top" => (true, Some(self.draw_constraints_on_top)),
+            "show_light_guides" => (true, Some(crate::studio_settings::flag("Studio", "Show Light Guides", true))),
             "align_dragged" => (true, Some(self.align_dragged)),
             "dragger_menu" | "dragger_physical" | "dragger_geometric" => (true, None),
             "grid_2" => (self.show_grid, Some(self.ui.grid_size == 2.0)),
@@ -555,6 +561,25 @@ impl Editor {
             }
             "studio_settings" => self.ui.studio_settings.open = true,
             "customize_shortcuts" => self.plugin_bar.shortcuts.open = true,
+            "manage_addons" => self.ui.manage_addons.open = !self.ui.manage_addons.open,
+            "command_palette" => self.ui.command_palette.toggle(),
+            a if a.starts_with("addon_panel:") => {
+                let panel_id = &a["addon_panel:".len()..];
+                let tab = Tab::Addon(crate::addons::intern_panel_id(panel_id));
+                self.ui.panel_requests.push((tab, None));
+            }
+            a if a.starts_with("addon_cmd:") => {
+                let cmd_id = &a["addon_cmd:".len()..];
+                if let Err(err) = self.ui.addon_host.invoke_command(cmd_id) {
+                    self.warn(err);
+                }
+            }
+            a if a.starts_with("ui_theme:") => {
+                let id = &a["ui_theme:".len()..];
+                if crate::addons::select_ui_theme(id) {
+                    ctx.request_repaint();
+                }
+            }
             // Harness: open on a page ("studio_settings:Physics"), or filling
             // the window like the Vinegar captures ("studio_settings_fill:…").
             a if a.starts_with("studio_settings:") => self.ui.studio_settings.open_at(&a["studio_settings:".len()..], false),
@@ -589,6 +614,7 @@ impl Editor {
                 let on = !self.all_parts("Locked");
                 self.set_on_parts("Lock", "Locked", on);
             }
+            "lock_tool" => self.toggle_lock_tool(),
             "anchor" => {
                 let on = !self.all_parts("Anchored");
                 self.set_on_parts("Anchor", "Anchored", on);
@@ -598,10 +624,15 @@ impl Editor {
                     .doc
                     .dom
                     .descendants()
-                    .filter(|i| rustudio_core::doc::is_a(i.class.as_str(), "BasePart"))
+                    .filter(|i| {
+                        rustudio_core::doc::is_a(i.class.as_str(), "BasePart")
+                            && matches!(self.game.doc.prop(i.referent(), "Locked"), Some(Variant::Bool(true)))
+                    })
                     .map(|i| (i.referent(), rbx_dom_weak::ustr("Locked"), Variant::Bool(false)))
                     .collect();
-                self.game.doc.set_props("Unlock All", edits, None);
+                if !edits.is_empty() {
+                    self.game.doc.set_props("Unlock All", edits, None);
+                }
             }
             "select_all" => {
                 // Studio: everything directly in Workspace but the camera and terrain.
@@ -780,6 +811,10 @@ impl Editor {
             "show_welds" => self.show_welds = !self.show_welds,
             "constraint_details" => self.show_constraint_details = !self.show_constraint_details,
             "draw_constraints_on_top" => self.draw_constraints_on_top = !self.draw_constraints_on_top,
+            "show_light_guides" => {
+                let next = !crate::studio_settings::flag("Studio", "Show Light Guides", true);
+                crate::studio_settings::set("Studio", "Show Light Guides", crate::studio_settings::Val::Bool(next));
+            }
             "align_dragged" => self.align_dragged = !self.align_dragged,
             "dragger_menu" => egui::Popup::open_id(ctx, egui::Id::new(crate::studio_ribbon::DRAGGER_MENU_ID)),
             "dragger_physical" => self.physical_drag = true,
@@ -952,16 +987,24 @@ impl Editor {
         let name = self.game.doc.dom.get_by_ref(self.game.doc.selection[0]).map(|i| i.name.to_string()).unwrap_or_else(|| "Plugin".into());
         let _ = self.plugin_store.store.ensure_plugins_dir();
         let default = self.plugin_store.store.local_save_path(&name, "rbxmx");
-        if std::env::var_os("RUSTUDIO_NO_DIALOGS").is_some() {
+        #[cfg(target_arch = "wasm32")]
+        {
             self.save_local_plugin_to(default);
             return;
         }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new()
-            .add_filter("Roblox model", &["rbxmx", "rbxm"])
-            .set_directory(&self.plugin_store.store.plugins_dir)
-            .set_file_name(default.file_name().unwrap().to_string_lossy());
-        self.dialogs.start(Purpose::SaveLocalPlugin(self.game.doc.selection.clone()), d, Kind::SaveFile);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if std::env::var_os("RUSTUDIO_NO_DIALOGS").is_some() {
+                self.save_local_plugin_to(default);
+                return;
+            }
+            use crate::file_dialog::{Kind, Purpose};
+            let d = rfd::AsyncFileDialog::new()
+                .add_filter("Roblox model", &["rbxmx", "rbxm"])
+                .set_directory(&self.plugin_store.store.plugins_dir)
+                .set_file_name(default.file_name().unwrap().to_string_lossy());
+            self.dialogs.start(Purpose::SaveLocalPlugin(self.game.doc.selection.clone()), d, Kind::SaveFile);
+        }
     }
 
     /// Writes the selection to `path` as a local plugin and loads it.
@@ -981,30 +1024,22 @@ impl Editor {
     /// creator; new plugin or overwrite one the account owns), then the
     /// upload through the session.
     pub fn publish_as_plugin(&mut self) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.warn("Publish as Plugin is not available on Web.");
+        if self.game.doc.selection.is_empty() {
+            self.warn("Select the plugin's objects in the Explorer first");
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.game.doc.selection.is_empty() {
-                self.warn("Select the plugin's objects in the Explorer first");
-                return;
-            }
-            if !self.game.account.signed_in() {
-                self.warn("Sign in to publish a plugin (File > Account)");
-                return;
-            }
-            let sel = self.game.doc.top_level(&self.game.doc.selection.clone());
-            let rbxm = match self.game.doc.encode(&sel, false) {
-                Ok(b) => b,
-                Err(e) => return self.error(format!("Publish as Plugin: {e}")),
-            };
-            let name = self.game.doc.dom.get_by_ref(sel[0]).map(|i| i.name.to_string()).unwrap_or_default();
-            let creator = self.game.account.shared_client().and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|c| c.who()))).unwrap_or_default();
-            self.plugin_store.ui.publish = Some(crate::plugin_store::ui::PublishDialog { name, description: String::new(), creator, overwrite: String::new(), rbxm, error: None });
+        if !self.game.account.signed_in() {
+            self.warn("Sign in to publish a plugin (File > Account)");
+            return;
         }
+        let sel = self.game.doc.top_level(&self.game.doc.selection.clone());
+        let rbxm = match self.game.doc.encode(&sel, false) {
+            Ok(b) => b,
+            Err(e) => return self.error(format!("Publish as Plugin: {e}")),
+        };
+        let name = self.game.doc.dom.get_by_ref(sel[0]).map(|i| i.name.to_string()).unwrap_or_default();
+        let creator = self.game.account.shared_client().and_then(|c| c.lock().ok().and_then(|g| g.as_ref().map(|c| c.who()))).unwrap_or_default();
+        self.plugin_store.ui.publish = Some(crate::plugin_store::ui::PublishDialog { name, description: String::new(), creator, overwrite: String::new(), rbxm, error: None });
     }
 
     /// Starts the selected kind of test session (Studio's Play button).
@@ -1048,6 +1083,9 @@ impl Editor {
                         // One submenu per plugin toolbar (src/plugin_host/ui_ribbon.rs).
                         self.plugins_menu_toolbars(ui);
                     }
+                    if *title == "Window" {
+                        self.window_menu_addon_panels(ui, &mut chosen);
+                    }
                 });
                 self.ui_rects.insert(menu_rect_key(title), r.response.rect);
             }
@@ -1068,7 +1106,13 @@ impl Editor {
                 };
                 #[cfg(target_arch = "wasm32")]
                 let cloud = String::new();
-                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - rustudio", self.game.doc.title)).color(theme::TEXT_DIM));
+                let r = ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{}{dirty}{cloud} - rustudio", self.game.doc.title))
+                            .color(theme::text_dim()),
+                    )
+                    .truncate(),
+                );
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some((_, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
                     r.on_hover_text(s.describe());
@@ -1162,8 +1206,203 @@ impl Editor {
         if std::mem::take(&mut self.ui.studio_settings.open_debug_report_requested) {
             self.ui.debug_report.open_dialog(false);
         }
+        if std::mem::take(&mut self.ui.studio_settings.open_manage_addons_requested) {
+            self.ui.manage_addons.open = true;
+        }
         crate::studio_settings::tick();
         rustudio_core::rustudio_settings::tick();
+    }
+
+    fn window_menu_addon_panels(&self, ui: &mut egui::Ui, chosen: &mut Option<String>) {
+        let panels = self.ui.addon_host.panels();
+        ui.separator();
+        ui.menu_button(sub_label("Addon Panels"), |ui| {
+            if panels.is_empty() {
+                ui.add_enabled(
+                    false,
+                    egui::Label::new(
+                        RichText::new("No active addon panels")
+                            .small()
+                            .color(theme::text_dim()),
+                    ),
+                );
+                ui.separator();
+                if menu_item(ui, "Manage Addons…", "", true, None).clicked() {
+                    *chosen = Some("manage_addons".into());
+                    ui.close();
+                }
+            } else {
+                let font = egui::FontId::proportional(13.0);
+                let labels: Vec<String> = panels
+                    .iter()
+                    .map(|p| {
+                        if p.addon_name == p.title {
+                            p.title.clone()
+                        } else {
+                            format!("{} — {}", p.title, p.addon_name)
+                        }
+                    })
+                    .collect();
+                let max_label_w = labels
+                    .iter()
+                    .map(|lbl| {
+                        ui.fonts_mut(|f| {
+                            f.layout_no_wrap(lbl.clone(), font.clone(), theme::text())
+                                .size()
+                                .x
+                        })
+                    })
+                    .fold(0.0_f32, f32::max);
+                let w = (24.0 + max_label_w + 18.0).max(MENU_W);
+                for (p, label) in panels.iter().zip(labels.iter()) {
+                    let is_open = self.ui.open_addon_panels.contains(&p.full_id);
+                    if menu_item_at(ui, label, "", true, Some(is_open), w, w).clicked() {
+                        *chosen = Some(format!("addon_panel:{}", p.full_id));
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
+
+    /// File > Manage Addons… modal (src/addons/ui.rs).
+    pub fn manage_addons_ui(&mut self, ctx: &egui::Context) {
+        let reqs = self.ui.manage_addons.show(ctx, &mut self.ui.addon_host);
+        for panel_id in reqs.open_panels {
+            let tab = Tab::Addon(crate::addons::intern_panel_id(&panel_id));
+            self.ui.panel_requests.push((tab, Some(true)));
+        }
+        for cmd_id in reqs.run_commands {
+            if let Err(err) = self.ui.addon_host.invoke_command(&cmd_id) {
+                self.warn(err);
+            }
+        }
+        self.apply_addon_doc_commands();
+    }
+
+    /// Drains any queued `rustudio.doc.*` / `rustudio.ui.open_panel` commands
+    /// from programmable addons and applies them via undoable `Document`
+    /// transactions and editor navigation queues.
+    pub fn apply_addon_doc_commands(&mut self) {
+        let cmds = self.ui.addon_host.drain_doc_commands();
+        if cmds.is_empty() {
+            return;
+        }
+        let prev_sel = self.game.doc.selection.clone();
+        let snap = self.ui.addon_host.doc_snapshot();
+        let effects = crate::addons::doc_bridge::apply_doc_commands(&mut self.game.doc, &snap, cmds);
+        for (script_ref, line) in effects.open_scripts {
+            self.open_script.push(script_ref);
+            if let Some(ln) = line {
+                self.scripts.goto.insert(script_ref, ln);
+            }
+        }
+        for panel_id in effects.open_panels {
+            let tab = Tab::Addon(crate::addons::intern_panel_id(&panel_id));
+            self.ui.panel_requests.push((tab, Some(true)));
+        }
+        if self.game.doc.selection != prev_sel {
+            if let Some(&first) = self.game.doc.selection.first() {
+                self.explorer.expand_ancestors(&self.game.doc, first);
+                self.explorer.scroll_to = Some(first);
+            }
+        }
+        if effects.mutated {
+            self.ui.addon_host.sync_document(&self.game.doc);
+        }
+    }
+
+    /// Per-frame tick for the programmable Luau addon host: reconciles VMs with
+    /// registry/enabled/permission changes, syncs document snapshots/events,
+    /// drains logs to Output, and opens `default_open` panels.
+    pub fn addons_host_tick(&mut self, ctx: &egui::Context) {
+        self.ui.addon_host.sync_if_needed();
+        self.ui.addon_host.sync_document(&self.game.doc);
+        self.apply_addon_doc_commands();
+        for (is_warn, msg) in self.ui.addon_host.drain_output_lines() {
+            if is_warn {
+                self.warn(msg);
+            } else {
+                self.info(msg);
+            }
+        }
+        for panel_id in self.ui.addon_host.drain_default_open_panels() {
+            let tab = Tab::Addon(crate::addons::intern_panel_id(&panel_id));
+            self.ui.panel_requests.push((tab, Some(true)));
+        }
+        if self.ui.addon_host.has_active_toasts() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// Floating Command Palette modal (`View > Command Palette…`, `F1` / `Ctrl+Shift+K`).
+    pub fn command_palette_ui(&mut self, ctx: &egui::Context) {
+        if !self.ui.command_palette.open {
+            return;
+        }
+        let addon_cmds = self.ui.addon_host.commands();
+        let addon_panels = self.ui.addon_host.panels();
+        let items = crate::addons::palette::build_palette_items(
+            &mut self.ui.shortcuts,
+            &addon_cmds,
+            &addon_panels,
+        );
+        if let Some(action) = self.ui.command_palette.show(ctx, &items) {
+            match action {
+                crate::addons::palette::PaletteAction::BuiltinUi(id) => {
+                    self.ui_action(ctx, id);
+                }
+                crate::addons::palette::PaletteAction::BuiltinEditor(id) => {
+                    self.run_action(id);
+                }
+                crate::addons::palette::PaletteAction::AddonCommand(full_id) => {
+                    if let Err(err) = self.ui.addon_host.invoke_command(&full_id) {
+                        self.warn(err);
+                    }
+                    self.apply_addon_doc_commands();
+                }
+                crate::addons::palette::PaletteAction::AddonPanel(panel_id) => {
+                    let tab = Tab::Addon(crate::addons::intern_panel_id(&panel_id));
+                    self.ui.panel_requests.push((tab, None));
+                }
+            }
+        }
+    }
+
+    /// Standalone permission consent modal for user programmable addons awaiting review.
+    pub fn addon_permissions_ui(&mut self, ctx: &egui::Context) {
+        // When Manage Addons is open, the user reviews permissions inline inside the inspector.
+        if self.ui.manage_addons.open {
+            return;
+        }
+        let Some(prompt) = self.ui.addon_host.current_permission_prompt().cloned() else {
+            return;
+        };
+        if let Some(decision) = crate::addons::permissions::show_permission_modal(ctx, &prompt) {
+            match decision {
+                crate::addons::permissions::PromptDecision::Allow => {
+                    crate::addons::permissions::allow_addon(&prompt.addon_id, &prompt.requested);
+                }
+                crate::addons::permissions::PromptDecision::Deny => {
+                    crate::addons::permissions::deny_addon(&prompt.addon_id, &prompt.requested);
+                }
+                crate::addons::permissions::PromptDecision::Dismiss => {
+                    self.ui.addon_host.dismiss_permission_prompt(&prompt.addon_id);
+                }
+            }
+        }
+    }
+
+    /// Renders open custom addon modal dialogs (`rustudio.ui.register_modal` / `open_modal`).
+    pub fn addon_modals_ui(&mut self, ctx: &egui::Context) {
+        self.ui.addon_host.render_modals(ctx);
+        self.apply_addon_doc_commands();
+    }
+
+    /// Renders non-blocking addon notification toasts (`rustudio.notify`).
+    pub fn addon_toasts_ui(&mut self, ctx: &egui::Context) {
+        let toasts = self.ui.addon_host.active_toasts();
+        crate::addons::host::show_toasts_overlay(ctx, toasts);
     }
 
     /// Help > Send Debug Report… modal and Desktop unseen-crash notice banner.

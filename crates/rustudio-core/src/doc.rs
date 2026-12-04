@@ -1314,6 +1314,7 @@ impl Document {
         if kind == DocKind::Place {
             Self::merge_duplicate_services(&mut dom);
         }
+        Self::sync_lighting_time(&mut dom);
         crate::load_trace::mark("place parsed");
         let title = path
             .file_name()
@@ -1338,9 +1339,44 @@ impl Document {
     pub fn from_place_bytes(bytes: &[u8], title: String) -> Result<Self, String> {
         let mut dom = Self::decode(bytes)?;
         Self::merge_duplicate_services(&mut dom);
+        Self::sync_lighting_time(&mut dom);
         let mut doc = Self::from_dom(dom, DocKind::Place, None, title);
         doc.ensure_services();
         Ok(doc)
+    }
+
+    /// In Roblox place files `TimeOfDay` is the canonical saved property
+    /// (`CanSave: true`) while `ClockTime` has `CanSave: false`. If a file
+    /// carries both, binary deserialization applies `TimeOfDay` after
+    /// `ClockTime`, so `TimeOfDay` wins. Sync `ClockTime` from `TimeOfDay`
+    /// on load so both properties match Studio.
+    fn sync_lighting_time(dom: &mut WeakDom) {
+        let root = dom.root_ref();
+        let lighting_refs: Vec<Ref> = dom
+            .root()
+            .children()
+            .iter()
+            .copied()
+            .filter(|&r| dom.get_by_ref(r).is_some_and(|i| i.class == "Lighting"))
+            .collect();
+        let _ = root;
+        for r in lighting_refs {
+            let tod = dom
+                .get_by_ref(r)
+                .and_then(|i| i.properties.get(&ustr("TimeOfDay")))
+                .and_then(|v| match v {
+                    Variant::String(s) => crate::mech::parse_time_of_day(s),
+                    _ => None,
+                });
+            if let Some(hours) = tod {
+                if let Some(inst) = dom.get_by_ref_mut(r) {
+                    inst.properties.insert(
+                        ustr("ClockTime"),
+                        Variant::Float32(crate::mech::clock_time(hours)),
+                    );
+                }
+            }
+        }
     }
 
     /// A place file can list one service twice (a place saved with two
@@ -2723,6 +2759,25 @@ mod tests {
         assert_eq!(d.prop(legacy, "ScreenInsets"), Some(Variant::Enum(Enum::from_u32(2))));
         d.set_props("t", vec![(legacy, ustr("ScreenInsets"), Variant::Enum(Enum::from_u32(0)))], None);
         assert_eq!(d.prop(legacy, "IgnoreGuiInset"), Some(Variant::Bool(true)));
+        let enum_item = d.insert(
+            sg,
+            InstanceBuilder::new("ScreenGui").with_property(
+                "ScreenInsets",
+                Variant::EnumItem(rbx_dom_weak::types::EnumItem { ty: "ScreenInsets".into(), value: 1 }),
+            ),
+        );
+        assert_eq!(d.prop(enum_item, "ScreenInsets"), Some(Variant::Enum(Enum::from_u32(1))));
+        assert_eq!(d.prop(enum_item, "IgnoreGuiInset"), Some(Variant::Bool(true)));
+        d.set_props(
+            "t",
+            vec![(
+                enum_item,
+                ustr("ScreenInsets"),
+                Variant::EnumItem(rbx_dom_weak::types::EnumItem { ty: "ScreenInsets".into(), value: 2 }),
+            )],
+            None,
+        );
+        assert_eq!(d.prop(enum_item, "IgnoreGuiInset"), Some(Variant::Bool(false)));
     }
 
     /// A Toolbox model (a Model with a Part) inserted as one step, as the
@@ -3213,6 +3268,7 @@ fn screen_insets_read(inst: &rbx_dom_weak::Instance, name: &str) -> Variant {
     use rbx_dom_weak::types::Enum;
     let si = match inst.properties.get(&ustr("ScreenInsets")) {
         Some(Variant::Enum(e)) => e.to_u32(),
+        Some(Variant::EnumItem(e)) => e.value,
         _ => match inst.properties.get(&ustr("IgnoreGuiInset")) {
             Some(Variant::Bool(true)) => 1,
             _ => 2,
@@ -3238,6 +3294,7 @@ pub fn screen_insets_twin(class: &str, name: &str, value: &Variant) -> Option<(&
             Some(("ScreenInsets", Variant::Enum(Enum::from_u32(if *b { 1 } else { 2 }))))
         }
         ("ScreenInsets", Variant::Enum(e)) => Some(("IgnoreGuiInset", Variant::Bool(e.to_u32() != 2))),
+        ("ScreenInsets", Variant::EnumItem(e)) => Some(("IgnoreGuiInset", Variant::Bool(e.value != 2))),
         _ => None,
     }
 }
@@ -3429,6 +3486,22 @@ mod lighting_time_tests {
         assert_eq!(d.prop(l, "TimeOfDay"), Some(Variant::String("24:00:00".into())));
         assert_eq!(lighting_time_twin("Part", "ClockTime", &Variant::Float32(1.0)), None);
         assert_eq!(crate::mech::parse_time_of_day("07:45:30"), Some(7.0 + 45.0 / 60.0 + 30.0 / 3600.0));
+    }
+
+    #[test]
+    fn sync_lighting_time_prefers_time_of_day_over_stale_clock_time() {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let l = dom.insert(
+            root,
+            InstanceBuilder::new("Lighting")
+                .with_name("Lighting")
+                .with_property("ClockTime", Variant::Float32(24.0))
+                .with_property("TimeOfDay", Variant::String("01:42:00".into())),
+        );
+        Document::sync_lighting_time(&mut dom);
+        let d = Document::from_dom(dom, DocKind::Place, None, String::new());
+        assert_eq!(d.prop(l, "ClockTime"), Some(Variant::Float32(1.7)));
     }
 }
 

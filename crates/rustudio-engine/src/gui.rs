@@ -31,6 +31,7 @@ use rustudio_render::scene::{enum_u32, f32_of};
 
 #[path = "gui_input.rs"]
 mod input;
+pub use input::InlineEditResult;
 #[path = "gui_message.rs"]
 mod message;
 #[path = "gui_walk.rs"]
@@ -2754,11 +2755,18 @@ impl Gui {
 
     fn gui_image_limits(&self) -> (u32, usize) {
         let low = rustudio_render::gpu_caps::is_low_vram_global();
+        let mobile = cfg!(target_arch = "wasm32") && rustudio_core::rustudio_settings::mobile_ui();
         let oom = rustudio_render::gpu_health::oom_seen();
         let budget = rustudio_render::gpu_caps::gui_vram_budget();
-        let (mut max_dim, mut max_mips) = if low { (512u32, 2usize) } else { (u32::MAX, 8usize) };
+        let (mut max_dim, mut max_mips) = if mobile {
+            (256u32, 1usize)
+        } else if low {
+            (512u32, 2usize)
+        } else {
+            (u32::MAX, 8usize)
+        };
         if oom {
-            max_dim = max_dim.min(if low { 64 } else { 128 });
+            max_dim = max_dim.min(if low || mobile { 64 } else { 128 });
             max_mips = 0;
         }
         if budget < usize::MAX {
@@ -2779,20 +2787,21 @@ impl Gui {
 
     fn fx_image_max_dim(&self) -> u32 {
         let low = rustudio_render::gpu_caps::is_low_vram_global();
+        let mobile = cfg!(target_arch = "wasm32") && rustudio_core::rustudio_settings::mobile_ui();
         let oom = rustudio_render::gpu_health::oom_seen();
         let budget = rustudio_render::gpu_caps::gui_vram_budget();
-        let mut max_dim = if low { 256u32 } else { u32::MAX };
+        let mut max_dim = if low || mobile { 256u32 } else { u32::MAX };
         if oom {
-            max_dim = max_dim.min(if low { 64 } else { 128 });
+            max_dim = max_dim.min(if low || mobile { 64 } else { 128 });
         }
         if budget < usize::MAX {
             let b = budget.max(1);
             if self.gui_vram_bytes >= b {
                 max_dim = max_dim.min(64);
             } else if self.gui_vram_bytes.saturating_mul(5) >= b.saturating_mul(4) {
-                max_dim = max_dim.min(if low || oom { 64 } else { 256 });
+                max_dim = max_dim.min(if low || mobile || oom { 64 } else { 256 });
             } else if self.gui_vram_bytes.saturating_mul(2) >= b {
-                max_dim = max_dim.min(if low || oom { 64 } else { 512 });
+                max_dim = max_dim.min(if low || mobile || oom { 64 } else { 512 });
             }
         }
         max_dim

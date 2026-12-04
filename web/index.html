@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#19191b" />
+  <meta name="theme-color" content="#191a1f" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -188,14 +188,20 @@
         }
         const isMob = typeof window.__rswIsMobile === "function" && window.__rswIsMobile();
         if (isMob) {
+          const isStandalone =
+            (window.navigator && window.navigator.standalone === true) ||
+            (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+          const rootRect = document.documentElement.getBoundingClientRect();
           const targetW = Math.max(
             window.innerWidth || 0,
             document.documentElement.clientWidth || 0,
+            Math.round(rootRect.width) || 0,
             vv ? Math.ceil(vv.width) : 0
           );
           const targetH = Math.max(
             window.innerHeight || 0,
             document.documentElement.clientHeight || 0,
+            isStandalone ? (Math.round(rootRect.height) || 0) : 0,
             vv ? Math.ceil(vv.height) : 0
           );
           if (targetW > 0 && targetH > 0) {
@@ -247,6 +253,22 @@
         setInterval(sync, 1000);
       }
     });
+
+    // Prompt before closing or reloading the browser tab when a place has
+    // unsaved changes (or an upload / uncommitted Team Create edits).
+    (() => {
+      let hasUnsavedChanges = false;
+      window.__rswSetUnsavedChanges = (dirty) => {
+        hasUnsavedChanges = !!dirty;
+      };
+      window.addEventListener("beforeunload", (e) => {
+        if (!hasUnsavedChanges) return;
+        e.preventDefault();
+        // Required by Chromium / Safari to display the native confirmation prompt.
+        e.returnValue = "";
+        return "";
+      });
+    })();
 
     // HTML5 Pointer Lock + raw mouse delta bridge for Shift Lock, First Person,
     // and right-click orbit camera on web.
@@ -1113,12 +1135,90 @@
         });
       };
 
+      let memWrapped = false;
+      let wasmMem = null;
+      let gpuBufBytes = 0, gpuBufCount = 0, gpuTexBytes = 0, gpuTexCount = 0;
+      let lastMemSnap = { wasm: -1, buf: -1, tex: -1 };
+      let memTimer = 0;
+
+      const estimateTexBytes = (d) => {
+        if (!d || !d.size) return 0;
+        const s = d.size;
+        const w = Array.isArray(s) ? (s[0] || 1) : (s.width || 1);
+        const h = Array.isArray(s) ? (s[1] || 1) : (s.height || 1);
+        const depth = Array.isArray(s) ? (s[2] || 1) : (s.depthOrArrayLayers || 1);
+        const fmt = String(d.format || "");
+        let bpp = 4;
+        if (fmt.includes("rgba32")) bpp = 16;
+        else if (fmt.includes("rgba16") || fmt.includes("rg32")) bpp = 8;
+        else if (fmt.includes("r8")) bpp = 1;
+        else if (fmt.includes("rg8") || fmt.includes("r16")) bpp = 2;
+        const samples = Math.max(1, d.sampleCount || 1);
+        const mips = (d.mipLevelCount || 1) > 1 ? 1.33 : 1;
+        return Math.round(w * h * depth * bpp * samples * mips);
+      };
+
+      const logMem = (why, force) => {
+        if (!enabled) return;
+        const wasm = wasmMem ? Math.round(wasmMem.buffer.byteLength / 1048576) : -1;
+        const buf = Math.round(gpuBufBytes / 1048576);
+        const tex = Math.round(gpuTexBytes / 1048576);
+        const changed =
+          Math.abs(wasm - lastMemSnap.wasm) >= 16 ||
+          Math.abs(buf - lastMemSnap.buf) >= 16 ||
+          Math.abs(tex - lastMemSnap.tex) >= 16;
+        const anyDelta = wasm !== lastMemSnap.wasm || buf !== lastMemSnap.buf || tex !== lastMemSnap.tex;
+        if (!force && !changed) return;
+        if (force && !anyDelta && why === "tick") return;
+        lastMemSnap = { wasm, buf, tex };
+        record("mem", `wasm=${wasm >= 0 ? wasm + "MB" : "?"} gpuBuf=${buf}MB(${gpuBufCount}) gpuTex=${tex}MB(${gpuTexCount}) ${why || ""}`.trim(), false);
+      };
+
+      const installMemHooksOnce = () => {
+        if (memWrapped) return;
+        memWrapped = true;
+        try {
+          const origInstStream = WebAssembly.instantiateStreaming;
+          if (origInstStream) {
+            WebAssembly.instantiateStreaming = async function (...args) {
+              const res = await origInstStream.apply(this, args);
+              if (res && res.instance && res.instance.exports && res.instance.exports.memory) {
+                wasmMem = res.instance.exports.memory;
+                logMem("init", true);
+              }
+              return res;
+            };
+          }
+          const origInst = WebAssembly.instantiate;
+          if (origInst) {
+            WebAssembly.instantiate = async function (...args) {
+              const res = await origInst.apply(this, args);
+              const inst = (res && res.instance) || res;
+              if (inst && inst.exports && inst.exports.memory) {
+                wasmMem = inst.exports.memory;
+                logMem("init", true);
+              }
+              return res;
+            };
+          }
+          const origGrow = WebAssembly.Memory && WebAssembly.Memory.prototype.grow;
+          if (origGrow) {
+            WebAssembly.Memory.prototype.grow = function (delta) {
+              const r = origGrow.call(this, delta);
+              if (!wasmMem) wasmMem = this;
+              logMem("grow", false);
+              return r;
+            };
+          }
+        } catch {}
+      };
+      installMemHooksOnce();
+
       const installWebGpuHooksOnce = () => {
         if (webgpuWrapped) return;
         webgpuWrapped = true;
-        // Capture WebGPU validation/OOM/internal errors directly on WebGPU
-        // prototypes when debug logging is active (wasm-bindgen calls prototype
-        // methods directly rather than instance properties).
+        // Capture WebGPU validation/OOM/internal errors and live buffer/texture
+        // byte totals with zero per-frame error-scope or Promise overhead.
         try {
           if (window.GPUAdapter && GPUAdapter.prototype && GPUAdapter.prototype.requestDevice) {
             let gpuErrCount = 0;
@@ -1132,17 +1232,11 @@
               seenGpuErr.add(key);
               record("webgpu", `${gTag} -> ${kind}: ${msg}`, true);
             };
-            const encDevice = new WeakMap();
-            const encPasses = new WeakMap();
-            const passEnc = new WeakMap();
-            const bufTrace = new WeakMap();
-            const queueDevice = new WeakMap();
 
             const origRequestDevice = GPUAdapter.prototype.requestDevice;
             GPUAdapter.prototype.requestDevice = async function (...args) {
               const dev = await origRequestDevice.apply(this, args);
               try {
-                if (dev.queue) queueDevice.set(dev.queue, dev);
                 dev.addEventListener("uncapturederror", (ev) => logGpuErr("uncaptured", ev && ev.error));
                 if (dev.lost && dev.lost.then) {
                   dev.lost.then((info) => {
@@ -1155,6 +1249,9 @@
               return dev;
             };
 
+            // Only push error scopes on rare shader/pipeline compilation;
+            // per-frame writeBuffer/submit/createBindGroup errors surface via
+            // `uncapturederror` without allocating thousands of Promises/sec.
             const wrapDev = (name, labelFn) => {
               const orig = GPUDevice.prototype[name];
               if (!orig) return;
@@ -1173,113 +1270,59 @@
               `${(d && d.label) || "?"} vs=${d && d.vertex && d.vertex.entryPoint} fs=${d && d.fragment && d.fragment.entryPoint}`
             );
             wrapDev("createComputePipeline", (d) => (d && d.label) || "?");
-            wrapDev("createBindGroup", (d) => (d && d.label) || "?");
-            wrapDev("createBindGroupLayout", (d) => (d && d.label) || "?");
-            wrapDev("createTexture", (d) =>
-              `${(d && d.label) || "?"} ${d && d.format} ${(d && d.sampleCount) || 1}x ${JSON.stringify(d && d.size)}`
-            );
-            wrapDev("createBuffer", (d) => `${(d && d.label) || "?"} ${d && d.size}B`);
-            wrapDev("createSampler", (d) => (d && d.label) || "?");
 
-            const origCreateEnc = GPUDevice.prototype.createCommandEncoder;
-            if (origCreateEnc) {
-              GPUDevice.prototype.createCommandEncoder = function (desc) {
-                const enc = origCreateEnc.call(this, desc);
-                if (enabled) {
-                  encDevice.set(enc, this);
-                  encPasses.set(enc, []);
+            const bufSizes = new WeakMap();
+            const texSizes = new WeakMap();
+            const origCreateBuf = GPUDevice.prototype.createBuffer;
+            if (origCreateBuf) {
+              GPUDevice.prototype.createBuffer = function (desc) {
+                const res = origCreateBuf.call(this, desc);
+                const sz = (desc && Number(desc.size)) || 0;
+                if (res && sz > 0) {
+                  bufSizes.set(res, sz);
+                  gpuBufBytes += sz;
+                  gpuBufCount += 1;
+                  if (enabled) logMem("buf", false);
                 }
-                return enc;
+                return res;
               };
             }
-            const origBegin = GPUCommandEncoder.prototype.beginRenderPass;
-            if (origBegin) {
-              GPUCommandEncoder.prototype.beginRenderPass = function (pdesc) {
-                if (!enabled) return origBegin.call(this, pdesc);
-                const pinfo = { l: (pdesc && pdesc.label) || "?", pipes: [] };
-                const list = encPasses.get(this);
-                if (list) list.push(pinfo);
-                const pass = origBegin.call(this, pdesc);
-                passEnc.set(pass, pinfo);
-                return pass;
-              };
-            }
-            const origSetPipe = GPURenderPassEncoder.prototype.setPipeline;
-            if (origSetPipe) {
-              GPURenderPassEncoder.prototype.setPipeline = function (pipe) {
-                if (enabled) {
-                  const pinfo = passEnc.get(this);
-                  if (pinfo) {
-                    const pl = (pipe && pipe.label) || "?";
-                    if (pinfo.pipes[pinfo.pipes.length - 1] !== pl && pinfo.pipes.length < 16) {
-                      pinfo.pipes.push(pl);
-                    }
-                  }
+            const origDestroyBuf = window.GPUBuffer && GPUBuffer.prototype.destroy;
+            if (origDestroyBuf) {
+              GPUBuffer.prototype.destroy = function () {
+                const sz = bufSizes.get(this);
+                if (sz) {
+                  bufSizes.delete(this);
+                  gpuBufBytes = Math.max(0, gpuBufBytes - sz);
+                  gpuBufCount = Math.max(0, gpuBufCount - 1);
                 }
-                return origSetPipe.call(this, pipe);
+                return origDestroyBuf.call(this);
               };
             }
-            const origFinish = GPUCommandEncoder.prototype.finish;
-            if (origFinish) {
-              GPUCommandEncoder.prototype.finish = function (...fargs) {
-                if (!enabled) return origFinish.apply(this, fargs);
-                const dev = encDevice.get(this);
-                const passes = encPasses.get(this) || [];
-                if (!dev) return origFinish.apply(this, fargs);
-                dev.pushErrorScope("validation");
-                const buf = origFinish.apply(this, fargs);
-                const lbl = this.label || "?";
-                const trace = passes.map((p) => `${p.l}[${p.pipes.join(",")}]`).join(" ; ");
-                if (buf) bufTrace.set(buf, `${lbl}:{${trace}}`);
-                dev.popErrorScope().then((err) => {
-                  if (err) {
-                    logGpuErr(`enc.finish(${lbl}) passes={${trace}}`, err);
-                  }
-                });
-                return buf;
-              };
-            }
-            const origSubmit = GPUQueue.prototype.submit;
-            if (origSubmit) {
-              GPUQueue.prototype.submit = function (cmds) {
-                if (!enabled) return origSubmit.call(this, cmds);
-                const dev = queueDevice.get(this);
-                if (!dev) return origSubmit.call(this, cmds);
-                const summary = Array.from(cmds || []).map((c) => bufTrace.get(c) || "?").join(" | ");
-                dev.pushErrorScope("validation");
-                const res = origSubmit.call(this, cmds);
-                dev.popErrorScope().then((err) => {
-                  if (err) logGpuErr(`queue.submit(n=${cmds && cmds.length} ${summary})`, err);
-                });
+            const origCreateTex = GPUDevice.prototype.createTexture;
+            if (origCreateTex) {
+              GPUDevice.prototype.createTexture = function (desc) {
+                const res = origCreateTex.call(this, desc);
+                const sz = estimateTexBytes(desc);
+                if (res && sz > 0) {
+                  texSizes.set(res, sz);
+                  gpuTexBytes += sz;
+                  gpuTexCount += 1;
+                  if (enabled) logMem("tex", false);
+                }
                 return res;
               };
             }
-            const origWriteBuf = GPUQueue.prototype.writeBuffer;
-            if (origWriteBuf) {
-              GPUQueue.prototype.writeBuffer = function (buf, off, data, doff, sz) {
-                if (!enabled) return origWriteBuf.call(this, buf, off, data, doff, sz);
-                const dev = queueDevice.get(this);
-                if (!dev) return origWriteBuf.call(this, buf, off, data, doff, sz);
-                dev.pushErrorScope("validation");
-                const res = origWriteBuf.call(this, buf, off, data, doff, sz);
-                dev.popErrorScope().then((err) => {
-                  if (err) logGpuErr(`queue.writeBuffer(${buf && buf.label} off=${off} sz=${sz})`, err);
-                });
-                return res;
-              };
-            }
-            const origWriteTex = GPUQueue.prototype.writeTexture;
-            if (origWriteTex) {
-              GPUQueue.prototype.writeTexture = function (dst, data, layout, size) {
-                if (!enabled) return origWriteTex.call(this, dst, data, layout, size);
-                const dev = queueDevice.get(this);
-                if (!dev) return origWriteTex.call(this, dst, data, layout, size);
-                dev.pushErrorScope("validation");
-                const res = origWriteTex.call(this, dst, data, layout, size);
-                dev.popErrorScope().then((err) => {
-                  if (err) logGpuErr(`queue.writeTexture(${dst && dst.texture && dst.texture.label} size=${JSON.stringify(size)})`, err);
-                });
-                return res;
+            const origDestroyTex = window.GPUTexture && GPUTexture.prototype.destroy;
+            if (origDestroyTex) {
+              GPUTexture.prototype.destroy = function () {
+                const sz = texSizes.get(this);
+                if (sz) {
+                  texSizes.delete(this);
+                  gpuTexBytes = Math.max(0, gpuTexBytes - sz);
+                  gpuTexCount = Math.max(0, gpuTexCount - 1);
+                }
+                return origDestroyTex.call(this);
               };
             }
           }
@@ -1357,6 +1400,10 @@
         } catch {}
 
         installWebGpuHooksOnce();
+        if (!memTimer) {
+          memTimer = setInterval(() => logMem("tick", true), 10000);
+        }
+        logMem("on", true);
 
         if (rawFetch) {
           prevFetchBeforeWrap = window.fetch;
@@ -1405,6 +1452,10 @@
         }
         wrappedFetch = null;
         prevFetchBeforeWrap = null;
+        if (memTimer) {
+          clearInterval(memTimer);
+          memTimer = 0;
+        }
       };
 
       const syncPill = () => {
@@ -1776,10 +1827,10 @@
     window.addEventListener("contextmenu", (e) => e.preventDefault());
 
     // Prevent browser default hotkeys (bookmark Ctrl+D, find Ctrl+F/G, view-source
-    // Ctrl+U, address bar Ctrl+L, history Ctrl+H, tab switch Ctrl+1..4/9, F5 Play,
-    // plus any custom user shortcuts) so Rustudio shortcuts reach egui cleanly,
-    // while keeping clipboard (Ctrl+C/V/X), reload (Ctrl+R), and DevTools
-    // (F12 / Ctrl+Shift+I/J/C) working.
+    // Ctrl+U, address bar Ctrl+L, history Ctrl+H, rotate Ctrl+R, tab switch
+    // Ctrl+1..4/9, F5 Play, plus any custom user shortcuts) so Rustudio shortcuts
+    // reach egui cleanly, while keeping clipboard (Ctrl+C/V/X), hard reload
+    // (Ctrl+Shift+R), and DevTools (F12 / Ctrl+Shift+I/J/C) working.
     let rswCustomShortcuts = [];
     let rswShortcutRecording = false;
     window.__rswSetCustomShortcuts = (list) => {
@@ -1825,7 +1876,14 @@
         return;
       }
       if (!hasCtrl) return;
-      if (k === "c" || k === "v" || k === "x" || k === "r" || k === "t" || k === "w" || k === "n") return;
+      if (k === "c" || k === "v" || k === "x" || k === "t" || k === "w" || k === "n") return;
+      // Block plain Ctrl+R so Rotate Selection works, while keeping Ctrl+Shift+R for hard reload.
+      if (k === "r") {
+        if (!e.shiftKey && !e.altKey) {
+          e.preventDefault();
+        }
+        return;
+      }
       if (
         k === "d" || k === "g" || k === "u" || k === "f" || k === "h" ||
         k === "i" || k === "l" || k === "o" || k === "p" || k === "s" ||
@@ -1936,12 +1994,30 @@
       }
       return [l, t, r, b];
     };
+    // Raw Roblox-parity safe insets for Play mode: keep symmetrical horizontal
+    // insets on iOS landscape (so centered game UI stays centered) and drop
+    // the landscape bottom home-indicator inset (matching Roblox's iOS behavior).
+    window.__rswPlaySafeInsets = () => {
+      const cs = getComputedStyle(document.documentElement);
+      const px = (v) => { const n = parseFloat(cs.getPropertyValue(v)); return Number.isFinite(n) ? n : 0; };
+      const l = px("--sal"), t = px("--sat"), r = px("--sar");
+      let b = px("--sab");
+      const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || "")
+        || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      if (isIos && window.innerWidth > window.innerHeight) {
+        b = 0;
+      }
+      return [l, t, r, b];
+    };
     window.__rswImeHeight = () => {
       try {
         const vv = window.visualViewport;
         if (!vv) return 0;
+        const ae = document.activeElement;
+        const editing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable);
+        if (!editing) return 0;
         const h = window.innerHeight - vv.height - vv.offsetTop;
-        return h > 40 ? h : 0;
+        return h > 80 ? h : 0;
       } catch {
         return 0;
       }
@@ -2072,6 +2148,120 @@
       const sep = base.includes("?") ? "&" : "?";
       return `${base}${sep}host=${encodeURIComponent(String(host))}&port=${encodeURIComponent(String(port))}`;
     };
+    // Persistent IndexedDB blob store for Rustudio Web plugins (local .lua/.rbxm/.rbxmx
+    // uploads and downloaded Creator Store .rbxm files). Preloads immediately on page
+    // startup so WASM hydrates its virtual plugin store with zero async wait on reads.
+    (() => {
+      const DB_NAME = "rustudio_plugins_v1";
+      const STORE = "files";
+      let db = null;
+      let ready = false;
+      let initial = [];
+      let initialTaken = false;
+      const pendingOps = [];
+
+      function runOp(op) {
+        if (!db) {
+          if (!ready) pendingOps.push(op);
+          return;
+        }
+        try {
+          const tx = db.transaction(STORE, "readwrite");
+          const st = tx.objectStore(STORE);
+          if (op.t === "put") {
+            st.put(op.v, op.k);
+          } else if (op.t === "del") {
+            st.delete(op.k);
+          } else if (op.t === "delPrefix") {
+            const req = st.openKeyCursor();
+            req.onsuccess = () => {
+              const cur = req.result;
+              if (!cur) return;
+              if (typeof cur.key === "string" && cur.key.startsWith(op.k)) {
+                st.delete(cur.key);
+              }
+              cur.continue();
+            };
+          }
+        } catch {}
+      }
+
+      try {
+        if (typeof indexedDB === "undefined") {
+          ready = true;
+        } else {
+          const openReq = indexedDB.open(DB_NAME, 1);
+          openReq.onupgradeneeded = () => {
+            const d = openReq.result;
+            if (!d.objectStoreNames.contains(STORE)) {
+              d.createObjectStore(STORE);
+            }
+          };
+          openReq.onerror = () => {
+            ready = true;
+          };
+          openReq.onsuccess = () => {
+            db = openReq.result;
+            try {
+              const tx = db.transaction(STORE, "readonly");
+              const st = tx.objectStore(STORE);
+              const rows = [];
+              const curReq = st.openCursor();
+              curReq.onsuccess = () => {
+                const cur = curReq.result;
+                if (cur) {
+                  const val = cur.value;
+                  const bytes =
+                    val instanceof Uint8Array
+                      ? val
+                      : val instanceof ArrayBuffer
+                        ? new Uint8Array(val)
+                        : null;
+                  if (typeof cur.key === "string" && bytes) {
+                    rows.push({ key: cur.key, bytes });
+                  }
+                  cur.continue();
+                } else {
+                  initial = rows;
+                  ready = true;
+                  while (pendingOps.length > 0) {
+                    runOp(pendingOps.shift());
+                  }
+                }
+              };
+              curReq.onerror = () => {
+                ready = true;
+              };
+            } catch {
+              ready = true;
+            }
+          };
+        }
+      } catch {
+        ready = true;
+      }
+
+      window.__rswPluginsIdb = {
+        ready: () => ready,
+        takeInitial: () => {
+          if (!ready || initialTaken) return null;
+          initialTaken = true;
+          const out = initial;
+          initial = [];
+          return out;
+        },
+        put: (key, bytes) => {
+          const copy = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes || []);
+          runOp({ t: "put", k: String(key), v: copy });
+        },
+        del: (key) => {
+          runOp({ t: "del", k: String(key) });
+        },
+        delPrefix: (prefix) => {
+          runOp({ t: "delPrefix", k: String(prefix) });
+        },
+      };
+    })();
   </script>
   <style>
     :root {
@@ -2081,15 +2271,15 @@
       --sal: env(safe-area-inset-left, 0px);
     }
     html, body {
-      position: fixed;
-      inset: 0;
+      position: relative;
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
       overflow: hidden;
       overscroll-behavior: none;
-      background: #19191b;
+      background: #191a1f;
       color: #e6ebf2;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       touch-action: none;
@@ -2097,9 +2287,16 @@
       user-select: none;
       -webkit-touch-callout: none;
     }
+    @media (display-mode: standalone), (display-mode: fullscreen) {
+      html, body {
+        height: 100vh;
+        min-height: 100vh;
+      }
+    }
     #rustudio_canvas {
-      position: fixed;
-      inset: 0;
+      position: absolute;
+      top: 0;
+      left: 0;
       display: block;
       width: 100%;
       height: 100%;

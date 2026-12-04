@@ -276,6 +276,7 @@ struct LiveFinger {
     last_t: f64,
     moved: bool,
     panning: bool,
+    long_press: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -350,6 +351,7 @@ impl MultiTouchTracker {
                     last_t: 0.0,
                     moved: false,
                     panning: false,
+                    long_press: false,
                 },
             );
             Some(id)
@@ -385,6 +387,7 @@ impl MultiTouchTracker {
                         last_t: t,
                         moved: false,
                         panning: false,
+                        long_press: false,
                     },
                 );
                 out.push(TouchEvent::Began { id, pos });
@@ -416,10 +419,16 @@ impl MultiTouchTracker {
                     f.at = pos;
                     f.last_t = t;
                     out.push(TouchEvent::Moved { id, pos, delta });
+                    if f.long_press {
+                        out.push(TouchEvent::LongPress {
+                            positions: vec![pos],
+                            state: GestureState::Change,
+                        });
+                    }
                     if !f.moved && (pos - f.start).length() >= mech::TOUCH_TAP_SLOP.max(12.0) {
                         f.moved = true;
                     }
-                    if single_finger && f.moved {
+                    if single_finger && f.moved && !f.long_press {
                         let state = if f.panning {
                             GestureState::Change
                         } else {
@@ -504,11 +513,34 @@ impl MultiTouchTracker {
                             touches: 1,
                         });
                     }
+                } else if f.long_press {
+                    out.push(TouchEvent::LongPress {
+                        positions: vec![pos],
+                        state: GestureState::End,
+                    });
                 } else if !f.moved && matches!(phase, egui::TouchPhase::End) {
                     out.push(TouchEvent::Tap {
                         positions: vec![pos],
                     });
                 }
+            }
+        }
+        out
+    }
+
+    /// Advances time-based gestures (LongPress) for stationary held fingers.
+    pub fn tick(&mut self, t: f64) -> Vec<(u32, TouchEvent)> {
+        let mut out = Vec::new();
+        for f in self.map.values_mut() {
+            if !f.moved && !f.long_press && t - f.t0 >= mech::TOUCH_LONG_PRESS_S - 1e-9 {
+                f.long_press = true;
+                out.push((
+                    f.id,
+                    TouchEvent::LongPress {
+                        positions: vec![f.at],
+                        state: GestureState::Begin,
+                    },
+                ));
             }
         }
         out

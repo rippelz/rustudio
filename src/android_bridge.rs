@@ -20,28 +20,47 @@ static HAPTICS_ENABLED: AtomicBool = AtomicBool::new(true);
 static ORIENTATION_MODE: AtomicU8 = AtomicU8::new(0);
 static LAST_CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
-/// Returns `[left, top, right, bottom]` safe-area insets in logical egui points.
+/// Returns `[left, top, right, bottom]` safe-area insets in logical egui points
+/// for the Mobile Editor HUD (with the non-notch landscape edge trimmed so
+/// docked drawers sit flush).
 pub fn safe_insets_dp(_ppp: f32) -> [f32; 4] {
     #[cfg(target_arch = "wasm32")]
     {
-        if let Some(win) = web_sys::window() {
-            if let Ok(fn_val) = js_sys::Reflect::get(&win, &"__rswSafeInsets".into()) {
-                if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(fn_val) {
-                    if let Ok(arr_val) = func.call0(&wasm_bindgen::JsValue::NULL) {
-                        let arr = js_sys::Array::from(&arr_val);
-                        if arr.length() >= 4 {
-                            let l = arr.get(0).as_f64().unwrap_or(0.0).max(0.0) as f32;
-                            let t = arr.get(1).as_f64().unwrap_or(0.0).max(0.0) as f32;
-                            let r = arr.get(2).as_f64().unwrap_or(0.0).max(0.0) as f32;
-                            let b = arr.get(3).as_f64().unwrap_or(0.0).max(0.0) as f32;
-                            return [l, t, r, b];
-                        }
-                    }
-                }
-            }
+        if let Some(insets) = read_js_insets("__rswSafeInsets") {
+            return insets;
         }
     }
     [0.0; 4]
+}
+
+/// Returns `[left, top, right, bottom]` safe-area insets for Roblox Play mode
+/// (symmetrical horizontal notch insets and `bottom = 0` on iOS landscape,
+/// matching Roblox's native iOS client and Studio's Device Simulator).
+pub fn play_safe_insets_dp(ppp: f32) -> [f32; 4] {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(insets) = read_js_insets("__rswPlaySafeInsets") {
+            return insets;
+        }
+    }
+    safe_insets_dp(ppp)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_js_insets(fn_name: &str) -> Option<[f32; 4]> {
+    let win = web_sys::window()?;
+    let fn_val = js_sys::Reflect::get(&win, &fn_name.into()).ok()?;
+    let func = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(fn_val).ok()?;
+    let arr_val = func.call0(&wasm_bindgen::JsValue::NULL).ok()?;
+    let arr = js_sys::Array::from(&arr_val);
+    if arr.length() < 4 {
+        return None;
+    }
+    let l = arr.get(0).as_f64().unwrap_or(0.0).max(0.0) as f32;
+    let t = arr.get(1).as_f64().unwrap_or(0.0).max(0.0) as f32;
+    let r = arr.get(2).as_f64().unwrap_or(0.0).max(0.0) as f32;
+    let b = arr.get(3).as_f64().unwrap_or(0.0).max(0.0) as f32;
+    Some([l, t, r, b])
 }
 
 pub fn ime_height_dp(_ppp: f32) -> f32 {

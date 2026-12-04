@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub const SHARE_PREFIX: &str = "RSTUI1:";
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Safety caps enforced during import & sanitization.
 pub const MAX_SHARE_INPUT_BYTES: usize = 64 * 1024;
@@ -93,7 +93,12 @@ pub enum MobileAction {
     DrawerToolbox,
     DrawerTerrain,
     DrawerScripts,
+    DrawerAnim,
     DrawerPlugins,
+    DrawerAssets,
+    DrawerAssistant,
+    DrawerRigs,
+    DrawerProfiler,
     // View / workflow / file
     ManagePlugins,
     ToggleGrid,
@@ -138,7 +143,12 @@ impl MobileAction {
         Self::DrawerToolbox,
         Self::DrawerTerrain,
         Self::DrawerScripts,
+        Self::DrawerAnim,
         Self::DrawerPlugins,
+        Self::DrawerAssets,
+        Self::DrawerAssistant,
+        Self::DrawerRigs,
+        Self::DrawerProfiler,
         Self::ManagePlugins,
         Self::ToggleGrid,
         Self::CustomizeUi,
@@ -182,7 +192,12 @@ impl MobileAction {
             Self::DrawerToolbox => "Toolbox",
             Self::DrawerTerrain => "Terrain",
             Self::DrawerScripts => "Scripts",
+            Self::DrawerAnim => "Animation Editor",
             Self::DrawerPlugins => "Plugins",
+            Self::DrawerAssets => "Asset Manager",
+            Self::DrawerAssistant => "AI Assistant",
+            Self::DrawerRigs => "Rig Builder",
+            Self::DrawerProfiler => "MicroProfiler",
             Self::ManagePlugins => "Manage Plugins",
             Self::ToggleGrid => "Floor Grid",
             Self::CustomizeUi => "Customize UI",
@@ -210,7 +225,12 @@ impl MobileAction {
             Self::DrawerToolbox => "Toolbox",
             Self::DrawerTerrain => "Terrain",
             Self::DrawerScripts => "Scripts",
+            Self::DrawerAnim => "Anim",
             Self::DrawerPlugins => "Plugins",
+            Self::DrawerAssets => "Assets",
+            Self::DrawerAssistant => "AI",
+            Self::DrawerRigs => "Rigs",
+            Self::DrawerProfiler => "Perf",
             Self::ManagePlugins => "Manage",
             Self::ToggleGrid => "Grid",
             Self::CustomizeUi => "Layout",
@@ -255,7 +275,12 @@ impl MobileAction {
             Self::DrawerToolbox => "package",
             Self::DrawerTerrain => "mountain",
             Self::DrawerScripts => "file-code",
+            Self::DrawerAnim => "movie",
             Self::DrawerPlugins => "puzzle",
+            Self::DrawerAssets => "folders",
+            Self::DrawerAssistant => "sparkles",
+            Self::DrawerRigs => "user-plus",
+            Self::DrawerProfiler => "activity",
             Self::ManagePlugins => "plug",
             Self::ToggleGrid => "grid-dots",
             Self::CustomizeUi => "adjustments",
@@ -296,7 +321,12 @@ impl MobileAction {
             | Self::DrawerToolbox
             | Self::DrawerTerrain
             | Self::DrawerScripts
-            | Self::DrawerPlugins => "Panels",
+            | Self::DrawerAnim
+            | Self::DrawerPlugins
+            | Self::DrawerAssets
+            | Self::DrawerAssistant
+            | Self::DrawerRigs
+            | Self::DrawerProfiler => "Panels",
             Self::Focus | Self::ToggleFlyPad | Self::ToggleGrid => "Camera",
             Self::Menu
             | Self::Account
@@ -688,8 +718,12 @@ impl MobileLayoutConfig {
                             MenuItem::Action { action: MobileAction::DrawerToolbox },
                             MenuItem::Action { action: MobileAction::DrawerTerrain },
                             MenuItem::Action { action: MobileAction::DrawerScripts },
-                            #[cfg(not(target_arch = "wasm32"))]
+                            MenuItem::Action { action: MobileAction::DrawerAnim },
                             MenuItem::Action { action: MobileAction::DrawerPlugins },
+                            MenuItem::Action { action: MobileAction::DrawerAssets },
+                            MenuItem::Action { action: MobileAction::DrawerAssistant },
+                            MenuItem::Action { action: MobileAction::DrawerRigs },
+                            MenuItem::Action { action: MobileAction::DrawerProfiler },
                         ],
                     },
                     landscape: WidgetPlacement::new(AnchorH::Right, AnchorV::Top, 8.0, 48.0),
@@ -818,6 +852,12 @@ impl MobileLayoutConfig {
                             MobileAction::DrawerToolbox,
                             MobileAction::DrawerTerrain,
                             MobileAction::DrawerScripts,
+                            MobileAction::DrawerAnim,
+                            MobileAction::DrawerPlugins,
+                            MobileAction::DrawerAssets,
+                            MobileAction::DrawerAssistant,
+                            MobileAction::DrawerRigs,
+                            MobileAction::DrawerProfiler,
                         ],
                     },
                     MenuItem::Action { action: MobileAction::Focus },
@@ -1177,6 +1217,115 @@ impl MobileLayoutConfig {
                 }
             }
         }
+        // v5 -> v6 upgrade: ensure Plugins drawer is present right under Scripts
+        // in the Panels Dock (and Minimal Dropdowns' Panels dropdown) on all platforms
+        // including Web.
+        if saved_version < 6
+            && !self.widgets.iter().any(|w| bar_contains_action(w, MobileAction::DrawerPlugins))
+        {
+            if let Some(drawers) = self.widget_mut("drawers") {
+                if let WidgetKind::Bar { items, .. } = &mut drawers.kind {
+                    if items.len() < MAX_ITEMS_PER_BAR {
+                        let insert_at = items
+                            .iter()
+                            .position(|it| matches!(it, MenuItem::Action { action: MobileAction::DrawerScripts }))
+                            .map(|i| i + 1)
+                            .unwrap_or(items.len());
+                        items.insert(insert_at, MenuItem::Action { action: MobileAction::DrawerPlugins });
+                        changed = true;
+                    }
+                }
+            }
+            for w in &mut self.widgets {
+                if let WidgetKind::Bar { items, .. } = &mut w.kind {
+                    for it in items.iter_mut() {
+                        if let MenuItem::Dropdown { items: ditems, .. } = it {
+                            if !ditems.contains(&MobileAction::DrawerPlugins) {
+                                if let Some(pos) = ditems.iter().position(|a| *a == MobileAction::DrawerScripts) {
+                                    if ditems.len() < MAX_ITEMS_PER_DROPDOWN {
+                                        ditems.insert(pos + 1, MobileAction::DrawerPlugins);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // v6 -> v7 upgrade: populate Row 2 of the Panels Dock (and Minimal Dropdowns'
+        // Panels dropdown) with Animation Editor, Asset Manager, AI Assistant,
+        // Rig Builder, and MicroProfiler so the rotating switcher exposes all tools.
+        if saved_version < 7 {
+            const ROW2: [MobileAction; 6] = [
+                MobileAction::DrawerAnim,
+                MobileAction::DrawerPlugins,
+                MobileAction::DrawerAssets,
+                MobileAction::DrawerAssistant,
+                MobileAction::DrawerRigs,
+                MobileAction::DrawerProfiler,
+            ];
+            let missing: Vec<MobileAction> = ROW2
+                .iter()
+                .copied()
+                .filter(|a| !self.widgets.iter().any(|w| bar_contains_action(w, *a)))
+                .collect();
+            if !missing.is_empty() {
+                if let Some(drawers) = self.widget_mut("drawers") {
+                    if let WidgetKind::Bar { items, .. } = &mut drawers.kind {
+                        // Place DrawerAnim right after DrawerScripts (before Plugins) so
+                        // Row 2 starts cleanly with Anim, Plugins, Assets, AI, Rigs, Perf.
+                        for action in &missing {
+                            if items.len() >= MAX_ITEMS_PER_BAR {
+                                break;
+                            }
+                            if items.iter().any(|it| matches!(it, MenuItem::Action { action: a } if a == action)) {
+                                continue;
+                            }
+                            if *action == MobileAction::DrawerAnim {
+                                let pos = items
+                                    .iter()
+                                    .position(|it| matches!(it, MenuItem::Action { action: MobileAction::DrawerScripts }))
+                                    .map(|i| i + 1)
+                                    .unwrap_or(items.len());
+                                items.insert(pos, MenuItem::Action { action: *action });
+                            } else {
+                                items.push(MenuItem::Action { action: *action });
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+                for w in &mut self.widgets {
+                    if let WidgetKind::Bar { items, .. } = &mut w.kind {
+                        for it in items.iter_mut() {
+                            if let MenuItem::Dropdown { items: ditems, .. } = it {
+                                if ditems.contains(&MobileAction::DrawerScripts) {
+                                    for action in &missing {
+                                        if ditems.len() >= MAX_ITEMS_PER_DROPDOWN {
+                                            break;
+                                        }
+                                        if !ditems.contains(action) {
+                                            if *action == MobileAction::DrawerAnim {
+                                                let pos = ditems
+                                                    .iter()
+                                                    .position(|a| *a == MobileAction::DrawerScripts)
+                                                    .map(|i| i + 1)
+                                                    .unwrap_or(ditems.len());
+                                                ditems.insert(pos, *action);
+                                            } else {
+                                                ditems.push(*action);
+                                            }
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         changed
     }
 
@@ -1476,5 +1625,70 @@ mod tests {
         assert!(legacy.migrate_saved(4));
         let sel_after = legacy.widget("selection_bar").expect("selection_bar");
         assert!(!bar_contains_action(sel_after, MobileAction::DrawerProps));
+    }
+
+    #[test]
+    fn row2_drawers_sit_after_scripts_and_migrate_v5_v6() {
+        let cfg = MobileLayoutConfig::default_ergonomic();
+        let drawers = cfg.widget("drawers").expect("drawers");
+        let WidgetKind::Bar { items, .. } = &drawers.kind else { panic!("expected bar") };
+        let scripts_i = items
+            .iter()
+            .position(|it| matches!(it, MenuItem::Action { action: MobileAction::DrawerScripts }))
+            .expect("scripts");
+        let anim_i = items
+            .iter()
+            .position(|it| matches!(it, MenuItem::Action { action: MobileAction::DrawerAnim }))
+            .expect("anim");
+        let plugins_i = items
+            .iter()
+            .position(|it| matches!(it, MenuItem::Action { action: MobileAction::DrawerPlugins }))
+            .expect("plugins");
+        assert_eq!(anim_i, scripts_i + 1);
+        assert_eq!(plugins_i, scripts_i + 2);
+        assert_eq!(items.len(), 12);
+
+        let min = MobileLayoutConfig::preset_minimal_dropdowns();
+        for act in [
+            MobileAction::DrawerAnim,
+            MobileAction::DrawerPlugins,
+            MobileAction::DrawerAssets,
+            MobileAction::DrawerAssistant,
+            MobileAction::DrawerRigs,
+            MobileAction::DrawerProfiler,
+        ] {
+            assert!(min.widgets.iter().any(|w| bar_contains_action(w, act)), "minimal missing {act:?}");
+        }
+
+        // Simulate a v6 layout that only had the original 7 drawers (up to Plugins).
+        let mut legacy = cfg.clone();
+        if let Some(d) = legacy.widget_mut("drawers") {
+            if let WidgetKind::Bar { items, .. } = &mut d.kind {
+                items.retain(|it| {
+                    !matches!(
+                        it,
+                        MenuItem::Action {
+                            action: MobileAction::DrawerAnim
+                                | MobileAction::DrawerAssets
+                                | MobileAction::DrawerAssistant
+                                | MobileAction::DrawerRigs
+                                | MobileAction::DrawerProfiler
+                        }
+                    )
+                });
+            }
+        }
+        assert!(legacy.migrate_saved(6));
+        let d = legacy.widget("drawers").unwrap();
+        for act in [
+            MobileAction::DrawerAnim,
+            MobileAction::DrawerPlugins,
+            MobileAction::DrawerAssets,
+            MobileAction::DrawerAssistant,
+            MobileAction::DrawerRigs,
+            MobileAction::DrawerProfiler,
+        ] {
+            assert!(bar_contains_action(d, act), "migrated missing {act:?}");
+        }
     }
 }

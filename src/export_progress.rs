@@ -1,12 +1,15 @@
 //! Native editor export jobs. The DOM snapshot preserves instance references;
 //! no live document, VM or GPU state is handed to the worker.
 use std::{cell::RefCell, fs::{self, OpenOptions}, io::{self, Write}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+use egui::{Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Order, RichText, Sense, Shadow, Stroke, Vec2, vec2};
 use rbx_dom_weak::types::Ref;
 use rustudio_core::doc::Document;
+use rustudio_engine::{theme, ti};
 use crate::mesh_export::{MeshExporter, ObjExporter, GltfExporter};
 
 const CANCELLED: &str = "Export cancelled";
 const LONG_JOB: Duration = Duration::from_secs(1);
+const AUTO_DISMISS: Duration = Duration::from_secs(5);
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
@@ -117,8 +120,13 @@ fn roblox(doc: &Document, roots: &[Ref], path: &Path) -> Result<Report, String> 
 }
 
 struct Job {
-    rx: mpsc::Receiver<Event>, cancel: Arc<AtomicBool>, started: Instant,
-    progress: Progress, format: Format, result: Option<Result<(), String>>,
+    rx: mpsc::Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    progress: Progress,
+    format: Format,
+    result: Option<Result<(), String>>,
+    dismiss_elapsed: Duration,
+    last_tick: Option<Instant>,
 }
 #[derive(Default)]
 pub(crate) struct ExportJobs { job: Option<Job> }
@@ -157,7 +165,15 @@ impl ExportJobs {
             let _ = tx.send(Event::Finished(result));
             ctx.request_repaint();
         }).map_err(|e| format!("Unable to start export worker: {e}"))?;
-        self.job = Some(Job { rx, cancel, started: Instant::now(), progress: initial, format, result: None });
+        self.job = Some(Job {
+            rx,
+            cancel,
+            progress: initial,
+            format,
+            result: None,
+            dismiss_elapsed: Duration::ZERO,
+            last_tick: None,
+        });
         Ok(())
     }
     pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Option<Result<(String, usize), String>> {
@@ -169,6 +185,8 @@ impl ExportJobs {
                 Ok(Event::Finished(result)) => {
                     if let Ok(report) = &result { job.progress.detail = report.message.clone(); }
                     job.result = Some(result.as_ref().map(|_| ()).map_err(|e| e.clone()));
+                    job.dismiss_elapsed = Duration::ZERO;
+                    job.last_tick = Some(Instant::now());
                     return Some(result.map(|r| (r.message, r.skipped)));
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -182,45 +200,247 @@ impl ExportJobs {
         ctx.request_repaint_after(LONG_JOB);
         None
     }
-    fn content(job: &Job, ui: &mut egui::Ui) -> bool {
-        let cancelling = job.cancel.load(Ordering::Relaxed);
-        ui.label(egui::RichText::new(format!("{} export", job.format.label())).strong());
-        match &job.result {
-            Some(Ok(())) => { ui.label("Export completed"); ui.label(&job.progress.detail); ui.button("Dismiss").clicked() }
-            Some(Err(e)) => {
-                if e == CANCELLED { ui.label(CANCELLED); }
-                else { ui.colored_label(ui.visuals().error_fg_color, e); }
-                ui.button("Dismiss").clicked()
-            }
-            None => {
-                ui.label(if cancelling { "Cancelling…" } else { &job.progress.label });
-                ui.label(&job.progress.detail);
-                let height = ui.spacing().interact_size.y;
-                let radius = ui.visuals().widgets.inactive.corner_radius;
-                if let Some(f) = job.progress.fraction {
-                    ui.add(egui::ProgressBar::new(f).desired_height(height).corner_radius(radius)
-                        .fill(rustudio_engine::theme::ACCENT).show_percentage());
-                } else {
-                    ui.horizontal(|ui| { ui.add(egui::Spinner::new().size(height)); ui.label("Working…"); });
-                }
-                if ui.add_enabled(!cancelling, egui::Button::new("Cancel")).clicked() { job.cancel.store(true, Ordering::Relaxed); ui.ctx().request_repaint(); }
-                false
-            }
+
+    fn paint_icon(ui: &mut egui::Ui, name: &str, size: f32, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        let has_tabler = ui.ctx().fonts(|f| {
+            f.definitions()
+                .families
+                .contains_key(&egui::FontFamily::Name("tabler".into()))
+        });
+        if has_tabler {
+            ti::paint(ui.painter(), rect, name, color);
+        } else {
+            ui.painter().circle_filled(rect.center(), size * 0.32, color);
         }
     }
-    pub(crate) fn inline_visible(&self) -> bool { self.job.as_ref().is_some_and(|j| j.result.is_some() || j.started.elapsed() < LONG_JOB) }
-    pub(crate) fn inline(&mut self, ui: &mut egui::Ui) {
-        let Some(job) = self.job.as_ref() else { return; };
-        if job.result.is_none() && job.started.elapsed() >= LONG_JOB { return; }
-        ui.separator();
-        if Self::content(job, ui) { self.job = None; }
+
+    fn close_button(ui: &mut egui::Ui) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 4.0, theme::hover_bg());
+        }
+        let col = if resp.hovered() { theme::text() } else { theme::text_dim() };
+        let has_tabler = ui.ctx().fonts(|f| {
+            f.definitions()
+                .families
+                .contains_key(&egui::FontFamily::Name("tabler".into()))
+        });
+        if has_tabler {
+            ti::paint(ui.painter(), rect.shrink(3.5), "x", col);
+        } else {
+            let r = rect.shrink(6.0);
+            let s = Stroke::new(1.5, col);
+            ui.painter().line_segment([r.left_top(), r.right_bottom()], s);
+            ui.painter().line_segment([r.right_top(), r.left_bottom()], s);
+        }
+        resp.on_hover_text("Dismiss").clicked()
     }
+
+    fn card_body(job: &Job, ui: &mut egui::Ui, remaining_frac: Option<f32>) -> bool {
+        let cancelling = job.cancel.load(Ordering::Relaxed);
+        let mut dismiss = false;
+        let (icon_name, accent, title) = match &job.result {
+            Some(Ok(())) => (
+                Some("circle-check"),
+                theme::success(),
+                format!("{} exported", job.format.label()),
+            ),
+            Some(Err(e)) if e == CANCELLED => (
+                Some("circle-x"),
+                theme::text_dim(),
+                CANCELLED.to_string(),
+            ),
+            Some(Err(_)) => (
+                Some("alert-circle"),
+                theme::error(),
+                format!("{} export failed", job.format.label()),
+            ),
+            None => (
+                None,
+                theme::accent(),
+                if cancelling {
+                    "Cancelling export…".to_string()
+                } else {
+                    format!("Exporting {}…", job.format.label())
+                },
+            ),
+        };
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.vertical(|ui| {
+                ui.add_space(1.0);
+                if let Some(icon) = icon_name {
+                    Self::paint_icon(ui, icon, 17.0, accent);
+                } else {
+                    ui.add(egui::Spinner::new().size(15.0).color(accent));
+                }
+            });
+
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).size(12.5).strong().color(theme::text()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if job.result.is_some() {
+                            if Self::close_button(ui) {
+                                dismiss = true;
+                            }
+                        } else if ui
+                            .add_enabled(
+                                !cancelling,
+                                egui::Button::new(RichText::new("Cancel").size(11.0))
+                                    .min_size(vec2(48.0, 20.0)),
+                            )
+                            .clicked()
+                        {
+                            job.cancel.store(true, Ordering::Relaxed);
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+
+                match &job.result {
+                    Some(Ok(())) => {
+                        let detail = job.progress.detail.trim();
+                        if !detail.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(detail).size(11.5).color(theme::text_dim()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(detail);
+                        }
+                    }
+                    Some(Err(e)) if e != CANCELLED => {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(e).size(11.5).color(theme::error()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    Some(Err(_)) => {}
+                    None => {
+                        let sub = if job.progress.detail.is_empty() {
+                            job.progress.label.as_str()
+                        } else {
+                            job.progress.detail.as_str()
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(sub).size(11.5).color(theme::text_dim()))
+                                .truncate(),
+                        )
+                        .on_hover_text(sub);
+                        if let Some(f) = job.progress.fraction {
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::ProgressBar::new(f)
+                                    .desired_height(5.0)
+                                    .corner_radius(3)
+                                    .fill(theme::accent()),
+                            );
+                        }
+                    }
+                }
+            });
+        });
+
+        // Subtle countdown hairline along the bottom for auto-dismissing toasts.
+        if let Some(frac) = remaining_frac {
+            ui.add_space(6.0);
+            let (bar_rect, _) = ui.allocate_exact_size(
+                vec2(ui.available_width().max(1.0), 2.0),
+                Sense::hover(),
+            );
+            let p = ui.painter();
+            p.rect_filled(bar_rect, 1.0, theme::divider().gamma_multiply(0.55));
+            let fill_rect = egui::Rect::from_min_size(
+                bar_rect.min,
+                vec2(bar_rect.width() * frac.clamp(0.0, 1.0), bar_rect.height()),
+            );
+            p.rect_filled(fill_rect, 1.0, accent.gamma_multiply(0.8));
+        }
+
+        dismiss
+    }
+
+    /// Floating bottom-right toast for export progress and completion. Never docks
+    /// or shifts the workspace layout, and auto-dismisses after 5s on success/cancel
+    /// (pausing while hovered). Errors stay visible until explicitly dismissed.
+    pub(crate) fn toast(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.job.as_mut() else { return; };
+        let auto_dismiss = matches!(&job.result, Some(Ok(())))
+            || matches!(&job.result, Some(Err(e)) if e == CANCELLED);
+        let remaining_frac = if auto_dismiss {
+            let rem = AUTO_DISMISS.saturating_sub(job.dismiss_elapsed);
+            Some(rem.as_secs_f32() / AUTO_DISMISS.as_secs_f32())
+        } else {
+            None
+        };
+
+        let border_col = match &job.result {
+            Some(Ok(())) => theme::success().gamma_multiply(0.45),
+            Some(Err(e)) if e != CANCELLED => theme::error().gamma_multiply(0.6),
+            _ => theme::divider(),
+        };
+        let card_w = (ctx.content_rect().width() - 28.0).clamp(220.0, 340.0);
+
+        let mut dismiss = false;
+        let area_resp = egui::Area::new(Id::new("export_progress_toast"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-14.0, -34.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, border_col))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .shadow(Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if theme::is_dark() { 110 } else { 45 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(card_w);
+                        dismiss = Self::card_body(job, ui, remaining_frac);
+                    });
+            });
+
+        let hovered = area_resp.response.hovered() || area_resp.response.contains_pointer();
+        if auto_dismiss {
+            let now = Instant::now();
+            if let Some(prev) = job.last_tick {
+                if !hovered {
+                    job.dismiss_elapsed = job.dismiss_elapsed.saturating_add(now.saturating_duration_since(prev));
+                }
+            }
+            job.last_tick = Some(now);
+            if job.dismiss_elapsed >= AUTO_DISMISS {
+                dismiss = true;
+            } else if !hovered {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+
+        if dismiss {
+            self.job = None;
+        }
+    }
+
     pub(crate) fn modal(&mut self, ctx: &egui::Context, force: bool) {
+        if !force {
+            self.toast(ctx);
+            return;
+        }
         let Some(job) = self.job.as_ref() else { return; };
-        if !force && (job.result.is_some() || job.started.elapsed() < LONG_JOB) { return; }
-        let response = egui::Modal::new(egui::Id::new("export_progress")).show(ctx, |ui| {
-            ui.set_min_width(ui.spacing().slider_width + ui.spacing().interact_size.x);
-            Self::content(job, ui)
+        let response = egui::Modal::new(Id::new("export_progress")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 340.0));
+            Self::card_body(job, ui, None)
         });
         if response.inner { self.job = None; }
     }
@@ -262,5 +482,59 @@ mod tests {
         with_test_reporter(cancel, || assert!(roblox(&doc, &[], &path).is_err()));
         assert_eq!(fs::read(&path).unwrap(), b"existing");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test] fn export_toast_renders_and_auto_dismisses_on_success_only() {
+        let ctx = egui::Context::default();
+        let (_tx, rx) = mpsc::channel();
+        let mut jobs = ExportJobs {
+            job: Some(Job {
+                rx,
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: Progress {
+                    label: "Exported".into(),
+                    fraction: None,
+                    detail: "Saved to '/tmp/noob.rbxm'".into(),
+                },
+                format: Format::Roblox,
+                result: Some(Ok(())),
+                dismiss_elapsed: Duration::from_secs(0),
+                last_tick: None,
+            }),
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            jobs.toast(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(jobs.job.is_some(), "toast stays visible before AUTO_DISMISS");
+
+        jobs.job.as_mut().unwrap().dismiss_elapsed = AUTO_DISMISS;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            jobs.toast(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(jobs.job.is_none(), "success toast auto-dismisses after AUTO_DISMISS");
+
+        let (_tx2, rx2) = mpsc::channel();
+        let mut err_jobs = ExportJobs {
+            job: Some(Job {
+                rx: rx2,
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress: Progress {
+                    label: String::new(),
+                    fraction: None,
+                    detail: String::new(),
+                },
+                format: Format::Roblox,
+                result: Some(Err("Permission denied".into())),
+                dismiss_elapsed: AUTO_DISMISS + Duration::from_secs(10),
+                last_tick: None,
+            }),
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            err_jobs.toast(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(err_jobs.job.is_some(), "error toast stays visible until manually dismissed");
     }
 }

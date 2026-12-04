@@ -830,6 +830,10 @@ pub mod api {
             &self.session.profile
         }
 
+        pub fn who(&self) -> String {
+            self.session.profile.display()
+        }
+
         pub fn user_id(&self) -> u64 {
             self.session.profile.id
         }
@@ -2351,11 +2355,204 @@ pub mod data {
 }
 
 // ---------------------------------------------------------------------------
-// Plugins constants & query encoding (shared with Toolbox)
+// Plugins over the signed-in web session (Manage Plugins, Toolbox, Publish)
 // ---------------------------------------------------------------------------
 
 pub mod plugins {
+    use std::collections::{HashMap, HashSet};
+
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+
+    use super::session::Session;
+    use super::web_http;
+    use crate::Error;
+
+    pub const APIS: &str = "https://apis.roblox.com";
+    pub const PLUGIN_METADATA_URL: &str = "https://apis.roblox.com/studio-user-data-api/plugin-metadata";
+    pub const PLUGIN_INFO_URL: &str = "https://apis.roblox.com/studio-plugin-api/v1/plugins";
+    pub const ITEM_DETAILS_URL: &str = "https://apis.roblox.com/toolbox-service/v1/items/details";
+    pub const PERMISSIONS_URL: &str = "https://apis.roblox.com/studio-user-settings/plugin-permissions/v2/plugins";
+    pub const SEARCH_URL: &str = "https://apis.roblox.com/toolbox-service/v2/assets:search";
     pub const PURCHASE_URL: &str = "https://apis.roblox.com/marketplace-fiat-service/v1/product/purchase";
+    pub const UPLOAD_URL: &str = "https://data.roblox.com/Data/Upload.ashx";
+    pub const USER_AUTH_ASSETS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/assets";
+    pub const USER_AUTH_OPERATIONS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/operations";
+    /// Asset type id of a plugin (Enum.AssetType.Plugin).
+    pub const PLUGIN_ASSET_TYPE: u64 = 38;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Failure {
+        SignedOut,
+        Offline(String),
+        NotOwned,
+        Moderated,
+        NotAPlugin,
+        NotFound,
+        Other(String),
+    }
+
+    impl Failure {
+        pub fn describe(&self) -> String {
+            match self {
+                Failure::SignedOut => "You are signed out. Sign in to install or update plugins.".into(),
+                Failure::Offline(e) => format!("Roblox can't be reached ({e})."),
+                Failure::NotOwned => "This plugin isn't in your inventory. Get it from the Creator Store first.".into(),
+                Failure::Moderated => "This plugin was moderated and can't be installed.".into(),
+                Failure::NotAPlugin => "That asset isn't a plugin.".into(),
+                Failure::NotFound => "No asset with that id.".into(),
+                Failure::Other(e) => e.clone(),
+            }
+        }
+
+        pub fn from_reply(status: u16, body: &str) -> Failure {
+            let lower = body.to_ascii_lowercase();
+            if status == 401 {
+                return Failure::SignedOut;
+            }
+            if status == 429 {
+                return Failure::Other("Roblox is busy (too many requests); try again in a moment.".into());
+            }
+            if lower.contains("moderat") {
+                return Failure::Moderated;
+            }
+            if status == 404 || lower.contains("not found") || lower.contains("does not exist") {
+                return Failure::NotFound;
+            }
+            if status == 403 || lower.contains("not authorized") || lower.contains("permission") {
+                return Failure::NotOwned;
+            }
+            let msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.pointer("/errors/0/message").and_then(|m| m.as_str()).map(str::to_string))
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| body.chars().take(160).collect());
+            Failure::Other(format!("HTTP {status}: {msg}"))
+        }
+    }
+
+    impl From<Failure> for Error {
+        fn from(f: Failure) -> Error {
+            Error(f.describe())
+        }
+    }
+
+    fn http_err(e: Error) -> Failure {
+        Failure::Offline(e.0)
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CloudPlugin {
+        pub plugin_asset_id: u64,
+        #[serde(default)]
+        pub asset_version_id: u64,
+        #[serde(default)]
+        pub latest_version: u64,
+        #[serde(default = "yes")]
+        pub enabled: bool,
+        #[serde(default)]
+        pub moderated: bool,
+        #[serde(default)]
+        pub plugin_name: String,
+        #[serde(default)]
+        pub auto_update_enabled: bool,
+    }
+
+    fn yes() -> bool {
+        true
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct PluginInfo {
+        pub id: u64,
+        pub name: String,
+        pub description: String,
+        pub version_id: u64,
+        pub updated: String,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct ItemDetails {
+        pub id: u64,
+        pub name: String,
+        pub description: String,
+        pub type_id: u64,
+        pub creator_id: u64,
+        pub creator_name: String,
+        pub creator_type: u64,
+        pub updated: String,
+        pub is_free: Option<bool>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct CloudPermission {
+        pub plugin_id: u64,
+        pub kind: String,
+        pub allowed: bool,
+        pub domain: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct SearchHit {
+        pub id: u64,
+        pub name: String,
+        pub description: String,
+        pub creator_name: String,
+        pub verified: bool,
+        pub is_free: bool,
+        pub up_percent: Option<u64>,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct SearchPage {
+        pub hits: Vec<SearchHit>,
+        pub next: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Acquired {
+        Now,
+        AlreadyOwned,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct PublishRequest {
+        pub overwrite: Option<u64>,
+        pub name: String,
+        pub description: String,
+        pub group_id: Option<u64>,
+    }
+
+    impl PublishRequest {
+        pub fn target(&self) -> (&'static str, String) {
+            match self.overwrite {
+                Some(id) => ("PATCH", format!("{USER_AUTH_ASSETS_URL}/{id}")),
+                None => ("POST", USER_AUTH_ASSETS_URL.to_string()),
+            }
+        }
+
+        pub fn request_json(&self, user_id: u64) -> Value {
+            let creator = match self.group_id {
+                Some(g) => serde_json::json!({"groupId": g.to_string()}),
+                None => serde_json::json!({"userId": user_id.to_string()}),
+            };
+            let mut v = serde_json::json!({
+                "assetType": "Plugin",
+                "displayName": self.name,
+                "description": self.description,
+                "creationContext": {"creator": creator, "expectedPrice": 0},
+            });
+            if let Some(id) = self.overwrite {
+                v["assetId"] = serde_json::json!(id.to_string());
+            }
+            v
+        }
+
+        pub fn body(&self, user_id: u64, rbxm: &[u8]) -> (String, Vec<u8>) {
+            web_http::multipart(&self.request_json(user_id), "asset.rbxm", "model/x-rbxm", rbxm)
+        }
+    }
 
     pub fn enc(s: &str) -> String {
         let mut o = String::new();
@@ -2368,5 +2565,354 @@ pub mod plugins {
             }
         }
         o
+    }
+
+    pub fn has_update(installed_version: u64, current_version: u64) -> bool {
+        current_version != 0 && installed_version != current_version
+    }
+
+    pub fn purchase_body(asset_id: u64) -> Value {
+        serde_json::json!({
+            "expectedPrice": {"currencyCode": "USD", "quantity": {"significand": 0, "exponent": 0}},
+            "productKey": {
+                "productNamespace": "PRODUCT_NAMESPACE_CREATOR_MARKETPLACE_ASSET",
+                "productType": "PRODUCT_TYPE_PLUGIN",
+                "productTargetId": asset_id.to_string(),
+            }
+        })
+    }
+
+    pub fn parse_installed(v: &Value) -> Vec<CloudPlugin> {
+        v.get("pluginMetadata")
+            .and_then(|m| m.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| serde_json::from_value(p.clone()).ok())
+            .collect()
+    }
+
+    pub fn parse_plugin_info(v: &Value) -> Vec<PluginInfo> {
+        v.get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some(PluginInfo {
+                    id: p.get("id")?.as_u64()?,
+                    name: p.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                    description: p.get("description").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                    version_id: p.get("versionId").and_then(|n| n.as_u64()).unwrap_or(0),
+                    updated: p.get("updated").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn parse_item_details(v: &Value) -> Vec<ItemDetails> {
+        v.get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let a = e.get("asset")?;
+                let c = e.get("creator");
+                let s = |v: Option<&Value>, k: &str| {
+                    v.and_then(|v| v.get(k))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                let n = |v: Option<&Value>, k: &str| {
+                    v.and_then(|v| v.get(k))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0)
+                };
+                Some(ItemDetails {
+                    id: a.get("id")?.as_u64()?,
+                    name: s(Some(a), "name"),
+                    description: s(Some(a), "description"),
+                    type_id: n(Some(a), "typeId"),
+                    creator_id: n(c, "id"),
+                    creator_name: s(c, "name"),
+                    creator_type: n(c, "type"),
+                    updated: s(Some(a), "updatedUtc"),
+                    is_free: e.pointer("/fiatProduct/isFree").and_then(|f| f.as_bool()),
+                })
+            })
+            .collect()
+    }
+
+    pub fn parse_permissions(v: &Value) -> Vec<CloudPermission> {
+        let mut out = Vec::new();
+        for p in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+            let Some(id) = p.get("pluginId").and_then(|i| i.as_u64()) else {
+                continue;
+            };
+            for r in p.get("permissions").and_then(|d| d.as_array()).into_iter().flatten() {
+                out.push(CloudPermission {
+                    plugin_id: id,
+                    kind: r.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                    allowed: r.get("isAllowed").and_then(|t| t.as_bool()).unwrap_or(false),
+                    domain: r.get("domain").and_then(|t| t.as_str()).map(str::to_string),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn parse_search(v: &Value) -> SearchPage {
+        let hits = v
+            .get("creatorStoreAssets")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let a = e.get("asset")?;
+                let q = e
+                    .pointer("/creatorStoreProduct/purchasePrice/quantity/significand")
+                    .and_then(|x| x.as_i64());
+                Some(SearchHit {
+                    id: a.get("id")?.as_u64()?,
+                    name: a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    description: a.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    creator_name: e.pointer("/creator/name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    verified: e.pointer("/creator/verified").and_then(|x| x.as_bool()).unwrap_or(false),
+                    is_free: q.unwrap_or(0) == 0,
+                    up_percent: e.pointer("/voting/upVotePercent").and_then(|x| x.as_u64()),
+                })
+            })
+            .collect();
+        let next = v
+            .get("nextPageToken")
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_string);
+        SearchPage { hits, next }
+    }
+
+    async fn get_json_async(s: &Session, url: &str) -> std::result::Result<Value, Failure> {
+        let mut wait_ms = 2000u32;
+        let (st, t) = loop {
+            let (st, t) = s.get_text_async(url).await.map_err(http_err)?;
+            if st != 429 || wait_ms > 8000 {
+                break (st, t);
+            }
+            web_http::sleep_ms(wait_ms).await;
+            wait_ms *= 2;
+        };
+        if st != 200 {
+            return Err(Failure::from_reply(st, &t));
+        }
+        serde_json::from_str(&t).map_err(|e| Failure::Other(format!("{url}: {e}")))
+    }
+
+    pub async fn installed_async(s: &Session) -> std::result::Result<Vec<CloudPlugin>, Failure> {
+        let v = get_json_async(s, PLUGIN_METADATA_URL).await?;
+        let mut seen = HashSet::new();
+        Ok(parse_installed(&v)
+            .into_iter()
+            .filter(|p| seen.insert(p.plugin_asset_id))
+            .collect())
+    }
+
+    pub async fn plugin_info_async(
+        s: &Session,
+        ids: &[u64],
+    ) -> std::result::Result<HashMap<u64, PluginInfo>, Failure> {
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(50) {
+            let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+            let v = get_json_async(s, &format!("{PLUGIN_INFO_URL}?pluginIds={list}")).await?;
+            for p in parse_plugin_info(&v) {
+                out.insert(p.id, p);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn item_details_async(
+        s: &Session,
+        ids: &[u64],
+    ) -> std::result::Result<HashMap<u64, ItemDetails>, Failure> {
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(50) {
+            let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+            let v = get_json_async(s, &format!("{ITEM_DETAILS_URL}?assetIds={list}")).await?;
+            for d in parse_item_details(&v) {
+                out.insert(d.id, d);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn permissions_async(s: &Session) -> std::result::Result<Vec<CloudPermission>, Failure> {
+        let mut out = Vec::new();
+        for kind in ["HttpService", "ScriptInjection"] {
+            let mut cursor: Option<String> = None;
+            for _ in 0..200 {
+                let mut url = format!("{PERMISSIONS_URL}?permissionType={kind}");
+                if let Some(c) = &cursor {
+                    url.push_str(&format!("&cursor={}", enc(c)));
+                }
+                let v = get_json_async(s, &url).await?;
+                out.extend(parse_permissions(&v));
+                match v.get("nextCursor").and_then(|c| c.as_str()) {
+                    Some(c) if !c.is_empty() && Some(c) != cursor.as_deref() => cursor = Some(c.to_string()),
+                    _ => break,
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn download_async(
+        s: &Session,
+        asset_id: u64,
+        version_id: Option<u64>,
+    ) -> std::result::Result<Vec<u8>, Failure> {
+        let url = match version_id {
+            Some(v) if v != 0 => format!("https://assetdelivery.roblox.com/v2/assetVersionId/{v}"),
+            _ => format!("https://assetdelivery.roblox.com/v2/assetId/{asset_id}"),
+        };
+        let mut wait_ms = 2000u32;
+        let (st, body) = loop {
+            let (st, body) = s.fetch_bytes_async(&url, true).await.map_err(http_err)?;
+            if st != 429 || wait_ms > 4000 {
+                break (st, body);
+            }
+            web_http::sleep_ms(wait_ms).await;
+            wait_ms *= 2;
+        };
+        // Older versions can be rejected by v2 with 429; v1 redirects (followed by proxy)
+        // directly to the binary/XML model payload.
+        if st != 200 {
+            if let Some(v) = version_id.filter(|v| *v != 0) {
+                let (st1, bytes) = s
+                    .fetch_bytes_async(&format!("https://assetdelivery.roblox.com/v1/asset/?assetversionid={v}"), true)
+                    .await
+                    .map_err(http_err)?;
+                if (200..300).contains(&st1) && !bytes.is_empty() {
+                    let bytes = web_http::maybe_gunzip(bytes).map_err(http_err)?;
+                    if bytes.starts_with(b"<roblox") {
+                        return Ok(bytes);
+                    }
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&body).to_string();
+        let v: Value = serde_json::from_str(&text).map_err(|_| Failure::from_reply(st, &text))?;
+        if let Some(t) = v.get("assetTypeId").and_then(|t| t.as_u64()) {
+            if t != PLUGIN_ASSET_TYPE {
+                return Err(Failure::NotAPlugin);
+            }
+        }
+        let Some(loc) = v.pointer("/locations/0/location").and_then(|l| l.as_str()) else {
+            let msg = v.pointer("/errors/0/message").and_then(|m| m.as_str()).unwrap_or("");
+            let code = v.pointer("/errors/0/code").and_then(|m| m.as_u64()).unwrap_or(st as u64) as u16;
+            return Err(Failure::from_reply(if st == 200 { code } else { st }, msg));
+        };
+        let (st, bytes) = s.fetch_bytes_async(loc, false).await.map_err(http_err)?;
+        if !(200..300).contains(&st) {
+            return Err(Failure::Other(format!("plugin {asset_id}: download returned HTTP {st}")));
+        }
+        web_http::maybe_gunzip(bytes).map_err(http_err)
+    }
+
+    pub async fn search_async(
+        s: &Session,
+        query: &str,
+        page: Option<&str>,
+    ) -> std::result::Result<SearchPage, Failure> {
+        let mut url = format!("{SEARCH_URL}?searchCategoryType=Plugin&maxPageSize=30&query={}", enc(query));
+        if let Some(p) = page {
+            url.push_str(&format!("&pageToken={}", enc(p)));
+        }
+        Ok(parse_search(&get_json_async(s, &url).await?))
+    }
+
+    pub async fn owns_async(
+        s: &Session,
+        user_id: u64,
+        asset_id: u64,
+    ) -> std::result::Result<bool, Failure> {
+        let (st, t) = s
+            .get_text_async(&format!(
+                "https://inventory.roblox.com/v1/users/{user_id}/items/Asset/{asset_id}/is-owned"
+            ))
+            .await
+            .map_err(http_err)?;
+        match st {
+            200 => Ok(t.trim() == "true"),
+            _ => Err(Failure::from_reply(st, &t)),
+        }
+    }
+
+    pub async fn acquire_free_async(
+        s: &Session,
+        asset_id: u64,
+    ) -> std::result::Result<Acquired, Failure> {
+        let d = item_details_async(s, &[asset_id]).await?;
+        let Some(item) = d.get(&asset_id) else {
+            return Err(Failure::NotFound);
+        };
+        if item.type_id != PLUGIN_ASSET_TYPE {
+            return Err(Failure::NotAPlugin);
+        }
+        if item.is_free != Some(true) {
+            return Err(Failure::Other(
+                "This plugin isn't free; buy it on the Creator Store website.".into(),
+            ));
+        }
+        let body = purchase_body(asset_id).to_string();
+        let (st, t) = s
+            .post_csrf_async(PURCHASE_URL, "application/json", body.as_bytes(), &[])
+            .await
+            .map_err(http_err)?;
+        let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+        let status = v
+            .get("purchaseTransactionStatus")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        match (st, status) {
+            (_, "PURCHASE_TRANSACTION_STATUS_SUCCESS") => Ok(Acquired::Now),
+            (_, "PURCHASE_TRANSACTION_STATUS_ALREADY_OWNED") => Ok(Acquired::AlreadyOwned),
+            (200, _) if v.get("purchased").and_then(|p| p.as_bool()) == Some(true) => Ok(Acquired::Now),
+            (_, s2) if !s2.is_empty() => Err(Failure::Other(format!("Purchase refused: {s2}"))),
+            _ => Err(Failure::from_reply(st, &t)),
+        }
+    }
+
+    pub async fn publish_async(
+        s: &Session,
+        req: &PublishRequest,
+        rbxm: &[u8],
+    ) -> std::result::Result<u64, Failure> {
+        if req.name.trim().is_empty() {
+            return Err(Failure::Other("A plugin needs a name.".into()));
+        }
+        let (method, url) = req.target();
+        let (ct, body) = req.body(s.profile.id, rbxm);
+        let (st, t) = s.send_csrf_async(method, &url, &ct, &body).await.map_err(http_err)?;
+        if !(200..300).contains(&st) {
+            return Err(Failure::from_reply(st, &t));
+        }
+        let op = web_http::wait_for_operation_async(
+            &t,
+            USER_AUTH_OPERATIONS_URL,
+            &s.cookie_value(),
+            "plugin upload",
+        )
+        .await
+        .map_err(|e| Failure::Other(e.0))?;
+        let id = op
+            .pointer("/response/assetId")
+            .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64()))
+            .or(req.overwrite);
+        id.ok_or_else(|| {
+            Failure::Other(format!(
+                "upload finished without an asset id: {}",
+                op.to_string().chars().take(200).collect::<String>()
+            ))
+        })
     }
 }

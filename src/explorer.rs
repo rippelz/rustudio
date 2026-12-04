@@ -17,7 +17,17 @@ use crate::icons;
 use rustudio_engine::theme;
 
 const ROW_H: f32 = 20.0;
+const MOBILE_ROW_H: f32 = 28.0;
 const INDENT: f32 = 14.0;
+
+#[inline]
+fn explorer_row_h() -> f32 {
+    if rustudio_core::rustudio_settings::mobile_ui() {
+        MOBILE_ROW_H
+    } else {
+        ROW_H
+    }
+}
 /// Hovering a collapsed row this long while dragging expands it.
 const AUTO_EXPAND_S: f32 = 0.6;
 /// Dragging within this many points of the list's top or bottom scrolls it.
@@ -37,6 +47,8 @@ struct DragSelect {
 pub struct ExplorerState {
     pub expanded: HashSet<Ref>,
     pub renaming: Option<(Ref, String)>,
+    /// Select the entire name on the first frame the rename TextEdit is drawn.
+    rename_select_all: bool,
     /// Frames after starting a rename during which focus-loss/outside-press
     /// checks are suppressed so touch buttons don't immediately commit/cancel.
     rename_grace: u8,
@@ -121,6 +133,76 @@ impl ExplorerState {
             self.expanded.insert(p);
             cur = doc.dom.get_by_ref(p).map(|i| i.parent());
         }
+    }
+
+    /// Starts an inline rename of `r`, expanding its ancestors, scrolling it
+    /// into view, and marking the rename field to focus + select all text.
+    pub fn start_rename(&mut self, doc: &Document, r: Ref) -> bool {
+        let Some(name) = doc.dom.get_by_ref(r).map(|i| i.name.clone()) else {
+            return false;
+        };
+        self.expand_ancestors(doc, r);
+        self.renaming = Some((r, name));
+        self.rename_select_all = true;
+        self.rename_grace = if rustudio_core::rustudio_settings::mobile_ui() { 8 } else { 2 };
+        self.scroll_to = Some(r);
+        true
+    }
+}
+
+enum RenameOutcome {
+    Editing,
+    Cancelled,
+    Committed(String),
+}
+
+fn explorer_rename_edit(state: &mut ExplorerState, ui: &mut egui::Ui, r: Ref, edit_rect: Rect) -> RenameOutcome {
+    let edit_id = egui::Id::new(("explorer_rename_edit", r));
+    let mut text = state.renaming.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+    if state.rename_select_all {
+        ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        )));
+        st.store(ui.ctx(), edit_id);
+        state.rename_select_all = false;
+    }
+    let edit = ui.put(
+        edit_rect,
+        egui::TextEdit::singleline(&mut text)
+            .id(edit_id)
+            .margin(Vec2::new(2.0, 0.0)),
+    );
+    let grace = state.rename_grace > 0;
+    if grace {
+        state.rename_grace -= 1;
+    }
+    // A press anywhere else (the 3D view included, which egui's focus
+    // never sees) ends the rename and keeps the new name, as in Studio.
+    let clicked_out = !grace
+        && ui.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.contains(p))
+        });
+    if grace || edit.clicked() {
+        edit.request_focus();
+    }
+    if edit.clicked() {
+        crate::android_bridge::show_keyboard_now();
+    }
+    let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    if esc {
+        state.renaming = None;
+        state.rename_select_all = false;
+        ui.ctx().memory_mut(|m| m.surrender_focus(edit_id));
+        RenameOutcome::Cancelled
+    } else if enter || (!grace && (edit.lost_focus() || clicked_out)) {
+        state.rename_select_all = false;
+        RenameOutcome::Committed(text)
+    } else {
+        state.renaming = Some((r, text));
+        RenameOutcome::Editing
     }
 }
 
@@ -232,7 +314,7 @@ impl Editor {
             use rustudio_engine::runtime::Side;
             let mut pick = showing;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("View").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("View").small().color(theme::text_dim()));
                 let r = ui
                     .selectable_value(&mut pick, Side::Server, "Server")
                     .on_hover_text("The server's DataModel: Scripts, ServerStorage, physics");
@@ -267,18 +349,29 @@ impl Editor {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 icons::paint_class_icon(ui.painter(), ir, &class);
                 let edit_w = (ui.available_width() - 56.0).max(80.0);
+                let edit_id = egui::Id::new(("explorer_mob_rename_edit", rr));
+                if self.explorer.rename_select_all {
+                    ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+                    let mut st = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(text.chars().count()),
+                    )));
+                    st.store(ui.ctx(), edit_id);
+                    self.explorer.rename_select_all = false;
+                }
                 let edit = ui.add_sized(
                     [edit_w, 26.0],
                     egui::TextEdit::singleline(&mut text)
-                        .id(egui::Id::new(("explorer_mob_rename_edit", rr)))
+                        .id(edit_id)
                         .hint_text("Rename…"),
                 );
                 let (ok_r, ok_resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                ui.painter().rect_filled(ok_r, 5.0, theme::ACCENT);
+                ui.painter().rect_filled(ok_r, 5.0, theme::accent());
                 rustudio_engine::ti::paint(ui.painter(), ok_r.shrink(4.0), "check", Color32::WHITE);
                 let (no_r, no_resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                 ui.painter().rect_filled(no_r, 5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
-                rustudio_engine::ti::paint(ui.painter(), no_r.shrink(4.0), "x", theme::TEXT);
+                rustudio_engine::ti::paint(ui.painter(), no_r.shrink(4.0), "x", theme::text());
 
                 bar_rect = edit.rect.union(ok_r).union(no_r);
                 let grace = self.explorer.rename_grace > 0;
@@ -312,9 +405,12 @@ impl Editor {
             });
             if cancel {
                 self.explorer.renaming = None;
+                self.explorer.rename_select_all = false;
+                ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::new(("explorer_mob_rename_edit", rr))));
                 crate::android_bridge::hide_keyboard_now();
             } else if commit {
                 self.explorer.renaming = None;
+                self.explorer.rename_select_all = false;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     self.game.doc.rename(rr, trimmed);
@@ -339,7 +435,7 @@ impl Editor {
                     );
                     let x = ui.interact(x_rect, egui::Id::new("explorer_search_clear"), Sense::click());
                     let x = x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear search");
-                    let col = if x.hovered() { Color32::WHITE } else { theme::TEXT_DIM };
+                    let col = if x.hovered() { Color32::WHITE } else { theme::text_dim() };
                     rustudio_engine::ti::paint(ui.painter(), x_rect, "x", col);
                     self.ui_rects.insert("explorer.search_clear", x_rect);
                     if x.clicked() {
@@ -417,12 +513,13 @@ impl Editor {
                 mouse_wheel: true,
             });
         }
+        let row_h = explorer_row_h();
         if let Some(target) = self.explorer.scroll_to.take() {
             if let Some(idx) = rows.iter().position(|(r, _)| *r == target) {
                 let view_h = if self.explorer.view_h > 0.0 { self.explorer.view_h } else { ui.available_height() };
                 let cur = self.explorer.offset;
-                let y = idx as f32 * ROW_H;
-                if y < cur || y + ROW_H > cur + view_h {
+                let y = idx as f32 * row_h;
+                if y < cur || y + row_h > cur + view_h {
                     scroll = scroll.vertical_scroll_offset((y - view_h * 0.4).max(0.0));
                 }
             }
@@ -430,7 +527,7 @@ impl Editor {
         let mut actions: Vec<RowAction> = Vec::new();
         let mut drawn: Vec<(Ref, Rect)> = Vec::new();
         self.explorer.plus_rect = None;
-        let out = scroll.show_rows(ui, ROW_H, rows.len(), |ui, range| {
+        let out = scroll.show_rows(ui, row_h, rows.len(), |ui, range| {
             // Dragging near the top or bottom edge scrolls the list.
             if dragging {
                 let clip = ui.clip_rect();
@@ -448,7 +545,7 @@ impl Editor {
                 let (r, depth) = rows[i];
                 let top = ui.cursor().min.y;
                 self.explorer_row(ui, r, depth, &mut actions);
-                drawn.push((r, Rect::from_min_max(egui::pos2(ui.min_rect().min.x, top), egui::pos2(ui.max_rect().max.x, top + ROW_H))));
+                drawn.push((r, Rect::from_min_max(egui::pos2(ui.min_rect().min.x, top), egui::pos2(ui.max_rect().max.x, top + row_h))));
                 self.hud.explorer_rows += 1;
             }
             // Space below the rows accepts drops onto the default parent.
@@ -485,12 +582,13 @@ impl Editor {
                     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("explorer_drag_badge"));
                     let p = ui.ctx().layer_painter(layer);
                     let font = egui::FontId::proportional(12.0);
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(badge_text, font, Color32::WHITE));
+                    let fg = theme::text();
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(badge_text, font, fg));
                     let size = galley.size() + Vec2::new(14.0, 8.0);
                     let pill = Rect::from_center_size(pos - Vec2::new(0.0, 26.0), size);
-                    p.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(30, 34, 42, 235));
-                    p.rect_stroke(pill, 6.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-                    p.galley(pill.min + Vec2::new(7.0, 4.0), galley, Color32::WHITE);
+                    p.rect_filled(pill, 6.0, theme::panel_dark().gamma_multiply(0.95));
+                    p.rect_stroke(pill, 6.0, Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
+                    p.galley(pill.min + Vec2::new(7.0, 4.0), galley, fg);
                 }
             }
         } else {
@@ -605,6 +703,15 @@ impl Editor {
             }
             self.apply_row_action(a, &rows);
         }
+        if self.explorer.rename_select_all {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(crate) fn start_explorer_rename(&mut self, r: Ref) {
+        if self.explorer.start_rename(&self.game.doc, r) {
+            crate::android_bridge::show_keyboard_now();
+        }
     }
 
     /// Arrow keys: Up / Down move the selection (Shift extends it), Left
@@ -692,12 +799,14 @@ impl Editor {
         let selected = self.game.doc.selection.contains(&r);
         let expanded = self.explorer.expanded.contains(&r) || self.explorer.forced_open.contains(&r);
 
-        let row_sense = if rustudio_core::rustudio_settings::mobile_ui() {
+        let mobile = rustudio_core::rustudio_settings::mobile_ui();
+        let row_h = if mobile { MOBILE_ROW_H } else { ROW_H };
+        let row_sense = if mobile {
             Sense::click()
         } else {
             Sense::click_and_drag()
         };
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), row_sense);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), row_sense);
         let painter = ui.painter_at(rect);
         // Drag over this row: above / into / below by the pointer's height.
         let drag_pos = ui.ctx().pointer_hover_pos().or_else(|| ui.ctx().pointer_interact_pos());
@@ -718,9 +827,9 @@ impl Editor {
             }
         });
         if selected {
-            painter.rect_filled(rect, 0.0, theme::SELECT_BG);
+            painter.rect_filled(rect, 0.0, theme::select_bg());
         } else if resp.hovered() || drop.is_some() {
-            painter.rect_filled(rect, 0.0, theme::HOVER_BG);
+            painter.rect_filled(rect, 0.0, theme::hover_bg());
         }
         // Team Create remote collaborator selection highlight in Explorer.
         if let Some((peer_name, peer_col)) = self.live_peer_selecting(r) {
@@ -745,17 +854,17 @@ impl Editor {
             && self.live_script_has_draft(r) == Some(true)
         {
             let dot = Pos2::new(rect.max.x - 10.0, rect.center().y);
-            painter.circle_filled(dot, 3.0, theme::ACCENT);
+            painter.circle_filled(dot, 3.0, theme::accent());
         }
         let x0 = rect.min.x + 4.0 + depth as f32 * INDENT;
         match drop {
             Some(Drop::Into) => {
-                painter.rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                painter.rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, theme::accent()), egui::StrokeKind::Inside);
             }
             Some(d) => {
                 let y = if d == Drop::Above { rect.min.y + 1.0 } else { rect.max.y - 1.0 };
-                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x - 4.0, y)], Stroke::new(2.0, theme::ACCENT));
-                painter.circle_filled(Pos2::new(x0, y), 3.0, theme::ACCENT);
+                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x - 4.0, y)], Stroke::new(2.0, theme::accent()));
+                painter.circle_filled(Pos2::new(x0, y), 3.0, theme::accent());
             }
             None => {}
         }
@@ -771,20 +880,31 @@ impl Editor {
                 _ => self.explorer.drag_hover = Some((r, Instant::now())),
             }
         }
-        let tri_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
+        let tri_rect = if mobile {
+            Rect::from_center_size(Pos2::new(x0 + 10.0, rect.center().y), Vec2::splat(16.0))
+        } else {
+            Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0))
+        };
+        let tri_hit_rect = if mobile {
+            Rect::from_min_max(
+                Pos2::new((x0 - 10.0).max(rect.min.x), rect.min.y),
+                Pos2::new(x0 + 28.0, rect.max.y),
+            )
+        } else {
+            tri_rect.expand(3.0)
+        };
         if has_children {
             let glyph = if expanded { "caret-down-filled" } else { "caret-right-filled" };
-            rustudio_engine::ti::paint(&painter, tri_rect, glyph, theme::TEXT_DIM);
+            rustudio_engine::ti::paint(&painter, tri_rect, glyph, theme::text_dim());
         }
         let is_starter_gui = class == "StarterGui";
         let sg_ref = self.game.doc.find_child(self.game.doc.dom.root_ref(), "StarterGui");
         let gui_hidden = !self.starter_gui_shown()
             && sg_ref.is_some_and(|sg| r == sg || self.game.doc.is_ancestor(sg, r));
-        let icon_rect = Rect::from_center_size(Pos2::new(x0 + 22.0, rect.center().y), Vec2::splat(16.0));
-        if !icons::paint_part_icon(&painter, icon_rect, &class, shape) {
-            icons::paint_class_icon(&painter, icon_rect, &class);
-        }
-        let text_pos = Pos2::new(x0 + 34.0, rect.center().y);
+        let icon_x = if mobile { x0 + 30.0 } else { x0 + 22.0 };
+        let icon_rect = Rect::from_center_size(Pos2::new(icon_x, rect.center().y), Vec2::splat(16.0));
+        icons::paint_instance_icon(&painter, icon_rect, &class, shape);
+        let text_pos = Pos2::new(if mobile { x0 + 42.0 } else { x0 + 34.0 }, rect.center().y);
         // StarterGui eye toggle (ShowDevelopmentGui): toggles edit-mode UI
         // visibility on StarterGui (Studio's UI visibility toggle and the
         // Explorer's dimmed StarterGui rows).
@@ -795,15 +915,15 @@ impl Editor {
             let e = ui.interact(er, egui::Id::new(("explorer_gui_eye", r)), Sense::click());
             let shown = self.starter_gui_shown();
             if e.hovered() {
-                painter.rect_filled(er.expand(1.0), 3.0, theme::ACTIVE_TAB);
+                painter.rect_filled(er.expand(1.0), 3.0, theme::active_tab());
             }
             let glyph = if shown { "eye" } else { "eye-off" };
             let col = if e.hovered() {
-                Color32::WHITE
+                if theme::is_dark() { theme::selection_text() } else { theme::text() }
             } else if shown {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             rustudio_engine::ti::paint(&painter, er, glyph, col);
             e.on_hover_text("Toggle UI Visibility (ShowDevelopmentGui)")
@@ -811,9 +931,8 @@ impl Editor {
         // The "+" just right of the name while the row is hovered (Studio's quick insert),
         // or right-aligned touch quick actions (+, Rename, Delete) on the selected row in Mobile UI.
         let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
-        let mobile = rustudio_core::rustudio_settings::mobile_ui();
         let label = if name.is_empty() { format!("({class})") } else { name.clone() };
-        let name_w = ui.fonts_mut(|f| f.layout_no_wrap(label, egui::FontId::proportional(13.0), theme::TEXT).size().x);
+        let name_w = ui.fonts_mut(|f| f.layout_no_wrap(label, egui::FontId::proportional(13.0), theme::text()).size().x);
         let right_pad = if is_starter_gui { 28.0 } else { 10.0 };
         let mut mob_rename = None;
         let mut mob_delete = None;
@@ -847,7 +966,7 @@ impl Editor {
                 let gr = Rect::from_center_size(Pos2::new(rx, rect.center().y), Vec2::new(20.0, 18.0));
                 let g = ui.interact(gr, egui::Id::new(("explorer_mob_drag", r)), Sense::drag());
                 let fill = if g.dragged() {
-                    theme::ACCENT
+                    theme::accent()
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 36)
                 };
@@ -856,48 +975,32 @@ impl Editor {
                 mob_drag = Some(g);
             }
             Some(p)
-        } else {
+        } else if !renaming {
             let plus_x = (text_pos.x + name_w + 6.0 + 8.0).min(rect.max.x - right_pad);
             let plus_rect = Rect::from_center_size(Pos2::new(plus_x, rect.center().y), Vec2::splat(16.0));
             let row_hot = ui.rect_contains_pointer(rect) && !egui::DragAndDrop::has_any_payload(ui.ctx());
             let plus = row_hot.then(|| ui.interact(plus_rect, egui::Id::new(("explorer_plus", r)), Sense::click()));
             if let Some(p) = &plus {
                 if p.hovered() {
-                    painter.rect_filled(plus_rect.expand(1.0), 3.0, theme::ACTIVE_TAB);
+                    painter.rect_filled(plus_rect.expand(1.0), 3.0, theme::active_tab());
                 }
-                rustudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { Color32::WHITE } else { theme::TEXT });
+                let plus_col = if p.hovered() && theme::is_dark() {
+                    theme::selection_text()
+                } else {
+                    theme::text()
+                };
+                rustudio_engine::ti::paint(&painter, plus_rect, "plus", plus_col);
                 self.explorer.plus_rect = Some((r, plus_rect));
             }
             plus
+        } else {
+            None
         };
 
         if renaming && !mobile {
             let edit_rect = Rect::from_min_max(Pos2::new(text_pos.x, rect.min.y + 1.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 1.0));
-            let mut text = self.explorer.renaming.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-            let edit = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).margin(Vec2::new(2.0, 0.0)));
-            let grace = self.explorer.rename_grace > 0;
-            if grace {
-                self.explorer.rename_grace -= 1;
-            }
-            // A press anywhere else (the 3D view included, which egui's focus
-            // never sees) ends the rename and keeps the new name, as in Studio.
-            let clicked_out = !grace
-                && ui.input(|i| {
-                    i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.contains(p))
-                });
-            if grace || edit.clicked() {
-                edit.request_focus();
-            }
-            if edit.clicked() {
-                crate::android_bridge::show_keyboard_now();
-            }
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            if esc {
-                self.explorer.renaming = None;
-            } else if enter || (!grace && (edit.lost_focus() || clicked_out)) {
+            if let RenameOutcome::Committed(text) = explorer_rename_edit(&mut self.explorer, ui, r, edit_rect) {
                 actions.push(RowAction::Rename(r, text));
-            } else {
-                self.explorer.renaming = Some((r, text));
             }
         } else {
             // Studio ExplorerPlugin (IsGuiShown + getIsIconEnabled): dim StarterGui
@@ -905,12 +1008,81 @@ impl Editor {
             let color = if selected {
                 Color32::WHITE
             } else if gui_hidden {
-                theme::TEXT_DIM
+                theme::text_dim()
             } else {
-                theme::TEXT
+                theme::text()
             };
-            let (label, col) = if name.is_empty() { (format!("({class})"), theme::TEXT_DIM) } else { (name.clone(), color) };
+            let (label, col) = if name.is_empty() { (format!("({class})"), theme::text_dim()) } else { (name.clone(), color) };
             painter.text(text_pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), col);
+
+            // Right-aligned programmable addon row badges (Milestone 4).
+            if !(mobile && selected) {
+                let badges = self
+                    .ui
+                    .addon_host
+                    .explorer_badges_for(&crate::addons::doc_bridge::ref_id(r));
+                if !badges.is_empty() {
+                    let min_x = text_pos.x + name_w + if plus.is_some() { 26.0 } else { 8.0 };
+                    let mut right_x = rect.max.x - if is_starter_gui { 28.0 } else { 6.0 };
+                    let font = egui::FontId::proportional(10.0);
+                    for (bi, badge) in badges.iter().rev().enumerate() {
+                        let fg = if selected {
+                            Color32::WHITE
+                        } else {
+                            badge.color.unwrap_or_else(theme::text_dim)
+                        };
+                        let galley = ui.fonts_mut(|f| {
+                            f.layout_no_wrap(badge.text.clone(), font.clone(), fg)
+                        });
+                        let pill_w = galley.size().x + 10.0;
+                        let pill_h = 14.0_f32.min(rect.height() - 4.0).max(10.0);
+                        if right_x - pill_w < min_x {
+                            break;
+                        }
+                        let pill_rect = Rect::from_min_max(
+                            Pos2::new(right_x - pill_w, rect.center().y - pill_h * 0.5),
+                            Pos2::new(right_x, rect.center().y + pill_h * 0.5),
+                        );
+                        let bg = if selected {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+                        } else if let Some(c) = badge.color {
+                            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 32)
+                        } else {
+                            theme::active_tab()
+                        };
+                        let border = if selected {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 80)
+                        } else if let Some(c) = badge.color {
+                            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
+                        } else {
+                            theme::divider()
+                        };
+                        painter.rect_filled(pill_rect, 3.0, bg);
+                        painter.rect_stroke(
+                            pill_rect,
+                            3.0,
+                            egui::Stroke::new(0.75, border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let text_origin = Pos2::new(
+                            pill_rect.min.x + 5.0,
+                            pill_rect.center().y - galley.size().y * 0.5,
+                        );
+                        painter.galley(text_origin, galley, fg);
+                        if let Some(tip) = &badge.tooltip {
+                            if ui.rect_contains_pointer(pill_rect) {
+                                ui.interact(
+                                    pill_rect,
+                                    egui::Id::new(("exp_badge", r, bi)),
+                                    Sense::hover(),
+                                )
+                                .on_hover_text(tip);
+                            }
+                        }
+                        right_x = pill_rect.min.x - 4.0;
+                    }
+                }
+            }
         }
 
         // Interaction.
@@ -932,12 +1104,12 @@ impl Editor {
             return;
         }
         if resp.clicked() {
-            let on_tri = has_children && resp.interact_pointer_pos().is_some_and(|p| tri_rect.expand(3.0).contains(p));
+            let on_tri = has_children && resp.interact_pointer_pos().is_some_and(|p| tri_hit_rect.contains(p));
             if on_tri {
                 actions.push(RowAction::Toggle(r));
             } else {
                 let m = ui.input(|i| i.modifiers);
-                let toggle = m.command || (rustudio_core::rustudio_settings::mobile_ui() && self.explorer.multi_select);
+                let toggle = m.command || (mobile && self.explorer.multi_select);
                 actions.push(RowAction::Click(r, toggle, m.shift));
             }
         }
@@ -965,7 +1137,7 @@ impl Editor {
         }
         // A Toolbox card dropped on this row: inserted into it.
         if resp.dnd_hover_payload::<crate::toolbox::ui::ToolboxDrag>().is_some() {
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, rustudio_engine::theme::SELECT), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, rustudio_engine::theme::select()), egui::StrokeKind::Inside);
         }
         // (egui's dnd_release_payload takes whatever payload there is, of
         // any type: ask only for the kind being carried, or an Explorer drag
@@ -991,7 +1163,7 @@ impl Editor {
             }
         }
         let script = matches!(class.as_str(), "Script" | "LocalScript" | "ModuleScript");
-        let can_paste = self.clipboard.is_some();
+        let can_paste = self.has_paste_data();
         resp.context_menu(|ui| {
             ui.set_min_width(200.0);
             if !selected {
@@ -1133,6 +1305,43 @@ impl Editor {
                     ui.close();
                 }
             }
+            let eff_sel: Vec<Ref> = if selected {
+                self.game.doc.selection.clone()
+            } else {
+                vec![r]
+            };
+            let addon_actions = self
+                .ui
+                .addon_host
+                .explorer_context_actions_for(&class, eff_sel.len());
+            if !addon_actions.is_empty() {
+                ui.separator();
+                if addon_actions.len() <= 3 {
+                    for act in addon_actions {
+                        if item(ui, &act.title, true) {
+                            actions.push(RowAction::AddonContextAction(
+                                act.full_id,
+                                r,
+                                eff_sel.clone(),
+                            ));
+                            ui.close();
+                        }
+                    }
+                } else {
+                    ui.menu_button("Addons", |ui| {
+                        for act in addon_actions {
+                            if item(ui, &act.title, true) {
+                                actions.push(RowAction::AddonContextAction(
+                                    act.full_id,
+                                    r,
+                                    eff_sel.clone(),
+                                ));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            }
             ui.separator();
             if item(ui, "Help", true) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
@@ -1211,14 +1420,11 @@ impl Editor {
                 self.game.doc.selection.clear();
             }
             RowAction::StartRename(r) => {
-                let name = self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
-                self.explorer.renaming = Some((r, name));
-                self.explorer.rename_grace = 8;
-                self.explorer.scroll_to = Some(r);
-                crate::android_bridge::show_keyboard_now();
+                self.start_explorer_rename(r);
             }
             RowAction::Rename(r, name) => {
                 self.explorer.renaming = None;
+                self.explorer.rename_select_all = false;
                 let name = name.trim();
                 if !name.is_empty() {
                     self.game.doc.rename(r, name);
@@ -1273,6 +1479,17 @@ impl Editor {
                 let next = !self.starter_gui_shown();
                 self.set_starter_gui_shown(next);
             }
+            RowAction::AddonContextAction(full_id, target, sel_refs) => {
+                let target_id = crate::addons::doc_bridge::ref_id(target);
+                let sel_ids: Vec<String> = sel_refs
+                    .into_iter()
+                    .map(crate::addons::doc_bridge::ref_id)
+                    .collect();
+                self.ui
+                    .addon_host
+                    .invoke_explorer_context_action(&full_id, &target_id, &sel_ids);
+                self.apply_addon_doc_commands();
+            }
         }
     }
 }
@@ -1297,6 +1514,7 @@ enum RowAction {
     SelectChildren(Ref),
     OpenScript(Ref),
     ToggleShowDevelopmentGui,
+    AddonContextAction(String, Ref, Vec<Ref>),
 }
 
 #[cfg(test)]
@@ -1323,5 +1541,58 @@ mod tests {
         st.filter.clear();
         st.expand_ancestors(&doc, hit);
         assert!(flatten(&doc, &st).0.iter().any(|r| r.0 == hit));
+    }
+
+    #[test]
+    fn f2_rename_focuses_and_selects_all() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let part = doc.insert(ws, InstanceBuilder::new("Part").with_name("Baseplate"));
+        let mut st = ExplorerState::default();
+        assert!(st.start_rename(&doc, part));
+        assert!(st.expanded.contains(&ws));
+        assert_eq!(st.scroll_to, Some(part));
+
+        let ctx = egui::Context::default();
+        let edit_id = egui::Id::new(("explorer_rename_edit", part));
+        let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(160.0, 18.0));
+
+        // Frame 1: starting rename immediately focuses the TextEdit and highlights the entire name.
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(matches!(explorer_rename_edit(&mut st, ui, part, rect), RenameOutcome::Editing));
+        })
+        .textures_delta
+        .clear();
+        assert!(ctx.memory(|m| m.has_focus(edit_id)), "rename TextEdit must be focused");
+        let range = egui::text_edit::TextEditState::load(&ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .expect("rename TextEdit must have a cursor range");
+        let sorted = range.as_sorted_char_range();
+        assert_eq!(
+            (usize::from(sorted.start), usize::from(sorted.end)),
+            (0, "Baseplate".chars().count()),
+            "entire instance name must be highlighted"
+        );
+
+        // Frame 2: typing replaces the highlighted name, Enter commits it.
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Text("Floor".into()));
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut outcome = RenameOutcome::Editing;
+        ctx.run_ui(input, |ui| {
+            outcome = explorer_rename_edit(&mut st, ui, part, rect);
+        })
+        .textures_delta
+        .clear();
+        match outcome {
+            RenameOutcome::Committed(name) => assert_eq!(name, "Floor"),
+            _ => panic!("expected rename commit"),
+        }
     }
 }

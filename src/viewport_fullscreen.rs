@@ -204,6 +204,8 @@ impl Editor {
             }
         });
         egui::Popup::close_all(ctx);
+        self.ui.viewport_menu_pos = None;
+        self.ui.viewport_menu_rect = None;
         self.game.fullscreen = true;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         ctx.request_repaint();
@@ -283,13 +285,13 @@ impl Editor {
         }
         // Painted only, so it cannot take game mouse/keyboard input.
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("viewport_fullscreen_hint")));
-        let text = painter.layout_no_wrap("F11 to exit fullscreen".into(), egui::FontId::proportional(14.0), theme::TEXT);
+        let text = painter.layout_no_wrap("F11 to exit fullscreen".into(), egui::FontId::proportional(14.0), theme::text());
         let rect = egui::Rect::from_center_size(
             egui::pos2(ctx.content_rect().center().x, ctx.content_rect().top() + 30.0),
             text.size() + egui::vec2(24.0, 12.0),
         );
-        painter.rect_filled(rect, 6.0, theme::PANEL_DARK);
-        painter.galley(rect.center() - text.size() * 0.5, text, theme::TEXT);
+        painter.rect_filled(rect, 6.0, theme::panel_dark());
+        painter.galley(rect.center() - text.size() * 0.5, text, theme::text());
         ctx.request_repaint_after(HINT_TIME.saturating_sub(elapsed));
     }
 }

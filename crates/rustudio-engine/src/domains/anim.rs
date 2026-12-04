@@ -947,6 +947,100 @@ print("anim-pass")
     }
 
     #[test]
+    fn disabled_duplicate_motor_never_steals_walk_channel() {
+        run(r#"
+local model = Instance.new("Model", workspace)
+local animator = Instance.new("Animator", Instance.new("AnimationController", model))
+local root = Instance.new("Part", model); root.Name = "Torso"
+local left = Instance.new("Part", model); left.Name = "Left Leg"
+local right = Instance.new("Part", model); right.Name = "Right Leg"
+local arm = Instance.new("Part", model); arm.Name = "Right Arm"
+local function motor(part, enabled)
+    local m = Instance.new("Motor6D", root)
+    m.Part0 = root; m.Part1 = part; m.Enabled = enabled
+    return m
+end
+local l, r = motor(left, true), motor(right, true)
+local disabled = motor(left, false)
+local shoulder = motor(arm, true)
+local seq = Instance.new("KeyframeSequence"); seq.Loop = true
+for _, frame in {0, 1} do
+    local k = Instance.new("Keyframe", seq); k.Time = frame
+    local p = Instance.new("Pose", k); p.Name = root.Name
+    local a = Instance.new("Pose", p); a.Name = left.Name; a.CFrame = CFrame.new(frame, 0, 0)
+    local b = Instance.new("Pose", p); b.Name = right.Name; b.CFrame = CFrame.new(-frame, 0, 0)
+end
+local a = Instance.new("Animation")
+a.AnimationId = game:GetService("KeyframeSequenceProvider"):RegisterKeyframeSequence(seq)
+local t = animator:LoadAnimation(a); t.Priority = Enum.AnimationPriority.Movement; t:Play(0, 1, 0)
+local swing = Instance.new("KeyframeSequence")
+local k = Instance.new("Keyframe", swing)
+local p = Instance.new("Pose", k); p.Name = root.Name
+local q = Instance.new("Pose", p); q.Name = arm.Name; q.CFrame = CFrame.new(0, 1, 0)
+local action = Instance.new("Animation")
+action.AnimationId = game:GetService("KeyframeSequenceProvider"):RegisterKeyframeSequence(swing)
+local sword = animator:LoadAnimation(action); sword.Priority = Enum.AnimationPriority.Action
+for i = 1, 20 do
+    if i == 11 then sword:Play(0, 1, 1) end
+    local phase = (i % 5) / 5
+    t.TimePosition = phase
+    task.wait(0.05)
+    assert(math.abs(l.Transform.X - phase) < 0.02, tostring(l.Transform))
+    assert(math.abs(r.Transform.X + phase) < 0.02, tostring(r.Transform))
+    assert(math.abs(disabled.Transform.X) < 0.02, tostring(disabled.Transform))
+    if i >= 11 then assert(math.abs(shoulder.Transform.Y - 1) < 0.02, tostring(shoulder.Transform)) end
+end
+l.Enabled = false; disabled.Enabled = true; t.TimePosition = 0.75
+task.wait(0.1)
+assert(math.abs(disabled.Transform.X - 0.75) < 0.02, tostring(disabled.Transform))
+assert(math.abs(r.Transform.X + 0.75) < 0.02, tostring(r.Transform))
+print("anim-pass")
+"#, 120);
+    }
+
+    #[test]
+    fn replay_from_final_keyframe_is_not_stopped_by_old_playback() {
+        run_with(r#"
+local model = Instance.new("Model", workspace)
+local animator = Instance.new("Animator", Instance.new("AnimationController", model))
+local root = Instance.new("Part", model); root.Name = "Root"
+local limb = Instance.new("Part", model); limb.Name = "Limb"
+local motor = Instance.new("Motor6D", root); motor.Part0 = root; motor.Part1 = limb
+local seq = Instance.new("KeyframeSequence"); seq.Loop = false
+for _, time in {0, 0.1} do
+    local k = Instance.new("Keyframe", seq); k.Time = time
+    if time > 0 then k.Name = "Replay" end
+    local p = Instance.new("Pose", k); p.Name = root.Name
+    local q = Instance.new("Pose", p); q.Name = limb.Name
+end
+local a = Instance.new("Animation")
+a.AnimationId = game:GetService("KeyframeSequenceProvider"):RegisterKeyframeSequence(seq)
+local t = animator:LoadAnimation(a)
+local replays, stops = 0, 0
+t.KeyframeReached:Connect(function(name)
+    if name == "Replay" then
+        replays += 1
+        t:Play(0, 1, 1)
+    end
+end)
+t.Stopped:Connect(function() stops += 1 end)
+t:Play(0, 1, 1)
+task.wait(0.55)
+assert(replays >= 3, "replays: " .. replays)
+assert(t.IsPlaying and stops == 0, "old playback stopped the new track")
+print("anim-pass")
+"#, 50, |d| {
+            let ws = d.workspace().unwrap();
+            for key in ["SignalBehavior", "SignalBehavior2"] {
+                d.dom.get_by_ref_mut(ws).unwrap().properties.insert(
+                    rbx_dom_weak::ustr(key),
+                    rbx_dom_weak::types::Variant::Enum(rbx_dom_weak::types::Enum::from_u32(1)),
+                );
+            }
+        });
+    }
+
+    #[test]
     fn curve_animation_from_script_keys_plays() {
         run(r#"
 local model = Instance.new("Model", workspace)

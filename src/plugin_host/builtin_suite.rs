@@ -19,8 +19,9 @@ pub const RIG_BUILDER_ID: &str = "rustudio_RigBuilder";
 pub const VIEW_SELECTOR_ID: &str = "rustudio_ViewSelector";
 pub const MATERIAL_PICKER_ID: &str = "rustudio_MaterialPicker";
 pub const DRAGGERS_ID: &str = "rustudio_Draggers";
+pub const UI_EDITOR_ID: &str = "rustudio_UiEditor";
 
-/// All 7 remaining native Rust built-in tools registered by this module.
+/// All 8 native Rust built-in tools registered by this module.
 pub const ALL_IDS: &[&str] = &[
     TOOLBOX_ID,
     TERRAIN_EDITOR_ID,
@@ -29,6 +30,7 @@ pub const ALL_IDS: &[&str] = &[
     VIEW_SELECTOR_ID,
     MATERIAL_PICKER_ID,
     DRAGGERS_ID,
+    UI_EDITOR_ID,
 ];
 
 /// Lightweight [`NativePlugin`] module representing a native Rust Studio tool
@@ -126,6 +128,16 @@ pub fn register(host: &mut NativePluginHost) {
         description: "Select, Move, Scale, and Rotate 3D part gizmos and handles (native Rust)",
         builtin_tool: Some(BuiltinTool::Draggers),
         capability: Some("draggers"),
+        widget: None,
+        has_bottom_bar: false,
+    }));
+
+    host.register_factory(entry(NativePluginMeta {
+        id: UI_EDITOR_ID,
+        display_name: "UI Editor",
+        description: "2D ScreenGui gizmos, resize/rotate handles, anchor editing, alignment guides, and inline text editing (native Rust)",
+        builtin_tool: Some(BuiltinTool::UiEditor),
+        capability: Some("ui_editor"),
         widget: None,
         has_bottom_bar: false,
     }));

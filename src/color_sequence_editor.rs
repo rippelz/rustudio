@@ -22,7 +22,7 @@ use egui::{Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
 use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, Ref, Variant};
 
 use crate::color_editors::parse_hex;
-use crate::properties::{fmt_num, TEXT};
+use crate::properties::{fmt_num, text as prop_text};
 
 /// Maximum keypoints allowed by Roblox for a `ColorSequence`.
 pub const MAX_KEYPOINTS: usize = 20;
@@ -564,7 +564,7 @@ impl ColorSequenceEditor {
                                 ("B", FieldId::B, 2usize, rgb[2]),
                             ];
                             for (label, fid, ch, val) in channels {
-                                ui.label(egui::RichText::new(label).size(UI_FONT).color(TEXT));
+                                ui.label(egui::RichText::new(label).size(UI_FONT).color(prop_text()));
                                 if let Some(v) = self.u8_field(ui, fid, val, 40.0) {
                                     let mut next = rgb;
                                     next[ch] = v;
@@ -577,7 +577,7 @@ impl ColorSequenceEditor {
 
                         // Hex row.
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Hex").size(UI_FONT).color(TEXT));
+                            ui.label(egui::RichText::new("Hex").size(UI_FONT).color(prop_text()));
                             if let Some(parsed) = self.hex_field(ui, rgb, 96.0) {
                                 if self.set_selected_rgb(parsed) {
                                     action = EditorAction::CommitDiscrete(self.sequence());
@@ -588,7 +588,7 @@ impl ColorSequenceEditor {
                         // Time row (disabled for endpoints).
                         let is_ep = self.is_endpoint(sel_idx);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Time").size(UI_FONT).color(TEXT));
+                            ui.label(egui::RichText::new("Time").size(UI_FONT).color(prop_text()));
                             if let Some(t) = self.time_field(ui, sel_kp.time, 72.0, !is_ep) {
                                 if self.set_stop_time(sel_idx, t) {
                                     action = EditorAction::CommitDiscrete(self.sequence());

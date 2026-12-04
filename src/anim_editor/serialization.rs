@@ -790,7 +790,9 @@ pub fn to_keyframe_sequence(
         seq = seq.with_child(kf_builder);
     }
 
-    doc.insert(parent, seq)
+    let r = doc.dom.insert(parent, seq);
+    doc.mark_tree(parent);
+    r
 }
 
 // ============================================================================
@@ -1315,7 +1317,9 @@ pub fn to_curve_animation(
         );
     }
 
-    doc.insert(parent, anim)
+    let r = doc.dom.insert(parent, anim);
+    doc.mark_tree(parent);
+    r
 }
 
 // ============================================================================
@@ -1340,23 +1344,22 @@ fn resolve_fbx_track(rig: &RigCache, name: &str) -> Result<Option<String>, Strin
     }
 }
 
-/// Imports a binary FBX 7.x animation file into [`AnimationData`].
-pub fn import_fbx_file(
-    path: &Path,
+/// Imports a binary FBX 7.x animation file from raw bytes into [`AnimationData`].
+pub fn import_fbx_bytes(
+    bytes: &[u8],
+    fallback_name: &str,
     rig: &RigCache,
     scale_factor: f32,
     is_r15: bool,
 ) -> Result<AnimationData, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read FBX file: {e}"))?;
-    let clip = rustudio_core::fbx_anim::read(&bytes, is_r15)?;
+    let clip = rustudio_core::fbx_anim::read(bytes, is_r15)?;
 
     let clip_name = if !clip.name.is_empty() {
         clip.name.clone()
+    } else if !fallback_name.is_empty() {
+        fallback_name.to_string()
     } else {
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(DEFAULT_IMPORTED_NAME)
-            .to_string()
+        DEFAULT_IMPORTED_NAME.to_string()
     };
 
     let times_f32: Vec<f32> = clip.times.iter().map(|&t| t as f32).collect();
@@ -1426,6 +1429,21 @@ pub fn import_fbx_file(
     Ok(data)
 }
 
+/// Imports a binary FBX 7.x animation file from disk into [`AnimationData`].
+pub fn import_fbx_file(
+    path: &Path,
+    rig: &RigCache,
+    scale_factor: f32,
+    is_r15: bool,
+) -> Result<AnimationData, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read FBX file: {e}"))?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(DEFAULT_IMPORTED_NAME);
+    import_fbx_bytes(&bytes, stem, rig, scale_factor, is_r15)
+}
+
 // ============================================================================
 // 4. `.rbxm` / `.rbxmx` Export & Import
 // ============================================================================
@@ -1479,22 +1497,26 @@ pub fn export_clip_to_rbxm(
     std::fs::write(path, bytes).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
-/// Imports the first `KeyframeSequence` or `CurveAnimation` found in an
-/// `.rbxm` / `.rbxmx` file into [`AnimationData`].
-pub fn import_clip_from_rbxm(path: &Path, frame_rate: u32) -> Result<AnimationData, String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let looks_xml = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("rbxmx") || e.eq_ignore_ascii_case("rbxlx"))
-        || bytes.starts_with(b"<roblox")
-        || bytes.starts_with(b"<?xml");
+/// Imports the first `KeyframeSequence` or `CurveAnimation` found in raw
+/// `.rbxm` / `.rbxmx` bytes into [`AnimationData`].
+pub fn import_clip_from_rbxm_bytes(
+    bytes: &[u8],
+    filename: &str,
+    frame_rate: u32,
+) -> Result<AnimationData, String> {
+    let is_binary_magic = bytes.starts_with(b"<roblox!");
+    let looks_xml = !is_binary_magic
+        && (Path::new(filename)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("rbxmx") || e.eq_ignore_ascii_case("rbxlx"))
+            || bytes.starts_with(b"<roblox")
+            || bytes.starts_with(b"<?xml"));
 
     let mut parsed_dom: WeakDom = if looks_xml {
-        rbx_xml::from_reader_default(Cursor::new(&bytes))
+        rbx_xml::from_reader_default(Cursor::new(bytes))
             .map_err(|e| format!("Failed to decode XML model: {e}"))?
     } else {
-        rbx_binary::from_reader(Cursor::new(&bytes))
+        rbx_binary::from_reader(Cursor::new(bytes))
             .map_err(|e| format!("Failed to decode binary model: {e}"))?
     };
 
@@ -1520,6 +1542,15 @@ pub fn import_clip_from_rbxm(path: &Path, frame_rate: u32) -> Result<AnimationDa
     } else {
         from_keyframe_sequence(&scratch, clip_ref, frame_rate)
     }
+}
+
+/// Imports the first `KeyframeSequence` or `CurveAnimation` found in an
+/// `.rbxm` / `.rbxmx` file into [`AnimationData`].
+pub fn import_clip_from_rbxm(path: &Path, frame_rate: u32) -> Result<AnimationData, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let name = path.to_string_lossy();
+    import_clip_from_rbxm_bytes(&bytes, &name, frame_rate)
 }
 
 // ============================================================================

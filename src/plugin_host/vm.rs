@@ -131,9 +131,10 @@ pub struct PluginVm {
     /// drained by the host after each frame.
     pub requests: Vec<EditorRequest>,
     /// Selection:Set / Add / Remove calls that changed the selection this
-    /// frame: one SelectionChanged each, fired after the callers yield
-    ///.
-    pub selection_fires: u32,
+    /// frame: one SelectionChanged each, fired after the callers yield, storing
+    /// the connection sequence at the time of each call so handlers connected
+    /// afterward do not observe earlier calls.
+    pub selection_fires: Vec<u64>,
 }
 
 /// Something a plugin asked of the editor; the host passes these on.

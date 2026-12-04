@@ -18,14 +18,19 @@ pub mod decor;
 pub mod edit_ops;
 mod indent;
 mod pairs;
+pub mod snippets;
 use rustudio_engine::runtime;
 use rustudio_engine::theme;
 
 const KEYWORDS: &[&str] = &[
-    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for",
-    "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
-    "type", "until", "while",
+    "and", "break", "continue", "do", "else", "elseif", "end", "for",
+    "function", "if", "in", "local", "not", "or", "repeat", "return", "then",
+    "until", "while",
 ];
+
+const BOOL_NIL: &[&str] = &["true", "false", "nil"];
+
+const TYPE_KEYWORDS: &[&str] = &["type", "export"];
 
 const GLOBALS: &[&str] = &[
     "game",
@@ -83,23 +88,32 @@ const GLOBALS: &[&str] = &[
 ];
 
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tok {
     Plain,
     Keyword,
+    BoolNil,
+    TypeKeyword,
     Global,
+    FunctionCall,
+    MethodCall,
+    Property,
+    SelfVar,
     Str,
+    StringEscape,
     Num,
     Comment,
     Op,
+    Bracket,
+    TypeAnnotation,
 }
 
-/// Splits Luau source into coloured spans (byte ranges).
+/// Coarse syntactic tokenizer for `indent`, `pairs`, `decor`, `autocomplete`, and `analysis`.
+/// Keeps string literals intact as single `Tok::Str` spans and uses coarse `Keyword`/`Op`/`Plain`/`Global`.
 fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
-    // `[[ ... ]]` / `[==[ ... ]==]` long brackets; returns the end index.
     let long_bracket = |at: usize| -> Option<usize> {
         if b.get(at) != Some(&b'[') {
             return None;
@@ -150,8 +164,8 @@ fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
                 i += 1;
             }
             let word = &src[start..i];
-            let after_dot = start > 0 && b[start - 1] == b'.' || start > 0 && b[start - 1] == b':';
-            let t = if KEYWORDS.contains(&word) {
+            let after_dot = start > 0 && (b[start - 1] == b'.' || b[start - 1] == b':');
+            let t = if KEYWORDS.contains(&word) || BOOL_NIL.contains(&word) || TYPE_KEYWORDS.contains(&word) {
                 Tok::Keyword
             } else if GLOBALS.contains(&word) && !after_dot {
                 Tok::Global
@@ -159,6 +173,164 @@ fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
                 Tok::Plain
             };
             out.push((start..i, t));
+        } else if c.is_ascii_punctuation() {
+            i += 1;
+            out.push((start..i, Tok::Op));
+        } else {
+            i += 1;
+            while i < b.len() && !src.is_char_boundary(i) {
+                i += 1;
+            }
+            out.push((start..i, Tok::Plain));
+        }
+    }
+    out
+}
+
+/// Fine-grained Luau syntax highlighting tokenizer emitting all 16 [`Tok`] kinds
+/// (including `BoolNil`, `TypeKeyword`, `FunctionCall`, `MethodCall`, `Property`,
+/// `SelfVar`, `StringEscape`, `Bracket`, and `TypeAnnotation`).
+fn tokenize_highlight(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    // `[[ ... ]]` / `[==[ ... ]==]` long brackets; returns the end index.
+    let long_bracket = |at: usize| -> Option<usize> {
+        if b.get(at) != Some(&b'[') {
+            return None;
+        }
+        let mut j = at + 1;
+        let mut level = 0;
+        while b.get(j) == Some(&b'=') {
+            level += 1;
+            j += 1;
+        }
+        if b.get(j) != Some(&b'[') {
+            return None;
+        }
+        let close: String = format!("]{}]", "=".repeat(level));
+        Some(
+            src[j + 1..]
+                .find(&close)
+                .map(|p| j + 1 + p + close.len())
+                .unwrap_or(src.len()),
+        )
+    };
+    let next_non_ws = |mut at: usize| -> Option<u8> {
+        while at < b.len() && (b[at] == b' ' || b[at] == b'\t') {
+            at += 1;
+        }
+        b.get(at).copied()
+    };
+    let prev_non_ws_pos = |mut at: usize| -> Option<usize> {
+        while at > 0 && (b[at - 1] == b' ' || b[at - 1] == b'\t') {
+            at -= 1;
+        }
+        (at > 0).then(|| at - 1)
+    };
+
+    while i < b.len() {
+        let c = b[i];
+        let start = i;
+        if c == b'-' && b.get(i + 1) == Some(&b'-') {
+            i = long_bracket(i + 2)
+                .unwrap_or_else(|| src[i..].find('\n').map(|p| i + p).unwrap_or(src.len()));
+            out.push((start..i, Tok::Comment));
+        } else if c == b'"' || c == b'\'' || c == b'`' {
+            let quote = c;
+            let mut seg_start = i;
+            i += 1;
+            while i < b.len() && b[i] != quote && b[i] != b'\n' {
+                if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] != b'\n' {
+                    if i > seg_start {
+                        out.push((seg_start..i, Tok::Str));
+                    }
+                    let esc_start = i;
+                    let esc_end = match b[i + 1] {
+                        b'x' => (i + 4).min(b.len()),
+                        b'u' if b.get(i + 2) == Some(&b'{') => src[i + 3..]
+                            .find('}')
+                            .map(|p| (i + 3 + p + 1).min(b.len()))
+                            .unwrap_or((i + 2).min(b.len())),
+                        d if d.is_ascii_digit() => {
+                            let mut k = i + 2;
+                            while k < b.len() && k < i + 4 && b[k].is_ascii_digit() {
+                                k += 1;
+                            }
+                            k
+                        }
+                        _ => (i + 2).min(b.len()),
+                    };
+                    let esc_end = snap_char_boundary(src, esc_end);
+                    out.push((esc_start..esc_end, Tok::StringEscape));
+                    i = esc_end;
+                    seg_start = i;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < b.len() && b[i] == quote {
+                i += 1;
+            }
+            if i > seg_start {
+                out.push((seg_start..i, Tok::Str));
+            }
+        } else if let Some(end) = (c == b'[').then(|| long_bracket(i)).flatten() {
+            i = end;
+            out.push((start..i, Tok::Str));
+        } else if c.is_ascii_digit()
+            || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start..i, Tok::Num));
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let word = &src[start..i];
+            let prev_byte = if start > 0 { Some(b[start - 1]) } else { None };
+            let after_dot = prev_byte == Some(b'.');
+            let after_colon_direct = prev_byte == Some(b':');
+            let after_dot_or_colon = after_dot || after_colon_direct;
+            let next_b = next_non_ws(i);
+            let is_call = matches!(next_b, Some(b'('));
+            let is_lua_call = matches!(next_b, Some(b'(' | b'{' | b'"' | b'\''));
+            let after_type_sep = prev_non_ws_pos(start).is_some_and(|p| {
+                (b[p] == b':' && !is_lua_call)
+                    || (b[p] == b'>' && p > 0 && b[p - 1] == b'-')
+            });
+
+            let t = if KEYWORDS.contains(&word) {
+                Tok::Keyword
+            } else if BOOL_NIL.contains(&word) && !after_dot_or_colon {
+                Tok::BoolNil
+            } else if TYPE_KEYWORDS.contains(&word) && !after_dot_or_colon && !(word == "type" && is_call) {
+                Tok::TypeKeyword
+            } else if word == "self" && !after_dot_or_colon {
+                Tok::SelfVar
+            } else if after_colon_direct && is_lua_call {
+                Tok::MethodCall
+            } else if after_type_sep && !after_dot {
+                Tok::TypeAnnotation
+            } else if after_dot {
+                if is_call {
+                    Tok::FunctionCall
+                } else {
+                    Tok::Property
+                }
+            } else if GLOBALS.contains(&word) {
+                Tok::Global
+            } else if is_call {
+                Tok::FunctionCall
+            } else {
+                Tok::Plain
+            };
+            out.push((start..i, t));
+        } else if matches!(c, b'(' | b')' | b'[' | b']' | b'{' | b'}') {
+            i += 1;
+            out.push((start..i, Tok::Bracket));
         } else if c.is_ascii_punctuation() {
             i += 1;
             out.push((start..i, Tok::Op));
@@ -239,15 +411,192 @@ fn diag_span(src: &str, starts: &[usize], d: &runtime::ScriptDiag) -> Option<std
     }
 }
 
-/// A highlighted layout job with diagnostics, matching bracket/block highlights,
-/// and Find match highlights.
-pub fn highlight_with_overlays(
+#[derive(Debug, Clone, Copy)]
+struct ResolvedTokenStyle {
+    color: Color32,
+    italic: bool,
+    bold: bool,
+    underline: bool,
+}
+
+impl ResolvedTokenStyle {
+    fn from_addon(s: rustudio_addons::TokenStyle) -> Self {
+        Self {
+            color: crate::addons::rgba_to_color32(s.color),
+            italic: s.italic,
+            bold: s.bold,
+            underline: s.underline,
+        }
+    }
+
+    const fn plain(color: Color32) -> Self {
+        Self {
+            color,
+            italic: false,
+            bold: false,
+            underline: false,
+        }
+    }
+
+    const fn italic(color: Color32) -> Self {
+        Self {
+            color,
+            italic: true,
+            bold: false,
+            underline: false,
+        }
+    }
+}
+
+/// Active resolved Script Editor theme (either from a selected Script Theme addon
+/// or falling back to Roblox Studio Settings `script_colors()` with zero regression).
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedScriptTheme {
+    plain: ResolvedTokenStyle,
+    keyword: ResolvedTokenStyle,
+    bool_nil: ResolvedTokenStyle,
+    type_keyword: ResolvedTokenStyle,
+    global: ResolvedTokenStyle,
+    function_call: ResolvedTokenStyle,
+    method_call: ResolvedTokenStyle,
+    property: ResolvedTokenStyle,
+    self_var: ResolvedTokenStyle,
+    string: ResolvedTokenStyle,
+    string_escape: ResolvedTokenStyle,
+    number: ResolvedTokenStyle,
+    comment: ResolvedTokenStyle,
+    operator: ResolvedTokenStyle,
+    bracket: ResolvedTokenStyle,
+    type_annotation: ResolvedTokenStyle,
+    pub background: Color32,
+    pub gutter_bg: Color32,
+    pub gutter_fg: Color32,
+    pub gutter_active_fg: Color32,
+    pub bracket_match_bg: Color32,
+    pub search_match_bg: Color32,
+    pub search_active_bg: Color32,
+    pub diag_error_bg: Color32,
+    pub diag_warn_bg: Color32,
+    pub decor: decor::DecorColors,
+}
+
+impl ResolvedScriptTheme {
+    /// Resolves the active theme: selected addon `ScriptTheme`, else `studio_settings::script_colors()`.
+    pub fn active() -> Self {
+        if let Some(st) = crate::addons::active_script_theme() {
+            Self::from_addon(&st)
+        } else {
+            Self::from_studio_settings(&crate::studio_settings::script_colors())
+        }
+    }
+
+    pub fn from_addon(st: &rustudio_addons::ScriptTheme) -> Self {
+        let c = crate::addons::rgba_to_color32;
+        let t = &st.tokens;
+        let ch = &st.chrome;
+        Self {
+            plain: ResolvedTokenStyle::from_addon(t.plain),
+            keyword: ResolvedTokenStyle::from_addon(t.keyword),
+            bool_nil: ResolvedTokenStyle::from_addon(t.bool_nil),
+            type_keyword: ResolvedTokenStyle::from_addon(t.type_keyword),
+            global: ResolvedTokenStyle::from_addon(t.global),
+            function_call: ResolvedTokenStyle::from_addon(t.function_call),
+            method_call: ResolvedTokenStyle::from_addon(t.method_call),
+            property: ResolvedTokenStyle::from_addon(t.property),
+            self_var: ResolvedTokenStyle::from_addon(t.self_var),
+            string: ResolvedTokenStyle::from_addon(t.string),
+            string_escape: ResolvedTokenStyle::from_addon(t.string_escape),
+            number: ResolvedTokenStyle::from_addon(t.number),
+            comment: ResolvedTokenStyle::from_addon(t.comment),
+            operator: ResolvedTokenStyle::from_addon(t.operator),
+            bracket: ResolvedTokenStyle::from_addon(t.bracket),
+            type_annotation: ResolvedTokenStyle::from_addon(t.type_annotation),
+            background: c(ch.background),
+            gutter_bg: c(ch.gutter_bg),
+            gutter_fg: c(ch.gutter_fg),
+            gutter_active_fg: c(ch.gutter_active_fg),
+            bracket_match_bg: c(ch.bracket_match_bg),
+            search_match_bg: c(ch.search_match_bg),
+            search_active_bg: c(ch.search_active_bg),
+            diag_error_bg: c(ch.diag_error_bg),
+            diag_warn_bg: c(ch.diag_warn_bg),
+            decor: decor::DecorColors {
+                gutter_bg: c(ch.gutter_bg),
+                active_line_bg: c(ch.active_line_bg),
+                indent_guide: c(ch.indent_guide),
+                indent_guide_active: c(ch.indent_guide_active),
+                diff_added: c(ch.diff_added),
+                diff_modified: c(ch.diff_modified),
+                diff_removed: c(ch.diff_removed),
+                overview_thumb: c(ch.overview_thumb),
+                overview_caret: c(ch.overview_caret),
+            },
+        }
+    }
+
+    pub fn from_studio_settings(sc: &crate::studio_settings::ScriptColors) -> Self {
+        Self {
+            plain: ResolvedTokenStyle::plain(sc.text),
+            keyword: ResolvedTokenStyle::plain(sc.keyword),
+            bool_nil: ResolvedTokenStyle::plain(sc.keyword),
+            type_keyword: ResolvedTokenStyle::plain(sc.keyword),
+            global: ResolvedTokenStyle::plain(sc.builtin),
+            function_call: ResolvedTokenStyle::plain(sc.text),
+            method_call: ResolvedTokenStyle::plain(sc.text),
+            property: ResolvedTokenStyle::plain(sc.text),
+            self_var: ResolvedTokenStyle::plain(sc.builtin),
+            string: ResolvedTokenStyle::plain(sc.string),
+            string_escape: ResolvedTokenStyle::plain(sc.string),
+            number: ResolvedTokenStyle::plain(sc.number),
+            comment: ResolvedTokenStyle::italic(sc.comment),
+            operator: ResolvedTokenStyle::plain(sc.operator),
+            bracket: ResolvedTokenStyle::plain(sc.operator),
+            type_annotation: ResolvedTokenStyle::plain(sc.text),
+            background: sc.background,
+            gutter_bg: theme::panel_dark(),
+            gutter_fg: theme::text_dim(),
+            gutter_active_fg: theme::text(),
+            bracket_match_bg: Color32::from_rgba_unmultiplied(110, 175, 255, 58),
+            search_match_bg: Color32::from_rgba_unmultiplied(90, 165, 255, 48),
+            search_active_bg: Color32::from_rgba_unmultiplied(245, 185, 65, 95),
+            diag_error_bg: Color32::from_rgba_unmultiplied(240, 96, 86, 26),
+            diag_warn_bg: Color32::from_rgba_unmultiplied(240, 190, 70, 20),
+            decor: decor::DecorColors::default(),
+        }
+    }
+
+    fn style_for(&self, tok: Tok) -> ResolvedTokenStyle {
+        match tok {
+            Tok::Plain => self.plain,
+            Tok::Keyword => self.keyword,
+            Tok::BoolNil => self.bool_nil,
+            Tok::TypeKeyword => self.type_keyword,
+            Tok::Global => self.global,
+            Tok::FunctionCall => self.function_call,
+            Tok::MethodCall => self.method_call,
+            Tok::Property => self.property,
+            Tok::SelfVar => self.self_var,
+            Tok::Str => self.string,
+            Tok::StringEscape => self.string_escape,
+            Tok::Num => self.number,
+            Tok::Comment => self.comment,
+            Tok::Op => self.operator,
+            Tok::Bracket => self.bracket,
+            Tok::TypeAnnotation => self.type_annotation,
+        }
+    }
+}
+
+/// Highlights Luau source using an explicit [`ResolvedScriptTheme`] (used by the
+/// editor and by the live syntax preview inside `Manage Addons > Appearance`).
+pub fn highlight_with_theme(
     src: &str,
     diags: &[runtime::ScriptDiag],
     bracket_pair: Option<&(std::ops::Range<usize>, std::ops::Range<usize>)>,
     search_matches: &[std::ops::Range<usize>],
     active_match: Option<usize>,
     font: FontId,
+    st: &ResolvedScriptTheme,
 ) -> LayoutJob {
     highlight_with_theme_and_swatches(
         src,
@@ -258,6 +607,7 @@ pub fn highlight_with_overlays(
         &[],
         0.0,
         font,
+        st,
     )
 }
 
@@ -271,6 +621,7 @@ fn highlight_with_theme_and_swatches(
     swatch_starts: &[usize],
     swatch_slot_w: f32,
     font: FontId,
+    st: &ResolvedScriptTheme,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let starts = if diags.is_empty() { Vec::new() } else { line_starts(src) };
@@ -278,18 +629,10 @@ fn highlight_with_theme_and_swatches(
         .iter()
         .filter_map(|d| diag_span(src, &starts, d).map(|r| (r, d.severity)))
         .collect();
-    // Studio Settings > Script Editor > Theme.
-    let sc = crate::studio_settings::script_colors();
-    for (range, tok) in tokenize(src) {
-        let color = match tok {
-            Tok::Plain => sc.text,
-            Tok::Keyword => sc.keyword,
-            Tok::Global => sc.builtin,
-            Tok::Str => sc.string,
-            Tok::Num => sc.number,
-            Tok::Comment => sc.comment,
-            Tok::Op => sc.operator,
-        };
+    let bold_font = FontId::new(font.size, egui::FontFamily::Name("mono-bold".into()));
+
+    for (range, tok) in tokenize_highlight(src) {
+        let style = st.style_for(tok);
         let mut cuts = vec![range.start, range.end];
         for (e, _) in &spans {
             if e.end <= range.start || e.start >= range.end {
@@ -349,27 +692,28 @@ fn highlight_with_theme_and_swatches(
             }
 
             let underline = match sev {
-                Some(runtime::DiagSeverity::Error) => Stroke::new(1.5, theme::ERROR),
-                Some(runtime::DiagSeverity::Warning) => Stroke::new(1.5, theme::WARN),
+                Some(runtime::DiagSeverity::Error) => Stroke::new(1.5, theme::error()),
+                Some(runtime::DiagSeverity::Warning) => Stroke::new(1.5, theme::warn()),
+                None if style.underline => Stroke::new(1.0, style.color),
                 None => Stroke::NONE,
             };
             let background = if match_kind == 2 {
-                Color32::from_rgba_unmultiplied(245, 185, 65, 95)
+                st.search_active_bg
             } else if match_kind == 1 {
-                Color32::from_rgba_unmultiplied(90, 165, 255, 48)
+                st.search_match_bg
             } else if in_bracket {
-                Color32::from_rgba_unmultiplied(110, 175, 255, 58)
+                st.bracket_match_bg
             } else {
                 match sev {
-                    Some(runtime::DiagSeverity::Error) => Color32::from_rgba_unmultiplied(240, 96, 86, 26),
-                    Some(runtime::DiagSeverity::Warning) => Color32::from_rgba_unmultiplied(240, 190, 70, 20),
+                    Some(runtime::DiagSeverity::Error) => st.diag_error_bg,
+                    Some(runtime::DiagSeverity::Warning) => st.diag_warn_bg,
                     None => Color32::TRANSPARENT,
                 }
             };
             let fmt = TextFormat {
-                font_id: font.clone(),
-                color,
-                italics: tok == Tok::Comment,
+                font_id: if style.bold { bold_font.clone() } else { font.clone() },
+                color: style.color,
+                italics: style.italic,
                 underline,
                 background,
                 ..Default::default()
@@ -383,6 +727,20 @@ fn highlight_with_theme_and_swatches(
         }
     }
     job
+}
+
+/// A highlighted layout job with diagnostics, matching bracket/block highlights,
+/// and Find match highlights.
+pub fn highlight_with_overlays(
+    src: &str,
+    diags: &[runtime::ScriptDiag],
+    bracket_pair: Option<&(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    search_matches: &[std::ops::Range<usize>],
+    active_match: Option<usize>,
+    font: FontId,
+) -> LayoutJob {
+    let st = ResolvedScriptTheme::active();
+    highlight_with_theme(src, diags, bracket_pair, search_matches, active_match, font, &st)
 }
 
 /// A highlighted layout job; error and warning spans get underlines and tints.
@@ -421,8 +779,13 @@ pub struct ScriptBuf {
     /// autocomplete items (label, text) for the text they were made for.
     plugin_diags: Vec<(i64, String)>,
     plugin_checked: Option<String>,
+    /// Phase 2B programmable addon diagnostics & line decorations (`rustudio.editor.on_change`).
+    addon_diags: Vec<crate::addons::host::AddonScriptDiag>,
+    addon_decorations: Vec<crate::addons::host::AddonLineDecoration>,
+    addon_checked: Option<(String, u64)>,
     completions: Vec<(String, String)>,
     autocomplete: autocomplete::State,
+    active_snippet: Option<snippets::SnippetSession>,
     pub find: edit_ops::FindState,
     pub goto_line: edit_ops::GotoLineState,
     fn_spans: Vec<decor::FnSpan>,
@@ -507,8 +870,12 @@ impl Editor {
             edited: Instant::now(),
             plugin_diags: Vec::new(),
             plugin_checked: None,
+            addon_diags: Vec::new(),
+            addon_decorations: Vec::new(),
+            addon_checked: None,
             completions: Vec::new(),
             autocomplete: autocomplete::State::default(),
+            active_snippet: None,
             find: edit_ops::FindState::default(),
             goto_line: edit_ops::GotoLineState::default(),
             fn_spans: Vec::new(),
@@ -668,7 +1035,7 @@ impl Editor {
         self.live_draft_toolbar(ui,r);
         let Some(_inst) = self.game.doc.dom.get_by_ref(r) else {
             ui.add_space(12.0);
-            ui.label(RichText::new("This script is not in the DataModel being shown (it may belong to the edit copy while playing).").color(theme::TEXT_DIM));
+            ui.label(RichText::new("This script is not in the DataModel being shown (it may belong to the edit copy while playing).").color(theme::text_dim()));
             return;
         };
         let remote_cursors = self.live_script_remote_cursors(r);
@@ -695,8 +1062,12 @@ impl Editor {
                 .unwrap_or_else(Instant::now),
             plugin_diags: Vec::new(),
             plugin_checked: None,
+            addon_diags: Vec::new(),
+            addon_decorations: Vec::new(),
+            addon_checked: None,
             completions: Vec::new(),
             autocomplete: autocomplete::State::default(),
+            active_snippet: None,
             find: edit_ops::FindState::default(),
             goto_line: edit_ops::GotoLineState::default(),
             fn_spans: Vec::new(),
@@ -721,7 +1092,74 @@ impl Editor {
             buf.text = source.clone();
             buf.checked = None;
             buf.autocomplete.dismiss();
+            buf.active_snippet = None;
             buf.color_picker = None;
+        }
+        // Custom `Tab::Script` replacement editor provider (addon seam).
+        if let Some((_addon_id, _provider_id, provider_title)) =
+            self.ui.addon_host.active_script_provider()
+        {
+            let cur_text = buf.text.clone();
+            let (inst_name, inst_class) = self
+                .game
+                .doc
+                .dom
+                .get_by_ref(r)
+                .map(|i| (i.name.clone(), i.class.to_string()))
+                .unwrap_or_else(|| ("Script".into(), "Script".into()));
+            let ref_str = crate::addons::doc_bridge::ref_id(r);
+            let mut switch_to_builtin = false;
+            egui::Frame::new()
+                .fill(theme::panel_dark())
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Custom Editor: {provider_title}"))
+                                .small()
+                                .strong()
+                                .color(theme::select()),
+                        );
+                        ui.label(
+                            RichText::new(&full_name)
+                                .small()
+                                .color(theme::text_dim()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Use Built-in Editor").clicked() {
+                                switch_to_builtin = true;
+                            }
+                        });
+                    });
+                });
+            ui.separator();
+            if switch_to_builtin {
+                self.ui.addon_host.disable_active_script_provider();
+                return;
+            }
+            if let Some(new_src) = self.ui.addon_host.render_script_provider(
+                ui,
+                &ref_str,
+                &inst_name,
+                &inst_class,
+                &full_name,
+                &cur_text,
+            ) {
+                if new_src != cur_text {
+                    if let Some(b) = self.scripts.bufs.get_mut(&r) {
+                        b.text = new_src.clone();
+                        b.edited = Instant::now();
+                        b.checked = None;
+                    }
+                    self.game.doc.set_props(
+                        "Edit Script",
+                        vec![(r, rbx_dom_weak::ustr("Source"), Variant::String(new_src))],
+                        None,
+                    );
+                }
+            }
+            self.apply_addon_doc_commands();
+            return;
         }
         // Full Luau + live DataModel static analysis once typing pauses (or when DOM changes).
         let need_analyze = buf.checked.as_deref() != Some(buf.text.as_str())
@@ -771,7 +1209,269 @@ impl Editor {
                 b.plugin_diags = diags;
             }
         }
+        // Programmable RusTudio addons' `rustudio.editor.on_change` diagnostics & decorations.
+        let script_id = format!("{r:?}");
+        let (script_name, script_class) = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(r)
+            .map(|inst| (inst.name.clone(), inst.class.to_string()))
+            .unwrap_or_else(|| (String::from("Script"), String::from("Script")));
+        let addon_host_rev = crate::addons::host_sync_rev();
+        if self.ui.addon_host.has_script_analysis_handlers() {
+            let need_addon_check = self.scripts.bufs.get(&r).is_some_and(|b| {
+                let rev_changed = b
+                    .addon_checked
+                    .as_ref()
+                    .is_none_or(|(_, rev)| *rev != addon_host_rev);
+                let text_changed = b
+                    .addon_checked
+                    .as_ref()
+                    .is_none_or(|(t, _)| t.as_str() != b.text.as_str());
+                rev_changed || (text_changed && b.edited.elapsed() > Duration::from_millis(250))
+            });
+            if need_addon_check {
+                if let Some(txt) = self.scripts.bufs.get(&r).map(|b| b.text.clone()) {
+                    let (a_diags, a_decor) = self.ui.addon_host.collect_script_analysis(
+                        &script_id,
+                        &script_name,
+                        &script_class,
+                        &txt,
+                    );
+                    if let Some(b) = self.scripts.bufs.get_mut(&r) {
+                        b.addon_diags = a_diags;
+                        b.addon_decorations = a_decor;
+                        b.addon_checked = Some((txt, addon_host_rev));
+                    }
+                }
+            }
+        } else if let Some(b) = self.scripts.bufs.get_mut(&r) {
+            if !b.addon_diags.is_empty() || !b.addon_decorations.is_empty() {
+                b.addon_diags.clear();
+                b.addon_decorations.clear();
+                b.addon_checked = None;
+            }
+        }
+
+        let script_bindings = self.ui.shortcuts.script_editor_bindings().to_vec();
+        let addon_cursor_style = self.ui.addon_host.editor_cursor_style();
+        let addon_status_badge = self.ui.addon_host.editor_status_badge();
+        let has_addon_key_handlers = self.ui.addon_host.has_script_key_handlers();
+        let has_addon_hover_handlers = self.ui.addon_host.has_script_hover_handlers();
+        let has_addon_completion_handlers = self.ui.addon_host.has_script_completion_handlers();
+
+        // Phase 2B: `rustudio.editor.on_key` modal keymap / editing hook (runs ahead of
+        // edit_ops, auto-indent, and TextEdit when the script editor has focus and
+        // autocomplete is not open).
+        let mut addon_key_changed = false;
+        let mut addon_key_moved_cursor = false;
+        let mut addon_open_find = false;
+        if focused && has_addon_key_handlers {
+            let ac_open = self.scripts.bufs.get(&r).is_some_and(|b| b.autocomplete.open);
+            let snippet_active = self
+                .scripts
+                .bufs
+                .get(&r)
+                .is_some_and(|b| b.active_snippet.is_some());
+            if !ac_open && !snippet_active {
+                let raw_events: Vec<(usize, egui::Event)> = ui.ctx().input(|inp| {
+                    let mods = inp.modifiers;
+                    let _ = mods;
+                    inp.events
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, ev)| match ev {
+                            egui::Event::Text(_) => Some((idx, ev.clone())),
+                            egui::Event::Key { pressed: true, .. } => Some((idx, ev.clone())),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                let cur_mods = ui.ctx().input(|inp| inp.modifiers);
+                // Detect if any Text event is present so plain printable Key events don't double-fire.
+                let has_text_event = raw_events
+                    .iter()
+                    .any(|(_, e)| matches!(e, egui::Event::Text(s) if !s.is_empty()));
+                let mut consumed_indices: Vec<usize> = Vec::new();
+                let mut suppress_printable_keys = false;
+                let mut suppress_text_events = false;
+
+                for (ev_idx, ev) in &raw_events {
+                    let (is_text, key_name, text_str, ctrl, shift, alt, cmd) = match ev {
+                        egui::Event::Text(s) if !s.is_empty() => {
+                            if suppress_text_events {
+                                consumed_indices.push(*ev_idx);
+                                continue;
+                            }
+                            (
+                                true,
+                                String::new(),
+                                s.clone(),
+                                cur_mods.ctrl,
+                                cur_mods.shift,
+                                cur_mods.alt,
+                                cur_mods.command,
+                            )
+                        }
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => {
+                            let is_special = matches!(
+                                key,
+                                egui::Key::Escape
+                                    | egui::Key::Enter
+                                    | egui::Key::Tab
+                                    | egui::Key::Backspace
+                                    | egui::Key::Delete
+                                    | egui::Key::ArrowLeft
+                                    | egui::Key::ArrowRight
+                                    | egui::Key::ArrowUp
+                                    | egui::Key::ArrowDown
+                                    | egui::Key::Home
+                                    | egui::Key::End
+                                    | egui::Key::PageUp
+                                    | egui::Key::PageDown
+                            ) || modifiers.ctrl
+                                || modifiers.alt
+                                || modifiers.command;
+                            if !is_special && has_text_event {
+                                continue;
+                            }
+                            (
+                                false,
+                                format!("{key:?}"),
+                                String::new(),
+                                modifiers.ctrl,
+                                modifiers.shift,
+                                modifiers.alt,
+                                modifiers.command,
+                            )
+                        }
+                        _ => continue,
+                    };
+
+                    let Some(cur_text) = self.scripts.bufs.get(&r).map(|b| b.text.clone()) else {
+                        break;
+                    };
+                    let (cursor_byte, anchor_byte) =
+                        load_cursor_bytes(ui.ctx(), editor_id, &cur_text);
+                    let (line_i, col_i) = crate::plugin_host::script_docs::pos_of(
+                        &cur_text,
+                        cur_text[..cursor_byte].chars().count(),
+                    );
+                    let key_ev = crate::addons::host::ScriptKeyEvent {
+                        script_id: &script_id,
+                        is_text,
+                        key: &key_name,
+                        text: &text_str,
+                        ctrl,
+                        shift,
+                        alt,
+                        command: cmd,
+                        source: &cur_text,
+                        cursor_byte,
+                        anchor_byte,
+                        line: line_i.max(1) as usize,
+                        col: col_i.max(1) as usize,
+                    };
+                    let outcome = self.ui.addon_host.dispatch_script_key(&key_ev);
+                    if outcome.consumed {
+                        consumed_indices.push(*ev_idx);
+                        if is_text {
+                            suppress_printable_keys = true;
+                        } else {
+                            suppress_text_events = true;
+                        }
+                    }
+                    if outcome.open_find {
+                        addon_open_find = true;
+                    }
+                    if !outcome.edits.is_empty() || outcome.cursor.is_some() {
+                        if let Some(b) = self.scripts.bufs.get_mut(&r) {
+                            let mut st =
+                                egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+                            if !outcome.edits.is_empty() {
+                                let snap = b.text.clone();
+                                edit_ops::push_undo(&mut st, &snap, anchor_byte, cursor_byte);
+                                apply_addon_text_edits(&mut b.text, &outcome.edits);
+                                addon_key_changed = true;
+                                b.edited = Instant::now();
+                                b.active_snippet = None;
+                            }
+                            if let Some((pri_b, sec_b)) = outcome.cursor {
+                                let pri_c = byte_to_clamped_char(&b.text, pri_b);
+                                let sec_c = byte_to_clamped_char(&b.text, sec_b);
+                                let range = if pri_c == sec_c {
+                                    egui::text::CCursorRange::one(egui::text::CCursor::new(pri_c))
+                                } else {
+                                    egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(sec_c),
+                                        egui::text::CCursor::new(pri_c),
+                                    )
+                                };
+                                st.cursor.set_char_range(Some(range));
+                                if outcome.scroll_to_cursor {
+                                    addon_key_moved_cursor = true;
+                                }
+                            }
+                            st.store(ui.ctx(), editor_id);
+                        }
+                    }
+                }
+
+                if !consumed_indices.is_empty() || suppress_printable_keys || suppress_text_events {
+                    ui.ctx().input_mut(|inp| {
+                        let mut idx = 0usize;
+                        inp.events.retain(|ev| {
+                            let cur = idx;
+                            idx += 1;
+                            if consumed_indices.contains(&cur) {
+                                return false;
+                            }
+                            if suppress_printable_keys
+                                && matches!(
+                                    ev,
+                                    egui::Event::Key {
+                                        pressed: true,
+                                        modifiers,
+                                        ..
+                                    } if !modifiers.ctrl && !modifiers.alt && !modifiers.command
+                                )
+                            {
+                                return false;
+                            }
+                            if suppress_text_events && matches!(ev, egui::Event::Text(_)) {
+                                return false;
+                            }
+                            true
+                        });
+                    });
+                    // Refresh cursor style & badge immediately after key dispatch!
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        // Refresh cursor style & status badge after any on_key state change.
+        let addon_cursor_style = if has_addon_key_handlers {
+            self.ui.addon_host.editor_cursor_style()
+        } else {
+            addon_cursor_style
+        };
+        let addon_status_badge = if has_addon_key_handlers {
+            self.ui.addon_host.editor_status_badge()
+        } else {
+            addon_status_badge
+        };
+
         let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
+        if addon_open_find {
+            buf.find.open = true;
+            buf.find.focus_query = true;
+        }
 
         let mut all_diags = buf.analysis.diags.clone();
         for (line, msg) in &buf.plugin_diags {
@@ -783,6 +1483,20 @@ impl Editor {
                 end_line: ln,
                 end_col: 1,
                 message: msg.clone(),
+            });
+        }
+        for ad in &buf.addon_diags {
+            all_diags.push(runtime::ScriptDiag {
+                severity: if ad.is_error {
+                    runtime::DiagSeverity::Error
+                } else {
+                    runtime::DiagSeverity::Warning
+                },
+                line: ad.line.max(1),
+                col: ad.col.max(1),
+                end_line: ad.end_line.max(ad.line.max(1)),
+                end_col: ad.end_col.max(1),
+                message: ad.message.clone(),
             });
         }
         all_diags.sort_by_key(|d| (d.line, d.col, matches!(d.severity, runtime::DiagSeverity::Warning)));
@@ -803,7 +1517,8 @@ impl Editor {
         let row_h = ui.fonts_mut(|f| f.row_height(&font));
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, ' ')).max(6.0);
         let wrap = crate::studio_settings::flag("Studio", "Text Wrapping", false);
-        let bg = crate::studio_settings::script_colors().background;
+        let script_theme = ResolvedScriptTheme::active();
+        let bg = script_theme.background;
         let mut indent_cfg = indent::Cfg::from_settings();
         let file_indent = edit_ops::detect_file_indent(&buf.text, &indent_cfg);
         indent_cfg.spaces = file_indent.spaces;
@@ -811,6 +1526,7 @@ impl Editor {
         let pairs_cfg = pairs::Cfg::from_settings();
         let ac_cfg = autocomplete::Cfg::from_settings();
         let ac_colors = autocomplete::ThemeColors::from_settings();
+        let indent_unit = file_indent.unit();
 
         let total_lines = buf.text.split('\n').count().max(1);
         let mut open_global_find = false;
@@ -826,7 +1542,7 @@ impl Editor {
                 })
                 .or_insert(d.severity);
         }
-        let mut changed = false;
+        let mut changed = addon_key_changed;
 
         // Normalize mobile OS smart punctuation (iOS curly quotes “” / ‘’ and
         // double-hyphen em-dash —) into plain ASCII Luau punctuation before
@@ -855,7 +1571,15 @@ impl Editor {
 
         // 1. Autocomplete shortcuts (Ctrl+Space, Up/Down, Tab/Enter accept, Esc)
         let ac_action = if focused {
-            autocomplete::handle_keys(ui.ctx(), editor_id, &mut buf.text, &mut buf.autocomplete, &ac_cfg)
+            autocomplete::handle_keys(
+                ui.ctx(),
+                editor_id,
+                &mut buf.text,
+                &mut buf.autocomplete,
+                &ac_cfg,
+                &indent_unit,
+                &mut buf.active_snippet,
+            )
         } else {
             autocomplete::KeyAction::None
         };
@@ -865,15 +1589,23 @@ impl Editor {
             buf.completions.clear();
         }
 
-        // 2. Daily editing shortcuts (Ctrl+/, Alt+Up/Down, Shift+Alt+Down, Shift+Tab, Ctrl+D, Ctrl+F/H/G/W/Tab, F12)
+        // 1.5 Active snippet tabstop navigation (Tab / Shift+Tab / Esc) ahead of edit_ops & indent
+        let snippet_navigated = if focused {
+            snippets::handle_keys(ui.ctx(), editor_id, &buf.text, &mut buf.active_snippet)
+        } else {
+            false
+        };
+
+        // 2. Daily editing shortcuts (matched dynamically against shortcuts.script_editor_bindings())
         let shortcut = if focused {
-            edit_ops::handle_shortcuts(ui.ctx(), editor_id, &mut buf.text, file_indent)
+            edit_ops::handle_shortcuts(ui.ctx(), editor_id, &mut buf.text, file_indent, &script_bindings)
         } else {
             edit_ops::ShortcutOutcome::default()
         };
         if shortcut.text_changed {
             changed = true;
             buf.edited = Instant::now();
+            buf.active_snippet = None;
         }
         if shortcut.open_find || shortcut.open_replace {
             buf.find.open = true;
@@ -903,15 +1635,18 @@ impl Editor {
             buf.goto_line.input.clear();
         }
         let f12_goto = shortcut.goto_definition;
+        let req_format_document = shortcut.format_document;
         let req_close_tab = shortcut.close_tab;
         let req_next_tab = shortcut.next_tab;
 
         // 3. Studio's auto-indent, auto-`end` & auto-closing pairs
         let indented = focused
+            && !snippet_navigated
             && indent::handle_keys_with_pairs(ui.ctx(), editor_id, &mut buf.text, &indent_cfg, &pairs_cfg);
         if indented {
             changed = true;
             buf.edited = Instant::now();
+            buf.active_snippet = None;
         }
 
         // Compute active Find matches & bracket match pair for this frame's layout.
@@ -983,6 +1718,7 @@ impl Editor {
         let mut caret_rect: Option<egui::Rect> = None;
         let mut scroll_clip: Option<egui::Rect> = None;
         let mut hover_card_data: Option<(egui::Pos2, Option<analysis::HoverInfo>, Vec<runtime::ScriptDiag>)> = None;
+        let mut addon_hover_query: Option<(egui::Pos2, usize, usize, usize, String)> = None;
         let mut clicked_color_swatch: Option<(usize, egui::Rect)> = None;
         let swatch_size = color_swatches::swatch_size_for_row(row_h);
         let swatch_slot_w = color_swatches::swatch_slot_width(swatch_size);
@@ -1014,10 +1750,10 @@ impl Editor {
                     let mut gutter = LayoutJob::default();
                     for n in 1..=lines {
                         let c = match line_sev.get(&n) {
-                            Some(runtime::DiagSeverity::Error) => theme::ERROR,
-                            Some(runtime::DiagSeverity::Warning) => theme::WARN,
-                            None if caret_line == Some(n) => theme::TEXT,
-                            None => theme::TEXT_DIM,
+                            Some(runtime::DiagSeverity::Error) => theme::error(),
+                            Some(runtime::DiagSeverity::Warning) => theme::warn(),
+                            None if caret_line == Some(n) => script_theme.gutter_active_fg,
+                            None => script_theme.gutter_fg,
                         };
                         let nl = if n == lines { "" } else { "\n" };
                         gutter.append(
@@ -1035,10 +1771,27 @@ impl Editor {
                         egui::vec2(galley.size().x + 14.0, galley.size().y.max(row_h)),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(rect, 0.0, theme::PANEL_DARK);
+                    ui.painter().rect_filled(rect, 0.0, script_theme.gutter_bg);
                     ui.painter()
-                        .galley(rect.min + egui::vec2(5.0, 2.0), galley, theme::TEXT_DIM);
-                    decor::paint_diff_gutter(ui.painter(), rect, rect.min.y + 2.0, row_h, &buf.diff_lines);
+                        .galley(rect.min + egui::vec2(5.0, 2.0), galley, script_theme.gutter_fg);
+                    decor::paint_diff_gutter(
+                        ui.painter(),
+                        rect,
+                        rect.min.y + 2.0,
+                        row_h,
+                        &buf.diff_lines,
+                        &script_theme.decor,
+                    );
+                    // Paint addon gutter markers (`rustudio.editor.on_change` decorations).
+                    for dec in &buf.addon_decorations {
+                        if let Some(col) = dec.gutter_color {
+                            if dec.line >= 1 && dec.line <= lines {
+                                let cy = rect.min.y + 2.0 + (dec.line - 1) as f32 * row_h + row_h * 0.5;
+                                ui.painter()
+                                    .circle_filled(egui::pos2(rect.min.x + 3.5, cy), 2.8, col);
+                            }
+                        }
+                    }
                     if gutter_resp.hovered() {
                         if let Some(pos) = ui.ctx().pointer_hover_pos() {
                             let hovered_line = (((pos.y - rect.min.y - 2.0) / row_h).floor().max(0.0) as usize) + 1;
@@ -1047,8 +1800,18 @@ impl Editor {
                                 .filter(|d| d.line == hovered_line)
                                 .cloned()
                                 .collect();
-                            if !line_diags.is_empty() {
-                                hover_card_data = Some((pos, None, line_diags));
+                            let dec_tip = buf
+                                .addon_decorations
+                                .iter()
+                                .find(|d| d.line == hovered_line && d.tooltip.is_some())
+                                .and_then(|d| d.tooltip.as_ref())
+                                .map(|tip| analysis::HoverInfo {
+                                    title: tip.clone(),
+                                    detail: None,
+                                    goto: None,
+                                });
+                            if !line_diags.is_empty() || dec_tip.is_some() {
+                                hover_card_data = Some((pos, dec_tip, line_diags));
                             }
                         }
                     }
@@ -1060,6 +1823,11 @@ impl Editor {
                     let pre_layouter_text = buf.text.clone();
                     let pre_swatch_starts: Vec<usize> =
                         buf.color_swatches.iter().map(|s| s.range.start).collect();
+                    let pre_edit_text = if buf.active_snippet.is_some() {
+                        Some(buf.text.clone())
+                    } else {
+                        None
+                    };
                     let mut layouter = |ui: &egui::Ui,
                                         text: &dyn egui::TextBuffer,
                                         wrap_w: f32|
@@ -1081,6 +1849,7 @@ impl Editor {
                             starts,
                             swatch_slot_w,
                             font.clone(),
+                            &script_theme,
                         );
                         if wrap {
                             job.wrap.max_width = wrap_w;
@@ -1138,6 +1907,7 @@ impl Editor {
                         file_indent.width,
                         cur_caret_line,
                         cur_caret_band_y,
+                        &script_theme.decor,
                     );
 
                     // Paint Team Create remote collaborator selections, carets, and name pills.
@@ -1255,6 +2025,68 @@ impl Editor {
                         clicked_color_swatch = swatch_hit.clicked;
                     }
 
+                    // Paint addon inline end-of-line ghost decorations (`rustudio.editor.on_change`).
+                    if !buf.addon_decorations.is_empty() {
+                        let painter = ui.painter();
+                        let ghost_font = FontId::monospace((font.size - 1.0).max(9.5));
+                        for dec in &buf.addon_decorations {
+                            let Some(txt) = dec.text.as_deref() else { continue };
+                            let row_idx = dec.line.saturating_sub(1);
+                            if let Some(row) = out.galley.rows.get(row_idx) {
+                                let r = row.rect().translate(out.galley_pos.to_vec2());
+                                let col = dec
+                                    .color
+                                    .unwrap_or_else(|| theme::text_dim().gamma_multiply(0.75));
+                                painter.text(
+                                    egui::pos2(r.max.x + 14.0, r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    txt,
+                                    ghost_font.clone(),
+                                    col,
+                                );
+                            }
+                        }
+                    }
+
+                    // Paint Block or Underline cursor overlay when requested by a modal addon (e.g. Vim).
+                    if (focused || resp.has_focus())
+                        && addon_cursor_style != crate::addons::host::EditorCursorStyle::Line
+                    {
+                        if let Some(c) = out.cursor_range {
+                            let at = out
+                                .galley
+                                .pos_from_cursor(c.primary)
+                                .translate(out.galley_pos.to_vec2());
+                            let h = at.height().max(galley_row_h);
+                            let w = char_w.max(7.0);
+                            let col = theme::select();
+                            match addon_cursor_style {
+                                crate::addons::host::EditorCursorStyle::Block => {
+                                    let block = egui::Rect::from_min_size(at.min, egui::vec2(w, h));
+                                    ui.painter().rect_filled(
+                                        block,
+                                        1.5,
+                                        col.gamma_multiply(0.38),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        block,
+                                        1.5,
+                                        Stroke::new(1.2, col),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                crate::addons::host::EditorCursorStyle::Underline => {
+                                    let bar = egui::Rect::from_min_size(
+                                        egui::pos2(at.min.x, at.min.y + h - 2.5),
+                                        egui::vec2(w, 2.5),
+                                    );
+                                    ui.painter().rect_filled(bar, 1.0, col);
+                                }
+                                crate::addons::host::EditorCursorStyle::Line => {}
+                            }
+                        }
+                    }
+
                     // Hover card (type + docs + diagnostics) and Ctrl+Click Go-to-Definition!
                     if resp.hovered() && !swatch_hit.hovered_any && buf.color_picker.is_none() {
                         if let Some(pos) = ui.ctx().pointer_hover_pos() {
@@ -1282,6 +2114,19 @@ impl Editor {
                                 }
                             } else if !buf.autocomplete.open && (hover.is_some() || !hit_diags.is_empty()) {
                                 hover_card_data = Some((pos, hover, hit_diags));
+                            } else if !buf.autocomplete.open && has_addon_hover_handlers {
+                                let (ln, col) = crate::plugin_host::script_docs::pos_of(
+                                    &buf.text,
+                                    ccursor.index.0,
+                                );
+                                let word = word_at_byte(&buf.text, byte_idx);
+                                addon_hover_query = Some((
+                                    pos,
+                                    byte_idx,
+                                    ln.max(1) as usize,
+                                    col.max(1) as usize,
+                                    word,
+                                ));
                             }
                         }
                     }
@@ -1296,6 +2141,8 @@ impl Editor {
                             || resp.gained_focus()
                             || indented
                             || shortcut.text_changed
+                            || addon_key_changed
+                            || addon_key_moved_cursor
                             || ac_action == autocomplete::KeyAction::Accepted
                             || viewport_resized;
                         if keep_caret_visible {
@@ -1312,6 +2159,13 @@ impl Editor {
                     if resp.changed() {
                         changed = true;
                         buf.edited = Instant::now();
+                        if let (Some(before), Some(sess)) =
+                            (pre_edit_text.as_deref(), buf.active_snippet.as_mut())
+                        {
+                            if !sess.sync_with_text_edit(before, &buf.text) {
+                                buf.active_snippet = None;
+                            }
+                        }
                     }
                 });
             });
@@ -1343,6 +2197,7 @@ impl Editor {
             buf.last_scroll_y,
             content_h,
             viewport_h,
+            &script_theme.decor,
         ) {
             buf.pending_scroll_y = Some(target_y);
             buf.last_scroll_y = target_y;
@@ -1370,7 +2225,7 @@ impl Editor {
                 egui::Sense::click(),
             );
             let sticky_bg = if sticky_resp.hovered() {
-                theme::HOVER_BG
+                theme::hover_bg()
             } else {
                 Color32::from_rgba_unmultiplied(
                     bg.r().saturating_add(10),
@@ -1382,18 +2237,18 @@ impl Editor {
             ui.painter().rect_filled(sticky_rect, 0.0, sticky_bg);
             ui.painter().line_segment(
                 [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
-                Stroke::new(1.0, theme::DIVIDER),
+                Stroke::new(1.0, theme::divider()),
             );
             ui.painter().line_segment(
                 [sticky_rect.right_top(), sticky_rect.right_bottom()],
-                Stroke::new(1.0, theme::DIVIDER),
+                Stroke::new(1.0, theme::divider()),
             );
             ui.painter().with_clip_rect(sticky_rect.shrink2(egui::vec2(8.0, 0.0))).text(
                 egui::pos2(sticky_rect.min.x + 10.0, sticky_rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 format!("{:>4}  {}", sf.start_line, sf.header),
                 FontId::monospace(11.5),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             if sticky_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1416,12 +2271,12 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 egui::Frame::NONE
                     .fill(Color32::from_rgba_unmultiplied(
-                        theme::PANEL.r(),
-                        theme::PANEL.g(),
-                        theme::PANEL.b(),
+                        theme::panel().r(),
+                        theme::panel().g(),
+                        theme::panel().b(),
                         236,
                     ))
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(6.0)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 3],
@@ -1440,11 +2295,11 @@ impl Editor {
                             } else {
                                 if error_count > 0 {
                                     let btn = egui::Button::new(
-                                        RichText::new(format!("✖ {error_count}")).size(11.5).color(theme::ERROR),
+                                        RichText::new(format!("✖ {error_count}")).size(11.5).color(theme::error()),
                                     )
-                                    .fill(if buf.show_diags { theme::ACTIVE_TAB } else { Color32::TRANSPARENT })
+                                    .fill(if buf.show_diags { theme::active_tab() } else { Color32::TRANSPARENT })
                                     .stroke(if buf.show_diags {
-                                        Stroke::new(1.0, theme::DIVIDER)
+                                        Stroke::new(1.0, theme::divider())
                                     } else {
                                         Stroke::NONE
                                     })
@@ -1455,11 +2310,11 @@ impl Editor {
                                 }
                                 if warning_count > 0 {
                                     let btn = egui::Button::new(
-                                        RichText::new(format!("⚠ {warning_count}")).size(11.5).color(theme::WARN),
+                                        RichText::new(format!("⚠ {warning_count}")).size(11.5).color(theme::warn()),
                                     )
-                                    .fill(if buf.show_diags { theme::ACTIVE_TAB } else { Color32::TRANSPARENT })
+                                    .fill(if buf.show_diags { theme::active_tab() } else { Color32::TRANSPARENT })
                                     .stroke(if buf.show_diags {
-                                        Stroke::new(1.0, theme::DIVIDER)
+                                        Stroke::new(1.0, theme::divider())
                                     } else {
                                         Stroke::NONE
                                     })
@@ -1477,7 +2332,7 @@ impl Editor {
                                     egui::pos2(sep_rect.center().x, sep_rect.min.y),
                                     egui::pos2(sep_rect.center().x, sep_rect.max.y),
                                 ],
-                                Stroke::new(1.0, theme::DIVIDER),
+                                Stroke::new(1.0, theme::divider()),
                             );
 
                             let find_tip = if mobile { "Find & Replace" } else { "Find & Replace (Ctrl+F / Ctrl+H)" };
@@ -1498,10 +2353,10 @@ impl Editor {
 
         // Collapsible Bottom Problems Drawer (above status footer — never shifts the top of code!)
         if problems_rect.height() >= 32.0 && buf.show_diags && !all_diags.is_empty() {
-            ui.painter().rect_filled(problems_rect, 0.0, theme::PANEL);
+            ui.painter().rect_filled(problems_rect, 0.0, theme::panel());
             ui.painter().line_segment(
                 [problems_rect.left_top(), problems_rect.right_top()],
-                Stroke::new(1.0, theme::DIVIDER),
+                Stroke::new(1.0, theme::divider()),
             );
             let mut prob_ui = ui.new_child(
                 egui::UiBuilder::new().max_rect(problems_rect.shrink2(egui::vec2(8.0, 4.0))),
@@ -1511,7 +2366,7 @@ impl Editor {
                     RichText::new(format!("Problems ({})", all_diags.len()))
                         .size(11.5)
                         .strong()
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if decor::crisp_icon_btn(ui, "x", false, "Close Problems") {
@@ -1525,13 +2380,13 @@ impl Editor {
                 .show(&mut prob_ui, |ui| {
                     for d in &all_diags {
                         let (glyph, color) = match d.severity {
-                            runtime::DiagSeverity::Error => ("✖", theme::ERROR),
-                            runtime::DiagSeverity::Warning => ("⚠", theme::WARN),
+                            runtime::DiagSeverity::Error => ("✖", theme::error()),
+                            runtime::DiagSeverity::Warning => ("⚠", theme::warn()),
                         };
                         let row_w = ui.available_width();
                         let (rr, resp) = ui.allocate_exact_size(egui::vec2(row_w, 20.0), egui::Sense::click());
                         if resp.hovered() {
-                            ui.painter().rect_filled(rr, 4.0, theme::HOVER_BG);
+                            ui.painter().rect_filled(rr, 4.0, theme::hover_bg());
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         ui.painter().text(
@@ -1546,14 +2401,14 @@ impl Editor {
                             egui::Align2::LEFT_CENTER,
                             format!("Ln {:>4}", d.line),
                             FontId::monospace(11.0),
-                            theme::TEXT_DIM,
+                            theme::text_dim(),
                         );
                         ui.painter().text(
                             egui::pos2(rr.min.x + 84.0, rr.center().y),
                             egui::Align2::LEFT_CENTER,
                             &d.message,
                             FontId::proportional(11.5),
-                            theme::TEXT,
+                            theme::text(),
                         );
                         if resp.clicked() {
                             goto = Some(d.line);
@@ -1566,21 +2421,45 @@ impl Editor {
 
         // Sleek bottom status footer (`Ln X, Col Y` · `Outline` · `Tabs: 4` · `N lines` · `Luau`)
         if footer_rect.height() >= 16.0 {
-            ui.painter().rect_filled(footer_rect, 0.0, theme::PANEL_DARK);
+            ui.painter().rect_filled(footer_rect, 0.0, theme::panel_dark());
             ui.painter().line_segment(
                 [egui::pos2(footer_rect.min.x, footer_rect.min.y), egui::pos2(footer_rect.max.x, footer_rect.min.y)],
-                Stroke::new(1.0, theme::DIVIDER),
+                Stroke::new(1.0, theme::divider()),
             );
             let mut footer_ui = ui.new_child(
                 egui::UiBuilder::new().max_rect(footer_rect.shrink2(egui::vec2(10.0, 0.0))),
             );
             footer_ui.horizontal_centered(|ui| {
+                // Phase 2B addon mode/status badge (e.g. Vim `-- NORMAL --` / `-- INSERT --`).
+                if let Some(badge) = &addon_status_badge {
+                    let tint = badge.color.unwrap_or_else(theme::select);
+                    let badge_font = FontId::new(10.5, egui::FontFamily::Name("bold".into()));
+                    let tw = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(badge.text.clone(), badge_font.clone(), tint)
+                            .size()
+                            .x
+                    });
+                    let (br, _) = ui.allocate_exact_size(
+                        egui::vec2(tw + 12.0, 15.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(br, 3.0, tint.gamma_multiply(0.20));
+                    ui.painter().rect_stroke(
+                        br,
+                        3.0,
+                        Stroke::new(0.8, tint.gamma_multiply(0.55)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter()
+                        .text(br.center(), egui::Align2::CENTER_CENTER, &badge.text, badge_font, tint);
+                    ui.add_space(4.0);
+                }
                 let ln_btn = ui
                     .add(
                         egui::Button::new(
                             RichText::new(format!("Ln {}, Col {}", buf.last_cursor.0, buf.last_cursor.1))
                                 .size(11.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
@@ -1600,9 +2479,9 @@ impl Editor {
                         .find(|f| buf.last_cursor.0 >= f.start_line && buf.last_cursor.0 <= f.end_line)
                         .map(|f| f.name.as_str())
                         .unwrap_or("Outline");
-                    ui.label(RichText::new("·").size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("·").size(11.0).color(theme::text_dim()));
                     egui::ComboBox::from_id_salt(("script_outline", r))
-                        .selected_text(RichText::new(cur_fn).size(11.0).color(theme::TEXT_DIM))
+                        .selected_text(RichText::new(cur_fn).size(11.0).color(theme::text_dim()))
                         .width(120.0)
                         .show_ui(ui, |ui| {
                             for f in &buf.fn_spans {
@@ -1623,7 +2502,7 @@ impl Editor {
                             total_lines
                         ))
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                 });
             });
@@ -1731,6 +2610,7 @@ impl Editor {
                             changed = true;
                             color_picker_changed = true;
                             buf.edited = Instant::now();
+                            buf.active_snippet = None;
                             buf.color_swatches = color_swatches::find_swatches(&buf.text);
                             buf.color_swatches_for = Some(buf.text.clone());
                             ui.ctx().request_repaint();
@@ -1825,8 +2705,68 @@ impl Editor {
         }
 
         let manual_trigger = ac_action == autocomplete::KeyAction::ManualTrigger;
+
+        // Paint addon-provided hover card (`rustudio.editor.on_hover`) when no built-in hover matched.
+        if hover_card_data.is_none() {
+            if let Some((pos, byte_idx, ln, col, word)) = addon_hover_query {
+                if let Some(txt) = self.scripts.bufs.get(&r).map(|b| b.text.clone()) {
+                    if let Some(ah) = self.ui.addon_host.collect_script_hover(
+                        &script_id,
+                        &txt,
+                        byte_idx,
+                        ln,
+                        col,
+                        &word,
+                    ) {
+                        let info = analysis::HoverInfo {
+                            title: ah.title,
+                            detail: ah.detail,
+                            goto: None,
+                        };
+                        decor::paint_hover_card(ui.ctx(), pos, Some(&info), &[]);
+                    }
+                }
+            }
+        }
+
+        // Phase 2B: `Shift+Alt+F` Format Document via highest-precedence enabled formatter addon.
+        if req_format_document {
+            if let Some(cur_text) = self.scripts.bufs.get(&r).map(|b| b.text.clone()) {
+                if let Some(formatted) = self.ui.addon_host.format_script(
+                    &script_id,
+                    &script_name,
+                    &cur_text,
+                    file_indent.spaces,
+                    file_indent.width,
+                ) {
+                    if formatted != cur_text {
+                        if let Some(b) = self.scripts.bufs.get_mut(&r) {
+                            let (cb, ab) = load_cursor_bytes(ui.ctx(), editor_id, &b.text);
+                            let mut st =
+                                egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+                            edit_ops::push_undo(&mut st, &cur_text, ab, cb);
+                            b.text = formatted;
+                            let clamped = byte_to_clamped_char(&b.text, cb);
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(clamped),
+                            )));
+                            st.store(ui.ctx(), editor_id);
+                            b.edited = Instant::now();
+                            b.active_snippet = None;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
         if changed || manual_trigger {
-            let text = buf.text.clone();
+            let text = self
+                .scripts
+                .bufs
+                .get(&r)
+                .map(|b| b.text.clone())
+                .unwrap_or_default();
             if changed {
                 if let Some(c) = crate::plugin_host::script_docs::diff(&source, &text) {
                     crate::plugin_host::script_docs::changed(r, vec![c]);
@@ -1891,7 +2831,29 @@ impl Editor {
             }
         }
 
-        // Update built-in + plugin autocomplete state.
+        // Collect addon-contributed completions (`rustudio.editor.on_complete`) when refreshing.
+        let mut addon_completions = Vec::new();
+        if has_addon_completion_handlers && (manual_trigger || changed) {
+            if let (Some(at), Some(txt)) =
+                (cursor_byte, self.scripts.bufs.get(&r).map(|b| b.text.clone()))
+            {
+                let (ln, col) = crate::plugin_host::script_docs::pos_of(
+                    &txt,
+                    txt[..at.min(txt.len())].chars().count(),
+                );
+                let prefix = word_at_byte(&txt, at);
+                addon_completions = self.ui.addon_host.collect_script_completions(
+                    &script_id,
+                    &txt,
+                    at,
+                    ln.max(1) as usize,
+                    col.max(1) as usize,
+                    &prefix,
+                );
+            }
+        }
+
+        // Update built-in + plugin + addon autocomplete state.
         if let Some(b) = self.scripts.bufs.get_mut(&r) {
             if manual_trigger {
                 if let Some(at) = cursor_byte {
@@ -1904,6 +2866,7 @@ impl Editor {
                         &ac_cfg,
                         true,
                     );
+                    b.autocomplete.merge_addon_items(&addon_completions, &b.text, at);
                 } else {
                     b.autocomplete.dismiss();
                 }
@@ -1924,6 +2887,7 @@ impl Editor {
                         &ac_cfg,
                         false,
                     );
+                    b.autocomplete.merge_addon_items(&addon_completions, &b.text, at);
                 } else {
                     b.autocomplete.dismiss();
                 }
@@ -1962,6 +2926,8 @@ impl Editor {
                     idx,
                     autocomplete::AcceptKey::Click,
                     &ac_cfg,
+                    &indent_unit,
+                    &mut b.active_snippet,
                 ) {
                     b.completions.clear();
                     b.edited = Instant::now();
@@ -2196,6 +3162,61 @@ fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
     b.is_some_and(|b| b.checked.as_deref() != Some(b.text.as_str()))
 }
 
+// ------------------------------------------------------------------ Phase 2B addon helpers
+
+fn load_cursor_bytes(ctx: &egui::Context, editor_id: egui::Id, text: &str) -> (usize, usize) {
+    let Some(st) = egui::TextEdit::load_state(ctx, editor_id) else {
+        return (0, 0);
+    };
+    let Some(cr) = st.cursor.char_range() else {
+        return (0, 0);
+    };
+    let char_to_byte = |ci: usize| {
+        text.char_indices()
+            .nth(ci)
+            .map_or(text.len(), |(idx, _)| idx)
+    };
+    (char_to_byte(cr.primary.index.0), char_to_byte(cr.secondary.index.0))
+}
+
+fn clamp_char_boundary(text: &str, byte: usize) -> usize {
+    let mut b = byte.min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
+fn byte_to_clamped_char(text: &str, byte: usize) -> usize {
+    let b = clamp_char_boundary(text, byte);
+    text[..b].chars().count()
+}
+
+fn apply_addon_text_edits(text: &mut String, edits: &[crate::addons::host::ScriptTextEdit]) {
+    let mut sorted: Vec<&crate::addons::host::ScriptTextEdit> = edits.iter().collect();
+    sorted.sort_by(|a, b| b.start.cmp(&a.start).then_with(|| b.end.cmp(&a.end)));
+    for e in sorted {
+        let s = clamp_char_boundary(text, e.start);
+        let end = clamp_char_boundary(text, e.end.max(s));
+        text.replace_range(s..end, &e.text);
+    }
+}
+
+fn word_at_byte(text: &str, byte: usize) -> String {
+    let bytes = text.as_bytes();
+    let idx = byte.min(bytes.len());
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut s = idx;
+    while s > 0 && is_id(bytes[s - 1]) {
+        s -= 1;
+    }
+    let mut e = idx;
+    while e < bytes.len() && is_id(bytes[e]) {
+        e += 1;
+    }
+    text.get(s..e).unwrap_or("").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2360,12 +3381,68 @@ mod tests {
     }
 
     #[test]
+    fn expanded_tokenizer_classifies_all_luau_token_kinds() {
+        let src = "export type Foo = number\nlocal x: Foo = true\nself:Run(\"hi\\n\")\nobj.Prop = foo(1)";
+        let toks: Vec<(&str, Tok)> = tokenize_highlight(src)
+            .into_iter()
+            .filter(|(r, t)| !(*t == Tok::Plain && src[r.clone()].trim().is_empty()))
+            .map(|(r, t)| (&src[r], t))
+            .collect();
+
+        assert!(toks.contains(&("export", Tok::TypeKeyword)));
+        assert!(toks.contains(&("type", Tok::TypeKeyword)));
+        assert!(toks.contains(&("true", Tok::BoolNil)));
+        assert!(toks.contains(&("Foo", Tok::TypeAnnotation)));
+        assert!(toks.contains(&("self", Tok::SelfVar)));
+        assert!(toks.contains(&("Run", Tok::MethodCall)));
+        assert!(toks.contains(&("\\n", Tok::StringEscape)));
+        assert!(toks.contains(&("Prop", Tok::Property)));
+        assert!(toks.contains(&("foo", Tok::FunctionCall)));
+        assert!(toks.contains(&("(", Tok::Bracket)));
+        assert!(toks.contains(&(")", Tok::Bracket)));
+    }
+
+    #[test]
+    fn script_theme_applies_token_bold_italic_underline_and_colors() {
+        let mut st = rustudio_addons::ScriptTheme::base_light();
+        st.tokens.keyword.bold = true;
+        st.tokens.comment.italic = true;
+        st.tokens.comment.underline = true;
+        let resolved = ResolvedScriptTheme::from_addon(&st);
+        let job = highlight_with_theme(
+            "local x = 1 -- note",
+            &[],
+            None,
+            &[],
+            None,
+            FontId::monospace(13.0),
+            &resolved,
+        );
+        let kw_sec = job
+            .sections
+            .iter()
+            .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "local")
+            .unwrap();
+        assert_eq!(kw_sec.format.font_id.family, egui::FontFamily::Name("mono-bold".into()));
+        assert_eq!(kw_sec.format.color, crate::addons::rgba_to_color32(st.tokens.keyword.color));
+
+        let cmt_sec = job
+            .sections
+            .iter()
+            .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "-- note")
+            .unwrap();
+        assert!(cmt_sec.format.italics);
+        assert_ne!(cmt_sec.format.underline, Stroke::NONE);
+    }
+
+    #[test]
     fn color_swatch_leading_space_preserves_galley_caret_positions() {
         let src = "local a, b = Color3.fromRGB(255, 0, 0), Color3.fromHex(\"#00FF00\")";
         let swatches = color_swatches::find_swatches(src);
         assert_eq!(swatches.len(), 2);
         let starts: Vec<usize> = swatches.iter().map(|s| s.range.start).collect();
         let slot_w = color_swatches::swatch_slot_width(11.0);
+        let resolved = ResolvedScriptTheme::from_addon(&rustudio_addons::ScriptTheme::base_dark());
 
         let job = highlight_with_theme_and_swatches(
             src,
@@ -2376,6 +3453,7 @@ mod tests {
             &starts,
             slot_w,
             FontId::monospace(14.0),
+            &resolved,
         );
         // Zero bytes inserted or removed: TextEdit byte/char offsets stay 1:1.
         assert_eq!(job.text, src);
@@ -2459,5 +3537,4 @@ mod tests {
         st.set_undoer(undoer);
         st.store(&ctx, editor_id);
     }
-
 }

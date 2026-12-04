@@ -1466,7 +1466,7 @@ local function adorn_hit(a, o, d)
         return ray_cylinder(o, d, base, a.Radius, a.InnerRadius, a.Height, a.Angle)
     end
     if a:IsA("ConeHandleAdornment") then
-        return ray_box(o, d, base, Vector3.new(a.Radius * 2, a.Radius * 2, a.Height))
+        return ray_box(o, d, base * CFrame.new(0, 0, -a.Height / 2), Vector3.new(a.Radius * 2, a.Radius * 2, a.Height))
     end
     if a:IsA("PyramidHandleAdornment") then
         return ray_box(o, d, base * CFrame.new(0, 0, -a.Height / 2), Vector3.new(a.Size, a.Size, a.Height))
@@ -2279,7 +2279,12 @@ methods["ParticleEmitter2D.Clear"] = function(self) G.p2d(self, 0) end
 -- Scale, or a GuiButton held down: UIButton, UIModifier). An action's state
 -- starts at its type's zero; Bool actions fire Pressed / Released, every
 -- change fires StateChanged(state).
-local action_state = setmetatable({}, { __mode = "k" })
+-- Strong (pruned in prune() when an action is destroyed): inst_value interns
+-- userdata in a weak-value table, so with __mode = "k" an action no script
+-- held a reference to lost its state at the next collection. A held key
+-- read back as nothing (a car game looks its actions up by name each step:
+-- the throttle cut out while W was still down).
+local action_state = {}
 local action_type = setmetatable({}, { __mode = "k" })
 local function zero_of(t)
     if t == Enum.InputActionType.Bool then return false end
@@ -3766,7 +3771,7 @@ local function prune()
     if press and not pcall(function() return press.a.Parent end) then press = nil end
     if focused and not pcall(function() return focused.Parent end) then focused = nil G.set_focus(nil) end
     if equipped_tool and not pcall(function() return equipped_tool.Parent end) then equipped_tool = nil end
-    drop_gone(styled, style_targets, rule_props, rule_trans, sheet_derives, query_conds, pseudo_kids)
+    drop_gone(styled, style_targets, rule_props, rule_trans, sheet_derives, query_conds, pseudo_kids, action_state)
 end
 
 local last_prune_rev = -1

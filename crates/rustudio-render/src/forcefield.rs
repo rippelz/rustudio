@@ -1090,62 +1090,70 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("WGSL validation failed for {label}: {e:?}"));
+            let _ = &info;
 
-            // Vulkan (SPIR-V)
-            if !is_gl {
-                wgpu::naga::back::spv::write_vec(
-                    &module,
-                    &info,
-                    &wgpu::naga::back::spv::Options::default(),
-                    None,
-                )
-                .unwrap_or_else(|e| panic!("SPIR-V codegen failed for {label}: {e:?}"));
-
-                // DX12 (HLSL)
-                let mut hlsl = String::new();
-                wgpu::naga::back::hlsl::Writer::new(
-                    &mut hlsl,
-                    &wgpu::naga::back::hlsl::Options::default(),
-                    &wgpu::naga::back::hlsl::PipelineOptions::default(),
-                )
-                .write(&module, &info, None)
-                .unwrap_or_else(|e| panic!("HLSL codegen failed for {label}: {e:?}"));
-                assert!(!hlsl.is_empty());
-            }
-
-            // OpenGL (GLSL ES 3.00 / desktop GL) for all 6 entry points
-            if is_gl {
-                for (stage, ep) in [
-                    (wgpu::naga::ShaderStage::Vertex, "vs_shell"),
-                    (wgpu::naga::ShaderStage::Fragment, "fs_shell"),
-                    (wgpu::naga::ShaderStage::Vertex, "vs_vortex"),
-                    (wgpu::naga::ShaderStage::Fragment, "fs_vortex"),
-                    (wgpu::naga::ShaderStage::Vertex, "vs_sparkle"),
-                    (wgpu::naga::ShaderStage::Fragment, "fs_sparkle"),
-                ] {
-                    let mut glsl = String::new();
-                    let opts = wgpu::naga::back::glsl::Options {
-                        version: wgpu::naga::back::glsl::Version::new_gles(300),
-                        ..Default::default()
-                    };
-                    let pipe = wgpu::naga::back::glsl::PipelineOptions {
-                        shader_stage: stage,
-                        entry_point: ep.to_string(),
-                        multiview: None,
-                    };
-                    let mut writer = wgpu::naga::back::glsl::Writer::new(
-                        &mut glsl,
+            // wgpu only enables naga's SPIR-V / HLSL / GLSL backends on
+            // Linux and Windows (macOS compiles only the Metal backend).
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                // Vulkan (SPIR-V)
+                if !is_gl {
+                    wgpu::naga::back::spv::write_vec(
                         &module,
                         &info,
-                        &opts,
-                        &pipe,
-                        wgpu::naga::proc::BoundsCheckPolicies::default(),
+                        &wgpu::naga::back::spv::Options::default(),
+                        None,
                     )
-                    .unwrap_or_else(|e| panic!("GLSL writer init failed for {label}/{ep}: {e:?}"));
-                    writer
-                        .write()
-                        .unwrap_or_else(|e| panic!("GLSL codegen failed for {label}/{ep}: {e:?}"));
-                    assert!(!glsl.is_empty());
+                    .unwrap_or_else(|e| panic!("SPIR-V codegen failed for {label}: {e:?}"));
+
+                    // DX12 (HLSL)
+                    let mut hlsl = String::new();
+                    wgpu::naga::back::hlsl::Writer::new(
+                        &mut hlsl,
+                        &wgpu::naga::back::hlsl::Options::default(),
+                        &wgpu::naga::back::hlsl::PipelineOptions::default(),
+                    )
+                    .write(&module, &info, None)
+                    .unwrap_or_else(|e| panic!("HLSL codegen failed for {label}: {e:?}"));
+                    assert!(!hlsl.is_empty());
+                }
+
+                // OpenGL (GLSL ES 3.00 / desktop GL) for all 6 entry points
+                if is_gl {
+                    for (stage, ep) in [
+                        (wgpu::naga::ShaderStage::Vertex, "vs_shell"),
+                        (wgpu::naga::ShaderStage::Fragment, "fs_shell"),
+                        (wgpu::naga::ShaderStage::Vertex, "vs_vortex"),
+                        (wgpu::naga::ShaderStage::Fragment, "fs_vortex"),
+                        (wgpu::naga::ShaderStage::Vertex, "vs_sparkle"),
+                        (wgpu::naga::ShaderStage::Fragment, "fs_sparkle"),
+                    ] {
+                        let mut glsl = String::new();
+                        let opts = wgpu::naga::back::glsl::Options {
+                            version: wgpu::naga::back::glsl::Version::new_gles(300),
+                            ..Default::default()
+                        };
+                        let pipe = wgpu::naga::back::glsl::PipelineOptions {
+                            shader_stage: stage,
+                            entry_point: ep.to_string(),
+                            multiview: None,
+                        };
+                        let mut writer = wgpu::naga::back::glsl::Writer::new(
+                            &mut glsl,
+                            &module,
+                            &info,
+                            &opts,
+                            &pipe,
+                            wgpu::naga::proc::BoundsCheckPolicies::default(),
+                        )
+                        .unwrap_or_else(|e| {
+                            panic!("GLSL writer init failed for {label}/{ep}: {e:?}")
+                        });
+                        writer.write().unwrap_or_else(|e| {
+                            panic!("GLSL codegen failed for {label}/{ep}: {e:?}")
+                        });
+                        assert!(!glsl.is_empty());
+                    }
                 }
             }
         }

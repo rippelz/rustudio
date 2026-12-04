@@ -1195,23 +1195,24 @@ impl PluginHost {
             let keep: Vec<_> = d.selection.iter().copied().filter(|r| d.is_ancestor(root, *r)).collect();
             if keep.len() != d.selection.len() {
                 w.dm().selection = keep;
+                let seq = w.conn_seq();
                 drop(w);
                 if let Some(mut v) = vm::vm(&e.rt.lua) {
-                    v.selection_fires += 1;
+                    v.selection_fires.push(seq);
                 }
             }
         }
         // Selection:Set / Add / Remove of this frame, after the callers yielded.
-        let fires = vm::vm(&e.rt.lua).map(|mut v| std::mem::take(&mut v.selection_fires)).unwrap_or(0);
-        if fires > 0 {
+        let fires = vm::vm(&e.rt.lua).map(|mut v| std::mem::take(&mut v.selection_fires)).unwrap_or_default();
+        if !fires.is_empty() {
             let sel = rustudio_engine::runtime::world(&e.rt.lua).ok().and_then(|w| {
                 let d = w.d();
                 d.find_child(d.dom.root_ref(), "Selection")
             });
             if let Some(sel) = sel {
-                for _ in 0..fires {
-                    e.rt.fire(sel, "SelectionChanged", vec![]);
-                    e.rt.fire(sel, "SelectionChangedThisFrame", vec![]);
+                for seq in fires {
+                    e.rt.fire_at_seq(sel, "SelectionChanged", vec![], seq);
+                    e.rt.fire_at_seq(sel, "SelectionChangedThisFrame", vec![], seq);
                 }
                 e.rt.dispatch();
             }

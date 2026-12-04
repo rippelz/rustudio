@@ -60,7 +60,7 @@ pub fn window(ctx: &egui::Context, dpi: &mut f32) -> Outcome {
             for x in [card.min.x, card.max.x] {
                 let mut y = area.min.y;
                 while y < area.max.y {
-                    p.vline(x, y..=(y + 4.0).min(area.max.y), Stroke::new(1.0, theme::TEXT_DIM));
+                    p.vline(x, y..=(y + 4.0).min(area.max.y), Stroke::new(1.0, theme::text_dim()));
                     y += 8.0;
                 }
             }

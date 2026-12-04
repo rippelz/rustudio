@@ -1224,6 +1224,9 @@ pub fn joints_key(doc: &Document, model: Ref) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for i in doc.dom.descendants_of(model).filter(|i| is_rig_joint(&i.class)) {
+        if !rustudio_core::body::joint_enabled(doc, i.referent()) {
+            continue;
+        }
         let Some((p0, p1, c0, c1)) = joint_frames(doc, i.referent()) else { continue };
         (i.referent(), p0, p1).hash(&mut h);
         for x in [c0, c1] {
@@ -1248,6 +1251,9 @@ impl Rig {
             .filter(|i| is_rig_joint(&i.class))
             .filter_map(|i| {
                 let r = i.referent();
+                if !rustudio_core::body::joint_enabled(doc, r) {
+                    return None;
+                }
                 let (part0, part1, c0, c1) = joint_frames(doc, r)?;
                 Some(Joint { motor: r, name: i.name.clone(), part0, part1, c0, c1 })
             })
@@ -1584,6 +1590,37 @@ mod tests {
             ),
         );
         (d, m)
+    }
+
+    #[test]
+    fn disabled_duplicate_hip_does_not_override_the_walk_pose() {
+        let (mut d, model) = spawn(RigType::R6);
+        let rig = Rig::read(&d, model);
+        let hip = rig.joints.iter().find(|j| j.name == "Left Hip").unwrap();
+        let (motor, torso, leg, c0, c1) = (hip.motor, hip.part0, hip.part1, hip.c0, hip.c1);
+        let key = joints_key(&d, model);
+        let duplicate = d.dom.insert(torso, InstanceBuilder::new("Motor6D")
+            .with_name("InactiveHip")
+            .with_property("Part0", torso)
+            .with_property("Part1", leg)
+            .with_property("C0", c0.to_cframe())
+            .with_property("C1", c1.to_cframe())
+            .with_property("Enabled", false));
+        assert_eq!(joints_key(&d, model), key);
+        let rig = Rig::read(&d, model);
+        assert!(!rig.joints.iter().any(|j| j.motor == duplicate));
+        let root = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
+        let transforms = HashMap::from([(motor, Xform {
+            pos: Vec3::ZERO, rot: Mat3::from_rotation_x(0.75),
+        })]);
+        let pose = rig.solve(root, &transforms);
+        assert_eq!(pose.iter().filter(|(r, _)| *r == leg).count(), 1);
+        let bent = pose.iter().find(|(r, _)| *r == leg).unwrap().1;
+        let rest = rig.solve(root, &HashMap::new());
+        let rest = rest.iter().find(|(r, _)| *r == leg).unwrap().1;
+        assert!(!bent.rot.abs_diff_eq(rest.rot, 1e-4));
+        d.dom.get_by_ref_mut(duplicate).unwrap().properties.insert(ustr("Enabled"), Variant::Bool(true));
+        assert_ne!(joints_key(&d, model), key);
     }
 
     #[test]

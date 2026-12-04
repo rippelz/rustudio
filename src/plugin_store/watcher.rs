@@ -13,7 +13,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+use rustudio_core::time::Instant;
 
 use super::runtime::PluginRuntime;
 use super::{scan_local, Store};
@@ -38,8 +39,15 @@ pub struct Watcher {
 }
 
 fn stamp(p: &Path) -> Stamp {
-    let m = std::fs::metadata(p).ok();
-    (m.as_ref().and_then(|m| m.modified().ok()), m.map(|m| m.len()).unwrap_or(0))
+    #[cfg(target_arch = "wasm32")]
+    {
+        return (None, super::web_fs::len(p).unwrap_or(0));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let m = std::fs::metadata(p).ok();
+        (m.as_ref().and_then(|m| m.modified().ok()), m.map(|m| m.len()).unwrap_or(0))
+    }
 }
 
 impl Watcher {

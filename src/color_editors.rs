@@ -22,7 +22,7 @@
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use rbx_dom_weak::types::BrickColor;
 
-use crate::properties::TEXT;
+use crate::properties::text as prop_text;
 
 const BG: Color32 = Color32::from_rgb(25, 26, 31);
 const BUTTON: Color32 = Color32::from_rgb(53, 55, 65);
@@ -142,7 +142,7 @@ pub fn brick_popup_ui(ctx: &egui::Context, pop: &mut BrickPopup, current: Option
             }
             let mr = more_colors_rect(rect.min);
             painter.rect_filled(mr, 2.0, BUTTON);
-            painter.text(mr.center(), egui::Align2::CENTER_CENTER, "More Colors", FontId::proportional(UI_FONT), TEXT);
+            painter.text(mr.center(), egui::Align2::CENTER_CENTER, "More Colors", FontId::proportional(UI_FONT), prop_text());
             if resp.clicked() {
                 if let Some(n) = pop.hovered {
                     if let Some(b) = BrickColor::from_number(n) {
@@ -156,11 +156,11 @@ pub fn brick_popup_ui(ctx: &egui::Context, pop: &mut BrickPopup, current: Option
                 let name = BrickColor::from_number(n).map(|b| b.to_string()).unwrap_or_default();
                 let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("brickcolor_name"));
                 let p = ctx.layer_painter(layer);
-                let g = p.layout_no_wrap(name, FontId::proportional(UI_FONT), TEXT);
+                let g = p.layout_no_wrap(name, FontId::proportional(UI_FONT), prop_text());
                 let r = Rect::from_min_size(h + Vec2::new(14.0, 18.0), g.size() + Vec2::new(10.0, 6.0));
                 p.rect_filled(r, 2.0, Color32::from_rgb(40, 41, 49));
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, EDGE_DARK), egui::StrokeKind::Inside);
-                p.galley(r.min + Vec2::new(5.0, 3.0), g, TEXT);
+                p.galley(r.min + Vec2::new(5.0, 3.0), g, prop_text());
             }
             rect
         });
@@ -309,7 +309,7 @@ fn button(ui: &mut egui::Ui, rect: Rect, label: &str) -> bool {
     let resp = ui.interact(rect, ui.id().with(("qtbtn", label)), Sense::click());
     let fill = if resp.hovered() { Color32::from_rgb(63, 65, 77) } else { BUTTON };
     ui.painter().rect_filled(rect, 2.0, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(UI_FONT), TEXT);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(UI_FONT), prop_text());
     resp.clicked()
 }
 
@@ -386,7 +386,7 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             p.rect_filled(full.expand(1.0), 0.0, EDGE_DARK);
             let title = Rect::from_min_size(full.min, Vec2::new(DIALOG_SIZE.x, TITLE_H));
             p.rect_filled(title, 0.0, Color32::from_rgb(32, 34, 39));
-            p.text(title.center(), egui::Align2::CENTER_CENTER, "Select Color", FontId::proportional(UI_FONT), TEXT);
+            p.text(title.center(), egui::Align2::CENTER_CENTER, "Select Color", FontId::proportional(UI_FONT), prop_text());
             let close = Rect::from_center_size(Pos2::new(title.max.x - 14.0, title.center().y), Vec2::splat(16.0));
             let title_drag_rect = Rect::from_min_max(title.min, Pos2::new(close.min.x - 4.0, title.max.y));
             let title_resp = ui.interact(title_drag_rect, ui.id().with("title_drag"), Sense::drag());
@@ -396,14 +396,14 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             } else if title_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
-            rustudio_engine::ti::paint(&p, close, "x", TEXT);
+            rustudio_engine::ti::paint(&p, close, "x", prop_text());
             if ui.interact(close, ui.id().with("close"), Sense::click()).clicked() {
                 out = DialogOut::Cancel;
             }
             p.rect_filled(Rect::from_min_size(o, DIALOG_SIZE), 0.0, BG);
             let font = FontId::proportional(UI_FONT);
-            p.text(o + Vec2::new(11.0, 18.0), egui::Align2::LEFT_CENTER, "Basic colors", font.clone(), TEXT);
-            p.text(o + Vec2::new(11.0, 258.0), egui::Align2::LEFT_CENTER, "Custom colors", font.clone(), TEXT);
+            p.text(o + Vec2::new(11.0, 18.0), egui::Align2::LEFT_CENTER, "Basic colors", font.clone(), prop_text());
+            p.text(o + Vec2::new(11.0, 258.0), egui::Align2::LEFT_CENTER, "Custom colors", font.clone(), prop_text());
             // Basic and custom colour cells (18 × 14 on a 28 × 24 pitch).
             let mut picked: Option<[u8; 3]> = None;
             for row in 0..8 {
@@ -476,7 +476,7 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             let ay = strip.min.y + ((255 - d.hsv.2) * (strip.height() as i32 - 1) / 255) as f32;
             p.add(egui::Shape::convex_polygon(
                 vec![Pos2::new(strip.max.x + 1.5, ay), Pos2::new(strip.max.x + 6.5, ay - 5.0), Pos2::new(strip.max.x + 6.5, ay + 5.0)],
-                TEXT,
+                prop_text(),
                 Stroke::NONE,
             ));
             // The swatch.
@@ -495,7 +495,7 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             let mut changed: Option<(usize, i32)> = None;
             for (i, (label, x, y, value, max)) in spins.iter().enumerate() {
                 let rect = Rect::from_min_size(o + Vec2::new(*x, *y), Vec2::new(43.0, 21.0));
-                p.text(Pos2::new(rect.min.x - 5.0, rect.center().y), egui::Align2::RIGHT_CENTER, *label, font.clone(), TEXT);
+                p.text(Pos2::new(rect.min.x - 5.0, rect.center().y), egui::Align2::RIGHT_CENTER, *label, font.clone(), prop_text());
                 if let Some(v) = spin_box(ui, rect, i, *value, *max, &mut d.edit) {
                     changed = Some((i, v));
                 }
@@ -514,14 +514,14 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
                 out = DialogOut::Changed(d.rgb);
             }
             let hex = Rect::from_min_size(o + Vec2::new(363.0, 329.0), Vec2::new(93.0, 21.0));
-            p.text(Pos2::new(hex.min.x - 5.0, hex.center().y), egui::Align2::RIGHT_CENTER, "Hex:", font.clone(), TEXT);
+            p.text(Pos2::new(hex.min.x - 5.0, hex.center().y), egui::Align2::RIGHT_CENTER, "Hex:", font.clone(), prop_text());
             p.rect_filled(hex, 0.0, FIELD);
             let shown = format!("#{:02x}{:02x}{:02x}", d.rgb[0], d.rgb[1], d.rgb[2]);
             let mut text = match &d.edit {
                 Some((6, t)) => t.clone(),
                 _ => shown.clone(),
             };
-            let resp = ui.put(hex.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font.clone()).text_color(TEXT));
+            let resp = ui.put(hex.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font.clone()).text_color(prop_text()));
             if resp.has_focus() {
                 d.edit = Some((6, text.clone()));
             }
@@ -541,7 +541,7 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
                 out = DialogOut::Cancel;
             }
             if d.picking {
-                p.text(o + Vec2::new(123.0, 216.0), egui::Align2::CENTER_CENTER, "Click anywhere to pick", font.clone(), TEXT);
+                p.text(o + Vec2::new(123.0, 216.0), egui::Align2::CENTER_CENTER, "Click anywhere to pick", font.clone(), prop_text());
             }
         });
     let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
@@ -569,8 +569,8 @@ fn spin_box(ui: &mut egui::Ui, rect: Rect, idx: usize, value: i32, max: i32, edi
     let arrows = Rect::from_min_max(Pos2::new(rect.max.x - 12.0, rect.min.y), rect.max);
     let up = Rect::from_min_max(arrows.min, Pos2::new(arrows.max.x, arrows.center().y));
     let down = Rect::from_min_max(Pos2::new(arrows.min.x, arrows.center().y), arrows.max);
-    rustudio_engine::ti::paint(&p, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", TEXT);
-    rustudio_engine::ti::paint(&p, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", TEXT);
+    rustudio_engine::ti::paint(&p, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", prop_text());
+    rustudio_engine::ti::paint(&p, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", prop_text());
     let mut out = None;
     if ui.interact(up, ui.id().with(("spin_up", idx)), Sense::click()).clicked() {
         out = Some(if idx == 0 { (value + 1).rem_euclid(360) } else { (value + 1).min(max) });
@@ -583,7 +583,7 @@ fn spin_box(ui: &mut egui::Ui, rect: Rect, idx: usize, value: i32, max: i32, edi
         _ => value.to_string(),
     };
     let field = Rect::from_min_max(rect.min + Vec2::new(4.0, 2.0), Pos2::new(arrows.min.x - 1.0, rect.max.y - 2.0));
-    let resp = ui.put(field, egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(FontId::proportional(UI_FONT)).text_color(TEXT));
+    let resp = ui.put(field, egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(FontId::proportional(UI_FONT)).text_color(prop_text()));
     if resp.has_focus() {
         *edit = Some((idx, text.clone()));
         let (wheel, enter) = ui.input(|i| (i.smooth_scroll_delta.y, i.key_pressed(egui::Key::Enter)));

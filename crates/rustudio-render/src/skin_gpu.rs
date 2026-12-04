@@ -104,6 +104,14 @@ struct Job {
     vbuf_id: usize,
 }
 
+#[cfg(target_arch = "wasm32")]
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.palette.destroy();
+        self.params.destroy();
+    }
+}
+
 pub struct SkinGpu {
     /// None without compute shaders (OpenGL < 4.3): skinned parts then draw
     /// their mesh at rest.

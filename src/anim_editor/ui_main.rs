@@ -81,10 +81,26 @@ pub fn show_animation_editor_panel(
     let splitter_w = 2.0;
     let right_strip_w = SCROLL_BAR_SIZE.min((total_w * 0.25).max(1.0));
     let avail_for_split = (total_w - splitter_w - right_strip_w).max(2.0);
-    let min_timeline_w = TIMELINE_MIN_WIDTH.min(avail_for_split * 0.45);
+    let compact_left = total_w < 560.0;
+    let min_timeline_w = if compact_left {
+        avail_for_split * 0.54
+    } else {
+        TIMELINE_MIN_WIDTH.min(avail_for_split * 0.45)
+    };
     let max_left_w = (avail_for_split - min_timeline_w).max(1.0);
-    let min_left_w = TRACK_LIST_MIN_WIDTH.min(max_left_w * 0.6).min(max_left_w);
-    let left_w = state.track_list_width.clamp(min_left_w, max_left_w);
+    let min_left_w = if compact_left {
+        148.0_f32.min(max_left_w)
+    } else {
+        TRACK_LIST_MIN_WIDTH.min(max_left_w * 0.6).min(max_left_w)
+    };
+    let left_w = if compact_left {
+        state
+            .track_list_width
+            .min((total_w * 0.39).clamp(156.0, 186.0))
+            .clamp(min_left_w, max_left_w)
+    } else {
+        state.track_list_width.clamp(min_left_w, max_left_w)
+    };
 
     let left_rect = Rect::from_min_size(panel_rect.min, Vec2::new(left_w, total_h));
     let splitter_rect = Rect::from_min_size(
@@ -111,6 +127,7 @@ pub fn show_animation_editor_panel(
     let mut open_clip_menu_pos: Option<Pos2> = None;
     let mut toggled_clip_menu = false;
     ui.scope_builder(UiBuilder::new().max_rect(control_rect), |ui| {
+        ui.set_clip_rect(control_rect);
         match crate::anim_editor::ui_control_panel::show_control_panel(ui, state, &theme) {
             crate::anim_editor::ui_control_panel::ControlPanelAction::None => {}
             crate::anim_editor::ui_control_panel::ControlPanelAction::OpenClipMenu(pos) => {

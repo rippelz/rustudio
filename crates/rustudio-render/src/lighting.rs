@@ -472,15 +472,10 @@ pub fn globals(
             day,
         ],
     };
-    // Studio's default sky swaps to its night faces after dark, so the haze
-    // it lights dims with them (Haze 1.9 at 02:48: (3, 5, 5) on screen with
-    // the default sky, (62, 77, 108) with a custom one); rustudio keeps the
-    // day faces and dims them by sky_tint, so the haze follows sky_tint too.
-    let default_sky = sky_faces(d)[0].starts_with("rbxasset://textures/sky/sky512");
-    // AdvSky's irradiance stays in the source sky frame.
-    // Re-express the ambient cube supplied by the rotated reflection sky.
-    // Axis-aligned rotations are exact; general rotations use the same
-    // squared-axis reconstruction as AdvSkyFS.
+    // AdvSky's 6-axis irradiance stays in the source sky frame and is never
+    // dimmed by time-of-day sky levels (AdvSkyLinearFS multiplies raw
+    // irradiance[6] by FogColor = Atmosphere.Color²). Re-express the ambient
+    // cube supplied by the rotated reflection sky.
     let orient = sky_orientation(d);
     let r = glam::Mat3::from_rotation_z(orient.z.to_radians())
         * glam::Mat3::from_rotation_x(orient.x.to_radians())
@@ -492,11 +487,7 @@ pub fn globals(
             + sky_irr[if v.y >= 0.0 { 2 } else { 3 }] * v.y * v.y
             + sky_irr[if v.z >= 0.0 { 4 } else { 5 }] * v.z * v.z
     });
-    let haze_cube = atmos.map(|a| {
-        let tint = if default_sky { sky_tint(sun.y) } else { Vec3::ONE };
-        let cube = atmos_haze_cube(&a, &atmos_irr);
-        cube.map(|c| c * tint)
-    });
+    let haze_cube = atmos.map(|a| atmos_haze_cube(&a, &atmos_irr));
     let (celestial_shown, sun_angular_size, sun_tex_id) = sky_sun_props(d);
     let star_count = if celestial_shown {
         d.find_child(d.dom.root_ref(), "Lighting")
@@ -524,23 +515,24 @@ pub fn globals(
     let bloom_i = if raw_debug { 0.0 } else { bloom_i };
     let fx_cc_on = fx.cc.is_some() && !raw_debug;
 
-    // Sun celestial body (with or without Atmosphere): tangent-plane billboard
-    // at the astronomical sun direction (`sun`, not `light_dir` which flips to
-    // the moon at night) with angular diameter `Sky.SunAngularSize`.
+    // Sun celestial body (Studio's AdvSunVS/AdvSunFS with Atmosphere, or legacy
+    // SkyVS/SkyFS without Atmosphere): tangent-plane billboard at the true
+    // astronomical sun direction (`sun`, not `light_dir` which flips to the
+    // moon at night) with angular diameter `Sky.SunAngularSize`.
     let sun_u = sun.normalize_or_zero();
     let show_sun = celestial_shown && sun_angular_size > 0.0 && !sun_tex_id.is_empty() && !raw_debug;
     let sun_half_rad = (sun_angular_size * 0.5).to_radians();
     let sun_disc_lin = if atmos.is_some() {
-        // With Atmosphere: uniform horizon fade and Brightness/ColorShift_Top
-        // modulated sun intensity (squared into linear HDR space).
+        // AdvSky: uniform CPU horizonFade and sunColor = lamp_mix(k, k, ColorShift_Top²)
+        // * Brightness * 0.9 * horizonFade (unsquared k, then squared in AdvSunFS).
         let diam = 2.0 * sun_half_rad.sin().max(1e-5);
         let horizon_fade = ((sun_u.y / diam + 0.5 + 0.021) * 2.0).clamp(0.0, 1.0);
         let k_vec = Vec3::splat(sky_k);
         let sun_col = lamp_mix(k_vec, k_vec, sq(shift)) * (mech::LAMP0_GAIN * b * horizon_fade);
         sun_col * sun_col
     } else {
-        // Without Atmosphere: fixed-gain horizon fade independent of
-        // Lighting.Brightness and ColorShift_Top, single additive pass.
+        // Legacy Sky (no Atmosphere): sunColor = clamp((sun.y + 0.1) * 10, 0, 1) * 0.8,
+        // independent of Lighting.Brightness and ColorShift_Top, drawn 1x.
         let v = ((sun_u.y + 0.1) * 10.0).clamp(0.0, 1.0) * 0.8;
         Vec3::splat(v * v)
     };
@@ -609,13 +601,9 @@ pub fn globals(
                 _ => 0.0,
             },
             // w: 1 = the drawn sky takes Studio's time-of-day sky levels
-            // (shader.wgsl sky_level): a custom Sky's faces dim and redden
-            // at dusk and go dark at night as in Studio (they were drawn at
-            // full day brightness at any ClockTime, so a game's
-            // graveyard night, ClockTime 2.8, kept the afternoon sky). 0 =
-            // Studio's default sky, dimmed by sky_tint (rustudio's stand-in
-            // for its night faces) instead.
-            if default_sky { 0.0 } else { 1.0 },
+            // (shader.wgsl sky_level). Both Studio's default sky (sky512_*)
+            // and custom Sky textures use SkyVS / AdvSkyVS color0/color1.
+            1.0,
         ],
         // AmbientCube[0..5] + [6..11] as Studio builds them:
         // the sky's irradiance per axis × EnvironmentDiffuseScale × the sky
@@ -641,10 +629,9 @@ pub fn globals(
             // perspective view.)
             [0.5 * f / aspect, 0.5 * f, mech::NEAR, if cam.ortho.is_some() { 0.0 } else { 1.0 }]
         },
-        // w: 1 dims the drawn skybox by the tint (Studio's default sky, whose
-        // night faces rustudio stands in for); a custom Sky's faces take
-        // Studio's time-of-day levels in the shader instead (sky_rot.w).
-        sky_tint: sky_tint(sun.y).extend(if default_sky { 1.0 } else { 0.0 }).to_array(),
+        // Kept for layout compatibility; sky dimming uses sky_grad (c0/c1) in
+        // sky_level for both default and custom skies, matching Studio.
+        sky_tint: sky_tint(sun.y).extend(0.0).to_array(),
         lightgrid: [0.0; 4],
         // w 1 = an Atmosphere: rgb its haze toward the horizon (world GUI fog).
         atmos: haze_cube
@@ -1233,17 +1220,27 @@ pub fn sky_faces(d: &Document) -> [String; 6] {
 
 /// Light arriving from the skybox on a surface facing each axis (+X, −X,
 /// +Y, −Y, +Z, −Z), from six square RGBA8 faces in the same cube order:
-/// E(n) = 1/π ∫ L(ω) max(n·ω, 0) dω with texels squared (gamma 2.0). The
-/// shader blends the six by n² (an "ambient cube").
+/// E(n) = 1/π ∫ L(ω) max(n·ω, 0) dω with texels squared (gamma 2.0) and
+/// exact cube-texel solid angles (atan2 area formula). The shader blends the
+/// six by n² (an "ambient cube").
 pub fn sky_irradiance(faces: &[Vec<u8>; 6], size: u32) -> [Vec3; 6] {
     let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
     let mut sum = [Vec3::ZERO; 6];
-    let step = (size / 32).max(1);
+    let step = (size / 64).max(1);
+    let inv_size = 1.0 / size as f32;
+    let du = step as f32 * inv_size;
+    let area = |a: f32, b: f32| (a * b).atan2((a * a + b * b + 1.0).sqrt());
     for (f, px) in faces.iter().enumerate() {
         for y in (0..size).step_by(step as usize) {
+            let cy = (y + step / 2).min(size - 1);
+            let v = (y as f32 + 0.5 * step as f32) * inv_size * 2.0 - 1.0;
+            let v0 = v - du;
+            let v1 = v + du;
             for x in (0..size).step_by(step as usize) {
-                let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-                let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+                let cx = (x + step / 2).min(size - 1);
+                let u = (x as f32 + 0.5 * step as f32) * inv_size * 2.0 - 1.0;
+                let u0 = u - du;
+                let u1 = u + du;
                 // Face texel → direction (wgpu / D3D cube convention).
                 let d = match f {
                     0 => Vec3::new(1.0, -v, -u),
@@ -1253,23 +1250,21 @@ pub fn sky_irradiance(faces: &[Vec<u8>; 6], size: u32) -> [Vec3; 6] {
                     4 => Vec3::new(u, -v, 1.0),
                     _ => Vec3::new(-u, -v, -1.0),
                 };
-                let w = 1.0 / (1.0 + u * u + v * v).powf(1.5);
-                let o = ((y * size + x) * 4) as usize;
+                let dw = area(u1, v1) - area(u0, v1) - area(u1, v0) + area(u0, v0);
+                let o = ((cy * size + cx) * 4) as usize;
                 let Some(t) = px.get(o..o + 3) else { continue };
                 let l = sq([t[0], t[1], t[2]]);
                 let d = d.normalize();
                 for (k, a) in axes.iter().enumerate() {
                     let c = a.dot(d);
                     if c > 0.0 {
-                        sum[k] += l * c * w;
+                        sum[k] += l * (c * dw);
                     }
                 }
             }
         }
     }
-    // Each sample covers (2·step/size)² of the face; the whole sphere is 4π.
-    let texel = (2.0 * step as f32 / size as f32).powi(2);
-    sum.map(|s| s * texel / std::f32::consts::PI)
+    sum.map(|s| s / std::f32::consts::PI)
 }
 
 
@@ -1564,7 +1559,7 @@ mod tests {
         assert!(fl_default.postfx.sun_texture_token > 0);
 
         // Baseplate-like Sky (SunAngularSize = 11) + Atmosphere + Brightness = 3:
-        // expected linear intensity = (0.75 * 0.9 * 3)^2 = 2.025^2 = 4.100625.
+        // AdvSky sunColor = (0.75 * 0.9 * 3)^2 = 2.025^2 = 4.100625.
         let d_base = build(
             InstanceBuilder::new("Lighting")
                 .with_name("Lighting")
@@ -1583,7 +1578,7 @@ mod tests {
         assert!((fl_base.globals.sun_disc[3] - 5.5_f32.to_radians().tan()).abs() < 1e-5);
         assert!((fl_base.globals.sun_disc_color[0] - 4.100625).abs() < 0.05);
 
-        // Brightness = 0 hides the atmosphere sun disc.
+        // Brightness = 0 hides the AdvSky sun disc.
         let d_dark = build(
             InstanceBuilder::new("Lighting")
                 .with_name("Lighting")
@@ -1773,6 +1768,60 @@ mod tests {
         // Midday sets day-factor = 1.0 (suppressing stars in shader).
         let fl_noon = eval_sky(12.0, Some(InstanceBuilder::new("Sky").with_name("Sky")));
         assert_eq!(fl_noon.globals.fog[3], 1.0);
+    }
+
+    #[test]
+    fn default_sky_atmosphere_haze_not_zeroed_at_night() {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let lighting = dom.insert(
+            root,
+            InstanceBuilder::new("Lighting")
+                .with_name("Lighting")
+                .with_property("ClockTime", Variant::Float32(1.7))
+                .with_property("GeographicLatitude", Variant::Float32(30.0)),
+        );
+        dom.insert(lighting, InstanceBuilder::new("Sky").with_name("Sky"));
+        dom.insert(
+            lighting,
+            InstanceBuilder::new("Atmosphere")
+                .with_name("Atmosphere")
+                .with_property("Haze", Variant::Float32(2.1))
+                .with_property("Density", Variant::Float32(0.35))
+                .with_property(
+                    "Color",
+                    Variant::Color3(rbx_dom_weak::types::Color3::new(0.8784, 0.8314, 0.9412)),
+                ),
+        );
+        let d = Document::from_template_dom(dom, String::new());
+        let cam = Camera::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let sky_irr = [Vec3::new(0.25, 0.55, 0.79); 6];
+        let fl = globals(&d, &cam, rect, 0, true, &sky_irr, &[Vec3::ZERO; 6]);
+        // AdvSkyLinearFS uses raw skybox irradiance * Atmosphere.Color² even at night
+        // for both default sky512_* and custom skies, and uses c0/c1 sky_level (sky_rot.w = 1).
+        assert_eq!(fl.globals.sky_rot[3], 1.0);
+        assert_eq!(fl.globals.sky_tint[3], 0.0);
+        assert!(fl.globals.atmos_cube[0][2] > 0.65, "haze blue was {}", fl.globals.atmos_cube[0][2]);
+    }
+
+    #[test]
+    fn sky_irradiance_uniform_white_is_unit() {
+        let face = vec![255u8; 64 * 64 * 4];
+        let faces = [
+            face.clone(),
+            face.clone(),
+            face.clone(),
+            face.clone(),
+            face.clone(),
+            face,
+        ];
+        let irr = sky_irradiance(&faces, 64);
+        for (i, v) in irr.iter().enumerate() {
+            assert!((v.x - 1.0).abs() < 0.02, "axis {i} = {v:?}");
+            assert!((v.y - 1.0).abs() < 0.02, "axis {i} = {v:?}");
+            assert!((v.z - 1.0).abs() < 0.02, "axis {i} = {v:?}");
+        }
     }
 }
 

@@ -124,6 +124,8 @@ pub enum RemoteKind {
     Invoke(u64),
     /// The server's answer to an invoke: (id, ok).
     Reply(u64, bool),
+    /// Client-side Tool:Activate() / Tool:Deactivate() replicated to the server.
+    ToolEvent(&'static str),
 }
 
 /// A remote call waiting to be delivered to the other side.
@@ -254,6 +256,9 @@ pub struct World {
     /// with.
     pub abs_seen: HashMap<Ref, ext::AbsBox>,
     pub scroll_seen: HashMap<Ref, ([f32; 2], [f32; 2])>,
+    /// TextBounds of listened text objects as scripts last saw them: what
+    /// `ext::fire_layout_changes` compares the new layout with.
+    pub text_seen: HashMap<Ref, [f32; 2]>,
     pub viewport_seen: Option<[f32; 2]>,
     /// The simulated device and its pad as scripts last saw them
     /// (`ext::fire_device_changes`), and a CurrentScreenOrientation change
@@ -274,6 +279,8 @@ pub struct World {
     /// `ext::fire_layout_changes` checks them each pass without reading the
     /// class of every listened GUI.
     pub scroll_listening: rustc_hash::FxHashSet<Ref>,
+    /// The TextLabels / TextButtons / TextBoxes among `gui_listening`.
+    pub text_listening: rustc_hash::FxHashSet<Ref>,
     pub layout_listening: rustc_hash::FxHashSet<Ref>,
     /// Newly listened GUI objects and the listened objects drawn last pass.
     pub listen_new: rustc_hash::FxHashSet<Ref>,
@@ -866,6 +873,7 @@ impl World {
             class_watches: Vec::new(),
             abs_seen: HashMap::new(),
             scroll_seen: HashMap::new(),
+            text_seen: HashMap::new(),
             viewport_seen: None,
             device_seen: None,
             pad_seen: None,
@@ -875,6 +883,7 @@ impl World {
             layout_gen_seen: 0,
             gui_listening: Default::default(),
             scroll_listening: Default::default(),
+            text_listening: Default::default(),
             layout_listening: Default::default(),
             listen_new: Default::default(),
             abs_laid: Default::default(),
@@ -969,6 +978,9 @@ impl World {
             if class == "ScrollingFrame" {
                 self.scroll_listening.insert(r);
             }
+            if matches!(class.as_str(), "TextLabel" | "TextButton" | "TextBox") {
+                self.text_listening.insert(r);
+            }
             if first && seed_box {
                 ext::seed_unlaid(self, r);
             }
@@ -983,13 +995,28 @@ impl World {
     fn forget_layout_listener(&mut self, r: Ref) {
         self.gui_listening.remove(&r);
         self.scroll_listening.remove(&r);
+        self.text_listening.remove(&r);
+        self.text_seen.remove(&r);
         self.layout_listening.remove(&r);
         self.layout_content.remove(&r);
         self.listen_new.remove(&r);
         self.abs_laid.remove(&r);
     }
 
+    pub fn conn_seq(&self) -> u64 {
+        self.conn_seq
+    }
+
     pub fn fire(&mut self, r: Ref, name: &str, args: Vec<Value>) {
+        self.fire_at_seq(r, name, args, self.conn_seq);
+    }
+
+    /// Fires an event as of connection sequence `seq`: only connections made
+    /// at or before `seq` receive it (used by deferred host signals such as
+    /// `Selection.SelectionChanged`, where a script calling `Selection:Set({})`
+    /// and then `Selection.SelectionChanged:Connect(...)` must not observe its
+    /// own preceding `Set`).
+    pub fn fire_at_seq(&mut self, r: Ref, name: &str, args: Vec<Value>, seq: u64) {
         rustudio_core::telemetry::fired(name);
         if name == "Changed" || name.starts_with("Tag") {
             domains::services::on_fire(self, r, name, &args);
@@ -999,9 +1026,9 @@ impl World {
             return;
         }
         if self.signal_mode.defers(name, &args) {
-            self.events.push((r, name.to_string(), args, self.conn_seq, self.defer_depth));
+            self.events.push((r, name.to_string(), args, seq, self.defer_depth));
         } else {
-            self.now.push((r, name.to_string(), args, self.conn_seq));
+            self.now.push((r, name.to_string(), args, seq));
         }
     }
 
@@ -2472,6 +2499,7 @@ fn joint_pose_property(class: &str, name: &str) -> bool {
     match name {
         "Anchored" => doc::is_a(class, "BasePart"),
         "C0" | "C1" | "Enabled" | "Part0" | "Part1" => domains::world::part::poses_immediately(class),
+        "Attachment0" | "Attachment1" => class == "RigidConstraint",
         _ => false,
     }
 }
@@ -3101,7 +3129,7 @@ fn set_parent_opts(lua: &Lua, r: Ref, new_parent: Ref, replicate: bool, stop_scr
         }
         let was_in = w.mode == RunMode::Edit && w.d().records_change(r);
         let in_ws = |d: &Document, p: Ref| p.is_some() && d.workspace().is_some_and(|ws| p == ws || d.is_ancestor(ws, p));
-        let enters_ws = w.mode != RunMode::Edit && !in_ws(w.d(), old) && in_ws(w.d(), new_parent);
+        let enters_ws = !in_ws(w.d(), old) && in_ws(w.d(), new_parent);
         let lost = primary_parts_leaving(&w, r, old, new_parent);
         let root = w.d().dom.root_ref();
         if replicate && w.mode != RunMode::Edit && (w.side == Side::Client || !w.has_peer)
@@ -3732,8 +3760,8 @@ fn store_prop_in_world(
     let before = (w.mode == RunMode::Edit && name != "Source" && w.d().records_change(r))
         .then(|| w.d().dom.get_by_ref(r).map(|i| i.properties.clone()))
         .flatten();
-    let old_frame = if w.mode != RunMode::Edit && matches!(name, "C0" | "C1") {
-        w.d().prop_key(r, key)
+    let old_frame = if matches!(name, "C0" | "C1") {
+        w.d().prop_key(r, key).or_else(|| Some(Variant::CFrame(rbx_dom_weak::types::CFrame::identity())))
     } else {
         None
     };
@@ -3869,8 +3897,10 @@ fn store_prop_in_world(
             weld_rejoined(&mut w, r);
         }
         if pose_joints
-            && w.mode != RunMode::Edit
-            && matches!(name, "Anchored" | "C0" | "C1" | "Enabled" | "Part0" | "Part1")
+            && matches!(
+                name,
+                "Anchored" | "C0" | "C1" | "Enabled" | "Part0" | "Part1" | "Attachment0" | "Attachment1"
+            )
             && w.d().class_of(r).is_some_and(|class| joint_pose_property(class.as_str(), name))
         {
             let moves = domains::world::part::joint_property_moves(w.d(), r, name, old_frame.as_ref());
@@ -3986,6 +4016,8 @@ pub(crate) fn store_attachment_cframe(lua: &Lua, r: Ref, key: &str, new_local: X
     if w.side == Side::Server && w.has_peer {
         w.record(RepOp::Prop(r, "CFrame".to_string()));
     }
+    let rigid_moves = domains::world::part::attachment_rigid_moves(w.d(), r);
+    apply_assembly_pose(&mut w, rigid_moves);
     if !w.listening.contains(&r) && !w.item_changed && !rustudio_core::telemetry::on() {
         return Ok(());
     }
@@ -4573,12 +4605,12 @@ fn newindex_routed(
     }
     if class == "Humanoid" && canon == "Health" {
         let max = match world(lua)?.d().prop(r, "MaxHealth") {
-            Some(Variant::Float32(m)) => m,
+            Some(Variant::Float32(m)) => m.max(0.0),
             _ => 100.0,
         };
         let old = match existing {
             Some(Variant::Float32(h)) => h,
-            _ => 100.0,
+            _ => max,
         };
         let new = match v {
             Variant::Float32(h) => h.clamp(0.0, max),
@@ -5215,20 +5247,25 @@ pub fn process_start() -> Instant {
     *START.get_or_init(Instant::now)
 }
 
+/// A BasePart's pivot (Roblox): its CFrame · PivotOffset.
+fn part_pivot(d: &Document, r: Ref) -> Option<Xform> {
+    let Some(Variant::CFrame(cf)) = d.prop(r, "CFrame") else {
+        return None;
+    };
+    let frame = Xform::from_cframe(&cf);
+    Some(match d.prop(r, "PivotOffset") {
+        Some(Variant::CFrame(o)) => compose(&frame, &Xform::from_cframe(&o)),
+        _ => frame,
+    })
+}
+
 fn model_pivot(w: &World, r: Ref) -> Xform {
     // Roblox: the PrimaryPart's pivot (CFrame · PivotOffset), else the
     // model's own WorldPivotData, else the centre of its parts' bounds.
     let d = w.d();
     if let Some(Variant::Ref(pp)) = d.prop(r, "PrimaryPart") {
-        if let Some(Variant::CFrame(cf)) = d.prop(pp, "CFrame") {
-            let off = match d.prop(pp, "PivotOffset") {
-                Some(Variant::CFrame(o)) => Xform::from_cframe(&o),
-                _ => Xform {
-                    pos: Vec3::ZERO,
-                    rot: glam::Mat3::IDENTITY,
-                },
-            };
-            return compose(&Xform::from_cframe(&cf), &off);
+        if let Some(pivot) = part_pivot(d, pp) {
+            return pivot;
         }
     }
     if let Some(Variant::OptionalCFrame(Some(cf))) = d
@@ -5285,8 +5322,14 @@ fn primary_part_frame(lua: &Lua, model: Ref, method: &str) -> mlua::Result<(Ref,
 fn pivot_to(lua: &Lua, r: Ref, target: Xform) -> mlua::Result<()> {
     let (class, _, _) = inst_meta(lua, r)?;
     if doc::is_a(&class, "BasePart") {
+        // The pivot (CFrame · PivotOffset) lands on target: CFrame = target · PivotOffset⁻¹.
+        let offset = match world(lua)?.d().prop(r, "PivotOffset") {
+            Some(Variant::CFrame(o)) => Some(Xform::from_cframe(&o)),
+            _ => None,
+        };
+        let frame = offset.map_or(target, |o| compose(&target, &o.inverse()));
         let before = part_xform(lua, r).ok();
-        store_prop(lua, r, "CFrame", Variant::CFrame(target.to_cframe()))?;
+        store_prop(lua, r, "CFrame", Variant::CFrame(frame.to_cframe()))?;
         return carry_assembly(lua, r, before);
     }
     move_model(lua, r, target, None, doc::is_a(&class, "Model"))
@@ -6085,11 +6128,16 @@ fn call_method_routed(
         }
         "GetPivot" => {
             let (class, _, _) = inst_meta(lua, this)?;
+            let w = world(lua)?;
             let xf = if doc::is_a(&class, "BasePart") {
-                part_xform(lua, this)?
+                part_pivot(w.d(), this).unwrap_or(Xform {
+                    pos: Vec3::ZERO,
+                    rot: glam::Mat3::IDENTITY,
+                })
             } else {
-                model_pivot(&*world(lua)?, this)
+                model_pivot(&w, this)
             };
+            drop(w);
             one(LCFrame(xf).into_lua(lua)?)
         }
         "PivotTo" | "SetPrimaryPartCFrame" => {
@@ -6151,9 +6199,16 @@ fn call_method_routed(
                     .is_some_and(|p| d.find_child(p, "ForceField").is_some())
             };
             if !shielded {
-                let h = match world(lua)?.d().prop(this, "Health") {
-                    Some(Variant::Float32(h)) => h as f64,
-                    _ => 100.0,
+                let h = {
+                    let w = world(lua)?;
+                    let d = w.d();
+                    match d.prop(this, "Health") {
+                        Some(Variant::Float32(h)) => h as f64,
+                        _ => match d.prop(this, "MaxHealth") {
+                            Some(Variant::Float32(m)) => m as f64,
+                            _ => 100.0,
+                        },
+                    }
                 };
                 newindex(lua, this, "Health", Value::Number(h - dmg))?;
             }
@@ -7867,6 +7922,12 @@ impl Runtime {
     pub fn fire_bare(&self, r: Ref, name: &str, args: Vec<Value>) {
         if let Some(mut w) = self.lua.app_data_mut::<World>() {
             w.fire(r, name, args);
+        }
+    }
+
+    pub fn fire_at_seq(&self, r: Ref, name: &str, args: Vec<Value>, seq: u64) {
+        if let Some(mut w) = self.lua.app_data_mut::<World>() {
+            w.fire_at_seq(r, name, args, seq);
         }
     }
 
@@ -9899,6 +9960,36 @@ mod tests {
     }
 
     #[test]
+    fn a_held_input_action_keeps_its_state_through_garbage_collection() {
+        // The action is looked up by name each time and no script holds it:
+        // its state outlives a collection (it read 0 with W still held).
+        let rt = Runtime::new().unwrap();
+        let mut w = World::new(Document::new_place(), RunMode::Play);
+        w.side = Side::Client;
+        rt.enter(w);
+        rt.bind_globals().unwrap();
+        rt.lua.load(r#"
+            local ctx = Instance.new("InputContext", workspace)
+            ctx.Name = "Ctx"
+            local throttle = Instance.new("InputAction", ctx)
+            throttle.Name = "Throttle"
+            throttle.Type = Enum.InputActionType.Direction1D
+            Instance.new("InputBinding", throttle).Up = Enum.KeyCode.W
+        "#).exec().unwrap();
+        rt.step(1.0 / 60.0);
+        rt.lua.load(r#"__rs_input_event("Begin", "Keyboard", "W", 0, 0, 0, 0, 0, false)"#).exec().unwrap();
+        rt.lua.load("assert(workspace.Ctx.Throttle:GetState() == 1)").exec().unwrap();
+        rt.lua.gc_collect().unwrap();
+        rt.lua.gc_collect().unwrap();
+        rt.lua.load(r#"assert(workspace.Ctx.Throttle:GetState() == 1, "after a collection: " .. tostring(workspace.Ctx.Throttle:GetState()))"#)
+            .exec()
+            .unwrap();
+        // A destroyed action's state goes.
+        rt.lua.load("workspace.Ctx.Throttle:Destroy()").exec().unwrap();
+        rt.step(1.0 / 60.0);
+    }
+
+    #[test]
     fn input_actions_keep_gamepad_sticks_and_other_held_bindings() {
         let rt = Runtime::new().unwrap();
         let mut w = World::new(Document::new_place(), RunMode::Play);
@@ -10394,6 +10485,29 @@ mod tests {
         "#);
         assert!(
             out.iter().any(|(level, line)| *level == Level::Info && line.starts_with("legacy primary part frame")),
+            "{out:?}"
+        );
+    }
+
+    /// A BasePart's pivot is CFrame · PivotOffset (Roblox): PivotTo puts that
+    /// point on the target, so the part's CFrame is target · PivotOffset⁻¹.
+    #[test]
+    fn part_pivot_to_and_get_pivot_use_the_pivot_offset() {
+        let out = run(r#"
+            local function near(a, b) return (a.Position - b.Position).Magnitude < 1e-3 and (a.LookVector - b.LookVector).Magnitude < 1e-4 and (a.UpVector - b.UpVector).Magnitude < 1e-4 end
+            local p = Instance.new("Part", workspace)
+            p.Anchored = true
+            p.PivotOffset = CFrame.new(0, 17.34, 0) * CFrame.Angles(0, 0.5, 0)
+            local target = CFrame.new(120, 60, 0) * CFrame.Angles(0, 1.2, 0)
+            p:PivotTo(target)
+            assert(near(p.CFrame, target * p.PivotOffset:Inverse()), "PivotTo: " .. tostring(p.CFrame))
+            assert(near(p:GetPivot(), target), "GetPivot: " .. tostring(p:GetPivot()))
+            p.CFrame = CFrame.new(1, 2, 3)
+            assert(near(p:GetPivot(), CFrame.new(1, 2, 3) * p.PivotOffset), "GetPivot after CFrame")
+            print("part pivot offset")
+        "#);
+        assert!(
+            out.iter().any(|(level, line)| *level == Level::Info && line.starts_with("part pivot offset")),
             "{out:?}"
         );
     }

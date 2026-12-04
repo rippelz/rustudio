@@ -1042,6 +1042,12 @@ fn solve_island(w: &mut Worker, sh: &Shared, i: usize, h: f32, gravity: Vec3, ph
             let dv = (rec.vf + Vec3::new(u[0], u[4], u[8])) - rec.v0;
             let dw = (rec.wf + Vec3::new(u[2], u[6], u[10])) - rec.w0;
             p.sleep.asleep_solve(dv, dw, phase, sh.cfg.max_level);
+            // The Force items' accumulators were read by this solve's free
+            // velocity, as an awake body's are (cleared below): kept, they
+            // added up over the asleep ticks and came out all at once on
+            // waking (a resting VectorForce body kicked up about once a second).
+            p.f_solver = Vec3::ZERO;
+            p.t_solver = Vec3::ZERO;
             let b = sh.bodies;
             w.out.push(BodyOut { slot: s as u32, dirty: false, v: b.linvel[s], w: b.angvel[s], com: b.com[s], rot: b.rot[s], mat: b.mat[s], pos: b.pos[s], level, persist: p });
             continue;

@@ -839,6 +839,13 @@ impl Fonts {
         self.fonts.atlas.fill_ratio()
     }
 
+    /// rustudio: monotonic generation of the backing font atlas (bumped on
+    /// recreate or overflow wrap-around).
+    #[inline]
+    pub fn font_atlas_generation(&self) -> u64 {
+        self.fonts.atlas.generation()
+    }
+
     /// Returns a [`FontsView`] with the given `pixels_per_point` that can be used to do text layout.
     pub fn with_pixels_per_point(&mut self, pixels_per_point: f32) -> FontsView<'_> {
         FontsView {
@@ -951,6 +958,13 @@ impl FontsView<'_> {
         self.fonts.atlas.fill_ratio()
     }
 
+    /// rustudio: monotonic generation of the backing font atlas (bumped on
+    /// recreate or overflow wrap-around).
+    #[inline]
+    pub fn font_atlas_generation(&self) -> u64 {
+        self.fonts.atlas.generation()
+    }
+
     /// Will wrap text at the given width and line break at `\n`.
     ///
     /// The implementation uses memoization so repeated calls are cheap.
@@ -1015,12 +1029,16 @@ impl FontsImpl {
     /// This call is expensive, so only create one [`FontsImpl`] and then reuse it.
     pub fn new(options: TextOptions, definitions: FontDefinitions) -> Self {
         let texture_width = options.max_texture_side.at_most(16 * 1024);
-        // rustudio: start with about 8M texels (a power-of-two height, so
-        // glyph UVs and their texel footprint are exactly what a doubled
-        // small atlas gives). Each doubling changes every glyph's normalized
-        // UV, so rustudio re-lays out every GUI it keeps: a game's signs
-        // doubled the atlas 32 -> 2048 six times in a Play session.
-        let initial_height = (8 * 1024 * 1024 / texture_width.max(1))
+        // rustudio: start with about 8M texels on desktop (a power-of-two height,
+        // so glyph UVs and their texel footprint are exactly what a doubled
+        // small atlas gives). On wasm32 (especially mobile Safari's ~1 GB Jetsam
+        // budget), 8M texels is 32 MB GPU + 32 MB WASM right at boot, so start
+        // at 2M texels (8 MB GPU + 8 MB WASM, e.g. 4096x512) and grow only if needed.
+        #[cfg(target_arch = "wasm32")]
+        const INITIAL_TEXELS: usize = 2 * 1024 * 1024;
+        #[cfg(not(target_arch = "wasm32"))]
+        const INITIAL_TEXELS: usize = 8 * 1024 * 1024;
+        let initial_height = (INITIAL_TEXELS / texture_width.max(1))
             .next_power_of_two()
             .clamp(32, texture_width.max(32));
         // (RUSTUDIO_ATLAS_START_ROWS: a test switch that starts it shorter,

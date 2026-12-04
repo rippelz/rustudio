@@ -344,6 +344,19 @@ pub async fn load_sounds_from_cdn() -> Result<usize, String> {
     Ok(total)
 }
 
+/// On-demand Studio SVG textures pack (for local bundles built without
+/// `content/studio_svg_textures`, or mobile browsers that skipped `studio-extra.pack.gz`).
+pub async fn load_svg_textures_from_cdn() -> Result<usize, String> {
+    let ver = studio_version().await?;
+    install_cdn_zip(
+        &ver,
+        "content-studio_svg_textures.zip",
+        "content/studio_svg_textures",
+        |_| true,
+    )
+    .await
+}
+
 /// Stage 3b (`DataModelPatch.rbxm` + sibling CoreScript models extracted via
 /// HTTP Range from `extracontent-models.zip`).
 pub async fn load_core_patch_from_cdn() -> Result<Vec<u8>, String> {

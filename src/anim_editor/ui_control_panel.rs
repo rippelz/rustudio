@@ -36,9 +36,116 @@ pub fn show_control_panel(
 ) -> ControlPanelAction {
     let mut action = ControlPanelAction::None;
 
-    let avail_w = ui
-        .available_width()
-        .max(CONTROLS_WIDTH + TIME_DISPLAY_WIDTH + 40.0);
+    let raw_w = ui.available_width();
+    if raw_w < CONTROLS_WIDTH + TIME_DISPLAY_WIDTH + 30.0 {
+        let (panel_rect, _) =
+            ui.allocate_exact_size(Vec2::new(raw_w.max(60.0), TIMELINE_HEIGHT), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(panel_rect, CornerRadius::ZERO, theme.background);
+        painter.line_segment(
+            [panel_rect.left_bottom(), panel_rect.right_bottom()],
+            Stroke::new(1.0, theme.border),
+        );
+        // Compact left-column transport for Split View / narrow mobile panels:
+        // clip `⋯` menu on the left + all 7 transport controls neatly distributed.
+        let menu_w = 20.0;
+        let menu_rect = Rect::from_min_size(panel_rect.min, Vec2::new(menu_w, TIMELINE_HEIGHT));
+        let menu_resp = ui
+            .interact(menu_rect, ui.id().with("clip_menu_btn_compact"), Sense::click())
+            .on_hover_text("Animation Clip Menu");
+        if menu_resp.hovered() || state.menus.show_clip_menu {
+            ui.painter().rect_filled(
+                menu_rect.shrink(2.0),
+                CornerRadius::same(3),
+                theme.scrollbar_hover,
+            );
+        }
+        let cy = menu_rect.center().y;
+        let cx = menu_rect.center().x;
+        for dx in [-3.5, 0.0, 3.5] {
+            ui.painter().circle_filled(Pos2::new(cx + dx, cy), 1.2, theme.text);
+        }
+        if menu_resp.clicked() {
+            action = ControlPanelAction::OpenClipMenu(Pos2::new(menu_rect.min.x, menu_rect.max.y));
+        }
+
+        let has_anim = state.animation_data.is_some();
+        let is_playing = state.playback.play_state == PlayState::Play;
+        let is_reverse = state.playback.play_state == PlayState::Reverse;
+        let is_looping = state
+            .animation_data
+            .as_ref()
+            .is_some_and(|d| d.metadata.looping);
+        let compact_btns: [(usize, &str, &str, bool); 7] = [
+            (0, "skip_start_c", "Jump to Start", false),
+            (1, "skip_prev_c", "Previous Keyframe", false),
+            (2, "play_rev_c", "Play in Reverse", is_reverse),
+            (3, "play_pause_c", if is_playing { "Pause" } else { "Play" }, is_playing),
+            (4, "skip_next_c", "Next Keyframe", false),
+            (5, "skip_end_c", "Jump to End", false),
+            (6, "loop_c", "Toggle Looping", is_looping),
+        ];
+        let rem_w = (panel_rect.width() - menu_w - 2.0).max(20.0);
+        let btn_w = (rem_w / compact_btns.len() as f32).clamp(16.0, 24.0);
+        let start_x = menu_rect.max.x + ((rem_w - btn_w * compact_btns.len() as f32) * 0.5).max(0.0);
+        for (slot, &(icon_idx, id_key, tooltip, active)) in compact_btns.iter().enumerate() {
+            let b_rect = Rect::from_min_size(
+                Pos2::new(start_x + slot as f32 * btn_w, panel_rect.min.y),
+                Vec2::new(btn_w, TIMELINE_HEIGHT),
+            );
+            let resp = ui
+                .interact(b_rect, ui.id().with(id_key), Sense::click())
+                .on_hover_text(tooltip);
+            if active {
+                ui.painter().rect_filled(b_rect.shrink(2.0), CornerRadius::same(3), theme.accent);
+            } else if resp.hovered() && has_anim {
+                ui.painter().rect_filled(b_rect.shrink(2.0), CornerRadius::same(3), theme.scrollbar_hover);
+            }
+            let icon_color = if !has_anim {
+                theme.dimmed_text
+            } else if active {
+                theme.accent_text
+            } else {
+                theme.text
+            };
+            paint_media_icon(ui.painter(), b_rect.center(), icon_idx, is_playing, icon_color);
+            if resp.clicked() && has_anim {
+                match icon_idx {
+                    0 => {
+                        skip_to_start(state);
+                        if action == ControlPanelAction::None {
+                            action = ControlPanelAction::PlayheadChanged;
+                        }
+                    }
+                    1 => {
+                        skip_to_prev_keyframe(state);
+                        if action == ControlPanelAction::None {
+                            action = ControlPanelAction::PlayheadChanged;
+                        }
+                    }
+                    2 => toggle_reverse(state),
+                    3 => toggle_play(state),
+                    4 => {
+                        skip_to_next_keyframe(state);
+                        if action == ControlPanelAction::None {
+                            action = ControlPanelAction::PlayheadChanged;
+                        }
+                    }
+                    5 => {
+                        skip_to_end(state);
+                        if action == ControlPanelAction::None {
+                            action = ControlPanelAction::PlayheadChanged;
+                        }
+                    }
+                    6 => toggle_looping(state),
+                    _ => {}
+                }
+            }
+        }
+        return action;
+    }
+
+    let avail_w = raw_w.max(CONTROLS_WIDTH + TIME_DISPLAY_WIDTH + 40.0);
     let (panel_rect, _) =
         ui.allocate_exact_size(Vec2::new(avail_w, TIMELINE_HEIGHT), Sense::hover());
 

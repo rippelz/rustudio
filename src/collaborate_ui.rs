@@ -428,19 +428,19 @@ fn draw_avatar(
             );
         }
     } else {
-        p.circle_filled(rect.center(), size * 0.5, theme::PANEL_ALT);
+        p.circle_filled(rect.center(), size * 0.5, theme::panel_alt());
         let icon_name = if subject_type == SubjectType::Group {
             "users-group"
         } else {
             "shield"
         };
-        rustudio_engine::ti::paint(p, rect.shrink(size * 0.24), icon_name, theme::TEXT_DIM);
+        rustudio_engine::ti::paint(p, rect.shrink(size * 0.24), icon_name, theme::text_dim());
     }
 
     if let Some(active) = presence {
         let dot_r = (size * 0.14).clamp(4.0, 5.0);
         let c = Pos2::new(rect.max.x - dot_r + 1.0, rect.max.y - dot_r + 1.0);
-        p.circle_filled(c, dot_r + 1.5, theme::PANEL);
+        p.circle_filled(c, dot_r + 1.5, theme::panel());
         p.circle_filled(
             c,
             dot_r,
@@ -882,8 +882,8 @@ impl Editor {
             .or_else(|| self.live_team_create_place());
 
         let window_frame = egui::Frame::window(&ctx.global_style())
-            .fill(theme::PANEL)
-            .stroke(Stroke::new(1.0, theme::DIVIDER))
+            .fill(theme::panel())
+            .stroke(Stroke::new(1.0, theme::divider()))
             .inner_margin(Margin::ZERO);
 
         egui::Window::new("Manage Collaborators")
@@ -950,7 +950,7 @@ impl Editor {
                         RichText::new("Collaborators")
                             .size(14.0)
                             .strong()
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     );
                     if self.collaborate.loading {
                         ui.add_space(6.0);
@@ -969,7 +969,7 @@ impl Editor {
                                             &mut checked,
                                             RichText::new("Team Create")
                                                 .size(12.5)
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         ),
                                     )
                                     .changed()
@@ -989,17 +989,19 @@ impl Editor {
                                     "Team Create"
                                 })
                                 .size(12.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                             );
                         }
 
                         if !in_live_session && tc_enabled == Some(true) {
+                            let join_busy = busy || self.cloud_upload_pending();
                             if ui
-                                .add(
+                                .add_enabled(
+                                    !join_busy,
                                     egui::Button::new(
                                         RichText::new("Join Session")
                                             .size(12.0)
-                                            .color(theme::SELECT),
+                                            .color(theme::select()),
                                     )
                                     .frame(false),
                                 )
@@ -1018,7 +1020,7 @@ impl Editor {
                         ui.label(
                             RichText::new("Turn off Team Create and disconnect active editors?")
                                 .size(12.0)
-                                .color(theme::WARN),
+                                .color(theme::warn()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Cancel").clicked() {
@@ -1091,7 +1093,7 @@ impl Editor {
                     .or_else(|| self.collaborate.load_error.clone())
                 {
                     body_ui.horizontal(|ui| {
-                        ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                        ui.label(RichText::new(err).size(12.0).color(theme::error()));
                         if self.collaborate.load_error.is_some()
                             && ui.small_button("Retry").clicked()
                         {
@@ -1113,11 +1115,11 @@ impl Editor {
                     Vec2::new(content_rect.width(), footer_h),
                 );
                 let _ = ui.allocate_rect(footer_rect, Sense::empty());
-                ui.painter().rect_filled(footer_rect, 0.0, theme::PANEL_DARK);
+                ui.painter().rect_filled(footer_rect, 0.0, theme::panel_dark());
                 ui.painter().hline(
                     footer_rect.x_range(),
                     footer_rect.min.y,
-                    Stroke::new(1.0, theme::DIVIDER),
+                    Stroke::new(1.0, theme::divider()),
                 );
 
                 let mut footer_ui = ui.new_child(
@@ -1129,7 +1131,7 @@ impl Editor {
                 // Left: Studio's exact footer links (Creator Hub + Copy Game Link)
                 let link_btn = |ui: &mut egui::Ui, text: &str| {
                     ui.add(
-                        egui::Button::new(RichText::new(text).size(12.5).color(theme::SELECT))
+                        egui::Button::new(RichText::new(text).size(12.5).color(theme::select()))
                             .frame(false),
                     )
                 };
@@ -1139,7 +1141,7 @@ impl Editor {
                     ));
                 }
                 if let Some(pid) = place_id {
-                    footer_ui.label(RichText::new("|").size(12.0).color(theme::DIVIDER));
+                    footer_ui.label(RichText::new("|").size(12.0).color(theme::divider()));
                     let copied = self
                         .collaborate
                         .copied_at
@@ -1160,14 +1162,14 @@ impl Editor {
 
                 footer_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let save_fill = if save_enabled {
-                        theme::ACCENT
+                        theme::accent()
                     } else {
-                        theme::PANEL_ALT
+                        theme::panel_alt()
                     };
                     let save_fg = if save_enabled {
                         Color32::WHITE
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     };
                     let save_label = if self.collaborate.saving {
                         "Saving…"
@@ -1188,9 +1190,9 @@ impl Editor {
                     ui.add_space(4.0);
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Cancel").size(13.0).color(theme::TEXT))
-                                .fill(theme::PANEL_ALT)
-                                .stroke(Stroke::new(1.0, theme::DIVIDER))
+                            egui::Button::new(RichText::new("Cancel").size(13.0).color(theme::text()))
+                                .fill(theme::panel_alt())
+                                .stroke(Stroke::new(1.0, theme::divider()))
                                 .min_size(Vec2::new(84.0, 30.0)),
                         )
                         .clicked()
@@ -1251,13 +1253,13 @@ impl Editor {
         ui.vertical_centered(|ui| {
             ui.set_max_width(400.0);
             ui.add(
-                egui::Label::new(RichText::new(message).size(13.5).color(theme::TEXT)).wrap(),
+                egui::Label::new(RichText::new(message).size(13.5).color(theme::text())).wrap(),
             );
             ui.add_space(16.0);
             if ui
                 .add(
                     egui::Button::new(RichText::new(button_label).size(13.0).color(Color32::WHITE))
-                        .fill(theme::ACCENT)
+                        .fill(theme::accent())
                         .min_size(Vec2::new(140.0, 32.0)),
                 )
                 .clicked()
@@ -1273,16 +1275,16 @@ impl Editor {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::empty());
         let focused = self.collaborate.search_open;
         let border = if !enabled {
-            theme::DIVIDER
+            theme::divider()
         } else if focused {
-            theme::SELECT
+            theme::select()
         } else {
-            theme::DIVIDER
+            theme::divider()
         };
         ui.painter().rect(
             rect,
             3.0,
-            theme::PANEL_DARK,
+            theme::panel_dark(),
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
@@ -1290,7 +1292,7 @@ impl Editor {
             ui.painter(),
             Rect::from_center_size(Pos2::new(rect.min.x + 17.0, rect.center().y), Vec2::splat(15.0)),
             "search",
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
 
         let right_pad = if self.collaborate.search_query.is_empty() {
@@ -1340,9 +1342,9 @@ impl Editor {
                     xr.shrink(3.0),
                     "x",
                     if x.hovered() {
-                        theme::TEXT
+                        theme::text()
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     },
                 );
                 if x.clicked() {
@@ -1386,8 +1388,8 @@ impl Editor {
             .fixed_pos(Pos2::new(anchor.min.x, anchor.max.y + 2.0))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme::PANEL_DARK)
-                    .stroke(Stroke::new(1.0, theme::DIVIDER))
+                    .fill(theme::panel_dark())
+                    .stroke(Stroke::new(1.0, theme::divider()))
                     .corner_radius(3.0)
                     .inner_margin(Margin::symmetric(0, 4))
                     .show(ui, |ui| {
@@ -1412,7 +1414,7 @@ impl Editor {
                                             RichText::new(header)
                                                 .size(11.5)
                                                 .strong()
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                     });
                                     ui.add_space(2.0);
@@ -1437,7 +1439,7 @@ impl Editor {
                                             },
                                         );
                                         if resp.hovered() && !added {
-                                            ui.painter().rect_filled(r, 0.0, theme::HOVER_BG);
+                                            ui.painter().rect_filled(r, 0.0, theme::hover_bg());
                                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
                                         let mut row_ui = ui.new_child(
@@ -1466,9 +1468,9 @@ impl Editor {
                                                 RichText::new(primary)
                                                     .size(13.0)
                                                     .color(if added {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     } else {
-                                                        theme::TEXT
+                                                        theme::text()
                                                     }),
                                             );
                                             let sub = match hit.subject_type {
@@ -1480,7 +1482,7 @@ impl Editor {
                                             ui.label(
                                                 RichText::new(sub)
                                                     .size(11.5)
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             );
                                         });
                                         row_ui.with_layout(
@@ -1490,13 +1492,13 @@ impl Editor {
                                                     ui.label(
                                                         RichText::new("Already added")
                                                             .size(11.5)
-                                                            .color(theme::TEXT_DIM),
+                                                            .color(theme::text_dim()),
                                                     );
                                                 } else if hit.is_friend {
                                                     ui.label(
                                                         RichText::new("Friend")
                                                             .size(11.5)
-                                                            .color(theme::TEXT_DIM),
+                                                            .color(theme::text_dim()),
                                                     );
                                                 }
                                             },
@@ -1515,7 +1517,7 @@ impl Editor {
                                         ui.label(
                                             RichText::new("Searching…")
                                                 .size(12.0)
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                     });
                                 } else if grouped.is_empty() {
@@ -1524,7 +1526,7 @@ impl Editor {
                                         ui.label(
                                             RichText::new("No matching users or groups found.")
                                                 .size(12.0)
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                     });
                                 }
@@ -1654,9 +1656,9 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let primary = entry.display_name.as_deref().unwrap_or(&entry.name);
                 let mut name_rt = RichText::new(primary).size(13.0).color(if is_removing {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 });
                 if is_removing {
                     name_rt = name_rt.strikethrough();
@@ -1687,24 +1689,24 @@ impl Editor {
                 } else if is_removing {
                     sub.push_str(" · Will be removed");
                 }
-                ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(sub).size(11.5).color(theme::text_dim()));
             });
 
             row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if entry.is_owner {
-                    ui.label(RichText::new("Owner").size(13.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Owner").size(13.0).color(theme::text_dim()));
                 } else if !snap.can_manage {
                     ui.label(
                         RichText::new(cur_action.label())
                             .size(13.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 } else if is_removing {
                     if ui
                         .add_enabled(
                             !busy,
                             egui::Button::new(
-                                RichText::new("Undo").size(12.5).color(theme::SELECT),
+                                RichText::new("Undo").size(12.5).color(theme::select()),
                             )
                             .frame(false),
                         )
@@ -1726,7 +1728,7 @@ impl Editor {
                         if busy { Sense::hover() } else { Sense::click() },
                     );
                     if x_resp.hovered() && !busy {
-                        ui.painter().rect_filled(xr, 3.0, theme::HOVER_BG);
+                        ui.painter().rect_filled(xr, 3.0, theme::hover_bg());
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     rustudio_engine::ti::paint(
@@ -1734,9 +1736,9 @@ impl Editor {
                         xr.shrink(4.0),
                         "x",
                         if x_resp.hovered() {
-                            theme::TEXT
+                            theme::text()
                         } else {
-                            theme::TEXT_DIM
+                            theme::text_dim()
                         },
                     );
                     if x_resp.clicked() && !busy {
@@ -1824,7 +1826,7 @@ impl Editor {
         row_ui.add_space(10.0);
         row_ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(owner_name).size(13.0).color(theme::TEXT));
+            ui.label(RichText::new(owner_name).size(13.0).color(theme::text()));
             let mut sub = match owner_kind {
                 SubjectType::Group => format!("Group · #{owner_id}"),
                 _ => format!("@{owner_name}"),
@@ -1838,10 +1840,10 @@ impl Editor {
                     sub.push_str(" · Editing now");
                 }
             }
-            ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new(sub).size(11.5).color(theme::text_dim()));
         });
         row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new("Owner").size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Owner").size(13.0).color(theme::text_dim()));
             if let Some(p) = peer {
                 Self::draw_inline_peer_actions(ui, p, fly_cframe, open_script_guid);
             }
@@ -1891,7 +1893,7 @@ impl Editor {
         row_ui.add_space(10.0);
         row_ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(&peer.name).size(13.0).color(theme::TEXT));
+            ui.label(RichText::new(&peer.name).size(13.0).color(theme::text()));
             let state = if peer.is_self {
                 "You · In session"
             } else if peer.idle {
@@ -1899,10 +1901,10 @@ impl Editor {
             } else {
                 "Editing now"
             };
-            ui.label(RichText::new(state).size(11.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new(state).size(11.5).color(theme::text_dim()));
         });
         row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new("Edit").size(13.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Edit").size(13.0).color(theme::text_dim()));
             Self::draw_inline_peer_actions(ui, peer, fly_cframe, open_script_guid);
         });
     }
@@ -1917,7 +1919,7 @@ impl Editor {
             ui.add_space(8.0);
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Fly to").size(12.0).color(theme::SELECT))
+                    egui::Button::new(RichText::new("Fly to").size(12.0).color(theme::select()))
                         .frame(false),
                 )
                 .on_hover_text("Move camera to this collaborator")
@@ -1935,7 +1937,7 @@ impl Editor {
             };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(label).size(12.0).color(theme::SELECT))
+                    egui::Button::new(RichText::new(label).size(12.0).color(theme::select()))
                         .frame(false),
                 )
                 .clicked()

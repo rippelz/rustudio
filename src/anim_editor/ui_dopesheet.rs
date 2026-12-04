@@ -20,8 +20,8 @@ use crate::anim_editor::model::{
 };
 use crate::anim_editor::playback::{format_time, pause};
 use crate::anim_editor::state::{
-    has_multiple_selected_ticks, is_selection_empty, ActiveDialog, ClipboardType, DragMode,
-    EditorState, SelectionNode, SnapMode,
+    has_multiple_selected_ticks, is_selection_empty, ActiveDialog, ClipboardType, DragContext,
+    DragMode, EditorState, SelectionNode, SnapMode,
 };
 use crate::anim_editor::theme::{AceTheme, KeyframeColors};
 use crate::anim_editor::ui_timeline::{compute_frame_intervals, TimelineMetrics};
@@ -37,6 +37,98 @@ pub enum DopeSheetAction {
     OpenEditEventsDialog(Tick),
     OpenRenameKeyframeDialog(Tick),
     OpenChangeDurationDialog,
+}
+
+#[derive(Debug, Clone)]
+struct DopeEventHit {
+    center: Pos2,
+    tick: Tick,
+    tooltip: String,
+}
+
+#[derive(Debug, Clone)]
+enum DopeKeyframeHitKind {
+    Summary,
+    Track { instance: String, path: Vec<String> },
+}
+
+#[derive(Debug, Clone)]
+struct DopeKeyframeHit {
+    center: Pos2,
+    row_y_min: f32,
+    row_y_max: f32,
+    tick: Tick,
+    kind: DopeKeyframeHitKind,
+    tooltip: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DopeContextTarget {
+    is_event_row: bool,
+    on_event: bool,
+    tick: Tick,
+}
+
+fn dopesheet_hit_x_radius() -> f32 {
+    if rustudio_core::rustudio_settings::mobile_ui() {
+        20.0
+    } else {
+        (KEYFRAME_WIDTH * 0.5 + 8.0).max(12.0)
+    }
+}
+
+fn find_dope_event_hit<'a>(hits: &'a [DopeEventHit], event_rect: Rect, pos: Pos2) -> Option<&'a DopeEventHit> {
+    if !event_rect.expand2(Vec2::new(0.0, 4.0)).contains(pos) {
+        return None;
+    }
+    let rx = dopesheet_hit_x_radius();
+    hits.iter()
+        .filter_map(|h| {
+            let dx = (h.center.x - pos.x).abs();
+            (dx <= rx).then_some((dx, h))
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, h)| h)
+}
+
+fn find_dope_keyframe_hit<'a>(hits: &'a [DopeKeyframeHit], pos: Pos2) -> Option<&'a DopeKeyframeHit> {
+    let rx = dopesheet_hit_x_radius();
+    // 1. Exact row match first (closest horizontally within the row).
+    if let Some(best) = hits
+        .iter()
+        .filter_map(|h| {
+            if pos.y >= h.row_y_min && pos.y <= h.row_y_max {
+                let dx = (h.center.x - pos.x).abs();
+                if dx <= rx {
+                    return Some((dx, h));
+                }
+            }
+            None
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, h)| h)
+    {
+        return Some(best);
+    }
+    // 2. On touch/mobile, allow a small vertical slack around keyframe centers so
+    //    slightly off-row finger taps still grab the closest keyframe reliably.
+    if rustudio_core::rustudio_settings::mobile_ui() {
+        let ry = TRACK_HEIGHT * 0.65;
+        return hits
+            .iter()
+            .filter_map(|h| {
+                let dx = (h.center.x - pos.x).abs();
+                let dy = (h.center.y - pos.y).abs();
+                if dx <= rx && dy <= ry {
+                    Some((dx * dx + dy * dy, h))
+                } else {
+                    None
+                }
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, h)| h);
+    }
+    None
 }
 
 /// Renders the DopeSheet area (vertical gridlines, optional `EventTrack`,
@@ -67,6 +159,7 @@ pub fn show_dopesheet(
         Pos2::new(sheet_rect.min.x, summary_rect.max.y),
         sheet_rect.max,
     );
+    let marquee_area = Rect::from_min_max(summary_rect.min, tracks_rect.max);
 
     let rows = collect_visible_rows(state);
     let start_idx = state.top_track_index.saturating_sub(1);
@@ -90,12 +183,11 @@ pub fn show_dopesheet(
         theme,
     );
 
-    // 3. EventTrack row
+    // 3. Paint EventTrack row & collect event hit targets
+    let mut event_hits = Vec::new();
+    let mut filter_rect = Rect::NOTHING;
     if show_events {
-        let ev_act = draw_event_track_row(ui, event_rect, state, metrics, theme);
-        if ev_act != DopeSheetAction::None {
-            action = ev_act;
-        }
+        filter_rect = draw_event_track_row(ui, event_rect, state, metrics, theme, &mut event_hits);
     }
 
     // 4. Count visible keyframes for KeyframeCluster threshold (> 1000)
@@ -103,22 +195,19 @@ pub fn show_dopesheet(
         count_visible_keyframes(state, &rows, start_idx, visible_capacity, metrics);
     let show_clusters = visible_kf_count > MAX_VISIBLE_KEYFRAMES;
 
-    // 5. SummaryTrack row
-    let mut hit_keyframe = false;
-    let sum_act = draw_summary_track_row(
+    // 5. Paint SummaryTrack row & collect summary hit targets
+    let mut kf_hits = Vec::new();
+    draw_summary_track_row(
         ui,
         summary_rect,
         state,
         metrics,
         theme,
         show_clusters,
-        &mut hit_keyframe,
+        &mut kf_hits,
     );
-    if sum_act != DopeSheetAction::None {
-        action = sum_act;
-    }
 
-    // 6. Per-track rows
+    // 6. Paint per-track rows & collect track keyframe hit targets
     for slot in 0..visible_capacity {
         let Some(row) = rows.get(start_idx + slot) else {
             break;
@@ -131,7 +220,7 @@ pub fn show_dopesheet(
             Pos2::new(tracks_rect.min.x, y),
             Vec2::new(tracks_rect.width(), TRACK_HEIGHT),
         );
-        let row_act = draw_dopesheet_track_row(
+        draw_dopesheet_track_row(
             ui,
             row_rect,
             row,
@@ -139,16 +228,185 @@ pub fn show_dopesheet(
             metrics,
             theme,
             show_clusters,
-            &mut hit_keyframe,
+            &mut kf_hits,
         );
-        if row_act != DopeSheetAction::None {
-            action = row_act;
+    }
+
+    // 7. Hover feedback (Grab cursor + tooltip) when not dragging
+    if state.drag_context.is_none() && !state.curve_editor.is_dragging_marquee && sheet_resp.hovered()
+    {
+        if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
+            if !filter_rect.contains(hover_pos) {
+                let hovered_tip = if show_events {
+                    find_dope_event_hit(&event_hits, event_rect, hover_pos)
+                        .map(|h| h.tooltip.clone())
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    find_dope_keyframe_hit(&kf_hits, hover_pos).map(|h| h.tooltip.clone())
+                });
+                if let Some(tip) = hovered_tip {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                    sheet_resp.clone().on_hover_text(tip);
+                }
+            }
         }
     }
 
-    // 7. Empty-space marquee SelectionBox
-    if !hit_keyframe && !state.read_only {
-        let marquee_area = Rect::from_min_max(summary_rect.min, tracks_rect.max);
+    // 8. Unified click, drag-start, continuous keyframe/event drag, and marquee selection
+    //    on the single stable `sheet_resp` so dragging a keyframe NEVER drops when its
+    //    tick changes from frame to frame.
+    let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+
+    if show_events && sheet_resp.double_clicked_by(egui::PointerButton::Primary) {
+        if let Some(pos) = sheet_resp.interact_pointer_pos() {
+            if event_rect.contains(pos) && !filter_rect.contains(pos) {
+                if let Some(ev) = find_dope_event_hit(&event_hits, event_rect, pos) {
+                    crate::anim_editor::events::select_event(state, ev.tick, false);
+                    state.event_editing_tick = Some(ev.tick);
+                    action = DopeSheetAction::OpenEditEventsDialog(ev.tick);
+                } else {
+                    let tick = snap_drag_tick(state, metrics.x_to_tick(pos.x));
+                    crate::anim_editor::events::open_edit_events_dialog(state, tick);
+                    action = DopeSheetAction::OpenEditEventsDialog(tick);
+                }
+            }
+        }
+    } else if sheet_resp.clicked_by(egui::PointerButton::Primary) {
+        if let Some(pos) = sheet_resp.interact_pointer_pos() {
+            if !filter_rect.contains(pos) {
+                if show_events && event_rect.contains(pos) {
+                    if let Some(ev) = find_dope_event_hit(&event_hits, event_rect, pos) {
+                        let selected = state.selected_events.contains(&ev.tick);
+                        if selected && multi {
+                            crate::anim_editor::events::deselect_event(state, ev.tick);
+                        } else if !selected {
+                            crate::anim_editor::events::select_event(state, ev.tick, multi);
+                        }
+                    } else {
+                        crate::anim_editor::events::clear_event_selection(state);
+                    }
+                    action = DopeSheetAction::SelectionChanged;
+                } else if let Some(khit) = find_dope_keyframe_hit(&kf_hits, pos) {
+                    match &khit.kind {
+                        DopeKeyframeHitKind::Summary => {
+                            let is_selected = is_summary_tick_selected(state, khit.tick);
+                            if is_selected && multi {
+                                crate::anim_editor::selection::deselect_keyframes_at_tick(
+                                    state, khit.tick,
+                                );
+                            } else if !is_selected {
+                                crate::anim_editor::selection::select_keyframes_at_tick(
+                                    state, khit.tick, multi,
+                                );
+                            }
+                        }
+                        DopeKeyframeHitKind::Track { instance, path } => {
+                            let is_selected =
+                                is_track_tick_selected(state, instance, path, khit.tick);
+                            if is_selected && multi {
+                                crate::anim_editor::selection::deselect_keyframe(
+                                    state, instance, path, khit.tick,
+                                );
+                            } else if !is_selected {
+                                crate::anim_editor::selection::select_keyframe_range(
+                                    state, instance, path, khit.tick, khit.tick, multi,
+                                );
+                            }
+                        }
+                    }
+                    action = DopeSheetAction::SelectionChanged;
+                } else if marquee_area.contains(pos) && !multi {
+                    crate::anim_editor::selection::clear_selection(state);
+                    action = DopeSheetAction::SelectionChanged;
+                }
+            }
+        }
+    }
+
+    if sheet_resp.drag_started_by(egui::PointerButton::Primary) && !state.read_only {
+        // Use `press_origin()` so a quick finger swipe hits the keyframe where
+        // the finger landed, not several pixels away after passing drag threshold.
+        let start_pos = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| sheet_resp.interact_pointer_pos());
+        if let Some(pos) = start_pos {
+            if !filter_rect.contains(pos) {
+                if show_events {
+                    if let Some(ev) = find_dope_event_hit(&event_hits, event_rect, pos) {
+                        if !state.selected_events.contains(&ev.tick) {
+                            crate::anim_editor::events::select_event(state, ev.tick, multi);
+                        }
+                        crate::anim_editor::events::begin_event_drag(state, ev.tick);
+                    }
+                }
+                if state.drag_context.is_none() {
+                    if let Some(khit) = find_dope_keyframe_hit(&kf_hits, pos) {
+                        match &khit.kind {
+                            DopeKeyframeHitKind::Summary => {
+                                if !is_summary_tick_selected(state, khit.tick) {
+                                    crate::anim_editor::selection::select_keyframes_at_tick(
+                                        state, khit.tick, multi,
+                                    );
+                                }
+                            }
+                            DopeKeyframeHitKind::Track { instance, path } => {
+                                if !is_track_tick_selected(state, instance, path, khit.tick) {
+                                    crate::anim_editor::selection::select_keyframe_range(
+                                        state, instance, path, khit.tick, khit.tick, multi,
+                                    );
+                                }
+                            }
+                        }
+                        crate::anim_editor::ops::begin_keyframe_drag(
+                            state,
+                            khit.tick,
+                            None,
+                            DragMode::Keyframe,
+                        );
+                    } else if marquee_area.contains(pos) {
+                        if !multi {
+                            crate::anim_editor::selection::clear_selection(state);
+                        }
+                        state.curve_editor.is_dragging_marquee = true;
+                        state.curve_editor.marquee_start = Some((pos.x, pos.y));
+                        state.curve_editor.marquee_end = Some((pos.x, pos.y));
+                        action = DopeSheetAction::SelectionChanged;
+                    }
+                }
+            }
+        }
+    }
+
+    // Active continuous keyframe or event drag update across the entire timeline.
+    if state.drag_context.is_some() {
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        if !state.read_only && primary_down && !sheet_resp.drag_stopped() {
+            if let Some(pos) = ui
+                .ctx()
+                .pointer_latest_pos()
+                .or_else(|| sheet_resp.interact_pointer_pos())
+            {
+                let snapped = snap_drag_tick(state, metrics.x_to_tick(pos.x));
+                match state.drag_context.as_ref() {
+                    Some(DragContext::Keyframes { .. }) => {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        crate::anim_editor::ops::update_keyframe_drag(state, snapped, None);
+                        action = DopeSheetAction::KeyframesModified;
+                    }
+                    Some(DragContext::Events { .. }) => {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        crate::anim_editor::events::update_event_drag(state, snapped);
+                        action = DopeSheetAction::EventsModified;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            crate::anim_editor::ops::end_drag(state, true);
+        }
+    } else if state.curve_editor.is_dragging_marquee && !state.read_only {
         if handle_marquee_selection(
             ui,
             marquee_area,
@@ -165,10 +423,113 @@ pub fn show_dopesheet(
         }
     }
 
-    // 8. Right-click TimelineActions context menu on dopesheet background
-    let menu_act = show_timeline_context_menu(&sheet_resp, state, metrics);
-    if menu_act != DopeSheetAction::None {
-        action = menu_act;
+    // 9. Right-click / long-press context menu (EventActions or TimelineActions)
+    let ctx_target_id = ui.id().with("dope_ctx_target");
+    if sheet_resp.secondary_clicked() {
+        if let Some(pos) = sheet_resp
+            .interact_pointer_pos()
+            .or_else(|| ui.ctx().pointer_latest_pos())
+        {
+            let snapped = snap_drag_tick(state, metrics.x_to_tick(pos.x));
+            state.right_click_context.tick = Some(snapped);
+            state.right_click_context.on_keyframe = false;
+            state.right_click_context.summary_keyframe = None;
+            state.right_click_context.instance_name = None;
+            state.right_click_context.path = None;
+
+            if show_events && event_rect.contains(pos) {
+                if let Some(ev) = find_dope_event_hit(&event_hits, event_rect, pos) {
+                    if !state.selected_events.contains(&ev.tick) {
+                        crate::anim_editor::events::select_event(state, ev.tick, false);
+                    }
+                    state.right_click_context.tick = Some(ev.tick);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            ctx_target_id,
+                            DopeContextTarget {
+                                is_event_row: true,
+                                on_event: true,
+                                tick: ev.tick,
+                            },
+                        );
+                    });
+                } else {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            ctx_target_id,
+                            DopeContextTarget {
+                                is_event_row: true,
+                                on_event: false,
+                                tick: snapped,
+                            },
+                        );
+                    });
+                }
+            } else {
+                if let Some(khit) = find_dope_keyframe_hit(&kf_hits, pos) {
+                    state.right_click_context.tick = Some(khit.tick);
+                    state.right_click_context.on_keyframe = true;
+                    match &khit.kind {
+                        DopeKeyframeHitKind::Summary => {
+                            state.right_click_context.summary_keyframe = Some(khit.tick);
+                            if !is_summary_tick_selected(state, khit.tick) {
+                                crate::anim_editor::selection::select_keyframes_at_tick(
+                                    state, khit.tick, false,
+                                );
+                            }
+                        }
+                        DopeKeyframeHitKind::Track { instance, path } => {
+                            state.right_click_context.instance_name = Some(instance.clone());
+                            state.right_click_context.path = Some(path.clone());
+                            if !is_track_tick_selected(state, instance, path, khit.tick) {
+                                crate::anim_editor::selection::select_keyframe_range(
+                                    state, instance, path, khit.tick, khit.tick, false,
+                                );
+                            }
+                        }
+                    }
+                } else if tracks_rect.contains(pos) {
+                    let slot = ((pos.y - tracks_rect.min.y) / TRACK_HEIGHT).floor().max(0.0) as usize;
+                    if let Some(row) = rows.get(start_idx + slot) {
+                        state.right_click_context.instance_name = Some(row.instance.clone());
+                        state.right_click_context.path = Some(row.path.clone());
+                    }
+                }
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        ctx_target_id,
+                        DopeContextTarget {
+                            is_event_row: false,
+                            on_event: false,
+                            tick: state.right_click_context.tick.unwrap_or(snapped),
+                        },
+                    );
+                });
+            }
+        }
+    }
+
+    let target = ui
+        .ctx()
+        .data(|d| d.get_temp::<DopeContextTarget>(ctx_target_id))
+        .unwrap_or(DopeContextTarget {
+            is_event_row: false,
+            on_event: false,
+            tick: state.playback.playhead,
+        });
+    if target.is_event_row {
+        sheet_resp.context_menu(|ui| {
+            pause(state);
+            let act = show_event_context_menu_items(ui, state, target.tick, target.on_event);
+            if act != DopeSheetAction::None {
+                action = act;
+            }
+        });
+    } else {
+        let menu_act = show_timeline_context_menu(&sheet_resp, state, metrics);
+        if menu_act != DopeSheetAction::None {
+            action = menu_act;
+        }
     }
 
     action
@@ -317,9 +678,8 @@ fn draw_event_track_row(
     state: &mut EditorState,
     metrics: &TimelineMetrics,
     theme: &AceTheme,
-) -> DopeSheetAction {
-    let mut action = DopeSheetAction::None;
-
+    event_hits: &mut Vec<DopeEventHit>,
+) -> Rect {
     // Left-gutter event filter button
     let filter_rect = Rect::from_center_size(
         Pos2::new(
@@ -342,9 +702,6 @@ fn draw_event_track_row(
     paint_filter_icon(ui.painter(), filter_rect.center(), theme.text);
 
     let filter_popup_id = ui.id().with("event_filter_popup");
-    if filter_resp.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), filter_popup_id);
-    }
     egui::Popup::from_toggle_button_response(&filter_resp)
         .id(filter_popup_id)
         .show(|ui| {
@@ -407,22 +764,20 @@ fn draw_event_track_row(
         })
         .unwrap_or_default();
 
-    let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
-    let mut hit_marker = false;
-
+    let painter = ui.painter().with_clip_rect(rect);
     for (tick, names) in &visible_events {
         let x = metrics.tick_to_x(*tick);
+        let center = Pos2::new(x, rect.center().y);
         let selected = state.selected_events.contains(tick);
         let marker_rect = Rect::from_center_size(
-            Pos2::new(x, rect.center().y),
+            center,
             Vec2::new(EVENT_MARKER_SIZE.0, EVENT_MARKER_SIZE.1),
         );
         let border_rect = Rect::from_center_size(
-            Pos2::new(x, rect.center().y),
+            center,
             Vec2::new(EVENT_MARKER_BORDER_SIZE.0, EVENT_MARKER_BORDER_SIZE.1),
         );
 
-        let painter = ui.painter().with_clip_rect(rect);
         if selected {
             painter.rect_stroke(
                 border_rect,
@@ -439,90 +794,14 @@ fn draw_event_track_row(
             egui::StrokeKind::Middle,
         );
 
-        let hit_rect = border_rect.expand(2.0);
-        let resp = ui
-            .interact(
-                hit_rect,
-                ui.id().with(("event_marker", *tick)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_text(names.join(", "));
-
-        if resp.double_clicked() {
-            hit_marker = true;
-            crate::anim_editor::events::select_event(state, *tick, false);
-            state.event_editing_tick = Some(*tick);
-            action = DopeSheetAction::OpenEditEventsDialog(*tick);
-        } else if resp.clicked() {
-            hit_marker = true;
-            if selected && multi {
-                crate::anim_editor::events::deselect_event(state, *tick);
-            } else if !selected {
-                crate::anim_editor::events::select_event(state, *tick, multi);
-            }
-            action = DopeSheetAction::SelectionChanged;
-        }
-
-        if resp.drag_started() && !state.read_only {
-            hit_marker = true;
-            if !selected {
-                crate::anim_editor::events::select_event(state, *tick, multi);
-            }
-            crate::anim_editor::events::begin_event_drag(state, *tick);
-        }
-        if resp.dragged() && !state.read_only {
-            hit_marker = true;
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let raw = metrics.x_to_tick(pos.x);
-                let snapped = snap_drag_tick(state, raw);
-                crate::anim_editor::events::update_event_drag(state, snapped);
-                action = DopeSheetAction::EventsModified;
-            }
-        }
-        if resp.drag_stopped() {
-            crate::anim_editor::ops::end_drag(state, true);
-        }
-
-        resp.context_menu(|ui| {
-            pause(state);
-            if !selected {
-                crate::anim_editor::events::select_event(state, *tick, false);
-            }
-            let act = show_event_context_menu_items(ui, state, *tick, true);
-            if act != DopeSheetAction::None {
-                action = act;
-            }
+        event_hits.push(DopeEventHit {
+            center,
+            tick: *tick,
+            tooltip: names.join(", "),
         });
     }
 
-    // Empty event track interaction (double-click to add/edit, right-click menu, click to deselect)
-    let track_resp = ui.interact(rect, ui.id().with("event_track_bg"), Sense::click());
-    if !hit_marker {
-        if track_resp.double_clicked() {
-            if let Some(pos) = track_resp.interact_pointer_pos() {
-                let tick = snap_drag_tick(state, metrics.x_to_tick(pos.x));
-                crate::anim_editor::events::open_edit_events_dialog(state, tick);
-                action = DopeSheetAction::OpenEditEventsDialog(tick);
-            }
-        } else if track_resp.clicked() {
-            crate::anim_editor::events::clear_event_selection(state);
-            action = DopeSheetAction::SelectionChanged;
-        }
-
-        track_resp.context_menu(|ui| {
-            pause(state);
-            let tick = ui
-                .input(|i| i.pointer.interact_pos())
-                .map(|p| snap_drag_tick(state, metrics.x_to_tick(p.x)))
-                .unwrap_or(state.playback.playhead);
-            let act = show_event_context_menu_items(ui, state, tick, false);
-            if act != DopeSheetAction::None {
-                action = act;
-            }
-        });
-    }
-
-    action
+    filter_rect
 }
 
 fn show_event_context_menu_items(
@@ -569,7 +848,7 @@ fn show_event_context_menu_items(
         .add_enabled(can_paste, egui::Button::new("Paste"))
         .clicked()
     {
-        crate::anim_editor::events::paste_events(state, tick);
+        crate::anim_editor::events::paste_events(state, state.playback.playhead);
         action = DopeSheetAction::EventsModified;
         ui.close();
     }
@@ -580,19 +859,18 @@ fn show_event_context_menu_items(
 fn draw_summary_track_row(
     ui: &mut egui::Ui,
     rect: Rect,
-    state: &mut EditorState,
+    state: &EditorState,
     metrics: &TimelineMetrics,
     theme: &AceTheme,
     show_clusters: bool,
-    hit_keyframe: &mut bool,
-) -> DopeSheetAction {
-    let mut action = DopeSheetAction::None;
+    kf_hits: &mut Vec<DopeKeyframeHit>,
+) {
     let Some(anim) = state.animation_data.as_ref() else {
-        return action;
+        return;
     };
     let summary_ticks = anim.get_summary_ticks_in_range(metrics.start_tick, metrics.end_tick);
     if summary_ticks.is_empty() {
-        return action;
+        return;
     }
 
     let painter = ui.painter().with_clip_rect(rect);
@@ -606,11 +884,10 @@ fn draw_summary_track_row(
             rect.center().y,
             theme.keyframe_primary_cluster,
         );
-        return action;
+        return;
     }
 
-    let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
-    let named_map = anim.events.named_keyframes.clone();
+    let named_map = &anim.events.named_keyframes;
     let fps = state.frame_rate.max(1);
     let unit = state.settings.timeline_unit;
 
@@ -632,65 +909,20 @@ fn draw_summary_track_row(
             is_named,
         );
 
-        let hit_rect = Rect::from_center_size(center, Vec2::splat(SUMMARY_KEYFRAME_WIDTH + 8.0));
         let tooltip = if let Some(name) = custom_name {
             format!("{name} ({})", format_time(tick, fps, unit))
         } else {
             format!("Summary Keyframe ({})", format_time(tick, fps, unit))
         };
-        let resp = ui
-            .interact(
-                hit_rect,
-                ui.id().with(("sum_kf", tick)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_text(tooltip);
-
-        if resp.clicked() {
-            *hit_keyframe = true;
-            if is_selected && multi {
-                crate::anim_editor::selection::deselect_keyframes_at_tick(state, tick);
-            } else if !is_selected {
-                crate::anim_editor::selection::select_keyframes_at_tick(state, tick, multi);
-            }
-            action = DopeSheetAction::SelectionChanged;
-        }
-
-        if resp.drag_started() && !state.read_only {
-            *hit_keyframe = true;
-            if !is_selected {
-                crate::anim_editor::selection::select_keyframes_at_tick(state, tick, multi);
-            }
-            crate::anim_editor::ops::begin_keyframe_drag(state, tick, None, DragMode::Keyframe);
-        }
-        if resp.dragged() && !state.read_only {
-            *hit_keyframe = true;
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let snapped = snap_drag_tick(state, metrics.x_to_tick(pos.x));
-                crate::anim_editor::ops::update_keyframe_drag(state, snapped, None);
-                action = DopeSheetAction::KeyframesModified;
-            }
-        }
-        if resp.drag_stopped() {
-            crate::anim_editor::ops::end_drag(state, true);
-        }
-
-        if resp.secondary_clicked() {
-            *hit_keyframe = true;
-            state.right_click_context.tick = Some(tick);
-            state.right_click_context.on_keyframe = true;
-            state.right_click_context.summary_keyframe = Some(tick);
-            if is_selection_empty(&state.selected_keyframes) {
-                crate::anim_editor::selection::select_keyframes_at_tick(state, tick, false);
-            }
-        }
-        let m_act = show_timeline_context_menu(&resp, state, metrics);
-        if m_act != DopeSheetAction::None {
-            action = m_act;
-        }
+        kf_hits.push(DopeKeyframeHit {
+            center,
+            row_y_min: rect.min.y,
+            row_y_max: rect.max.y,
+            tick,
+            kind: DopeKeyframeHitKind::Summary,
+            tooltip,
+        });
     }
-
-    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -698,22 +930,20 @@ fn draw_dopesheet_track_row(
     ui: &mut egui::Ui,
     rect: Rect,
     row: &VisibleTrackRow,
-    state: &mut EditorState,
+    state: &EditorState,
     metrics: &TimelineMetrics,
     theme: &AceTheme,
     show_clusters: bool,
-    hit_keyframe: &mut bool,
-) -> DopeSheetAction {
-    let mut action = DopeSheetAction::None;
-
+    kf_hits: &mut Vec<DopeKeyframeHit>,
+) {
     // Gather visible ticks and aggregated component metadata matching Studio's
     // `TrackUtils.getComponentsInfo` + `DopeSheetTrack`.
     let (is_channel, visible_keys): (bool, Vec<(Tick, Option<Keyframe>, TrackTickInfo)>) = {
         let Some(anim) = state.animation_data.as_ref() else {
-            return action;
+            return;
         };
         let Some(track) = anim.get_track(&row.instance, &row.path) else {
-            return action;
+            return;
         };
         let is_channel = anim.is_channel_animation();
         let info_map = collect_track_components_info(track, metrics.start_tick, metrics.end_tick);
@@ -728,7 +958,7 @@ fn draw_dopesheet_track_row(
     };
 
     if visible_keys.is_empty() {
-        return action;
+        return;
     }
 
     let painter = ui.painter().with_clip_rect(rect);
@@ -742,10 +972,9 @@ fn draw_dopesheet_track_row(
             rect.center().y,
             theme.keyframe_cluster,
         );
-        return action;
+        return;
     }
 
-    let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
     let fps = state.frame_rate.max(1);
     let unit = state.settings.timeline_unit;
 
@@ -776,88 +1005,19 @@ fn draw_dopesheet_track_row(
             false,
         );
 
-        let hit_rect = Rect::from_center_size(center, Vec2::splat(KEYFRAME_WIDTH + 8.0));
         let tooltip = format_keyframe_tooltip(tick, fps, unit, kf_opt, easing, interp);
-        let resp = ui
-            .interact(
-                hit_rect,
-                ui.id().with(("kf", &row.instance, &row.path, tick)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_text(tooltip);
-
-        if resp.clicked() {
-            *hit_keyframe = true;
-            if is_selected && multi {
-                crate::anim_editor::selection::deselect_keyframe(
-                    state,
-                    &row.instance,
-                    &row.path,
-                    tick,
-                );
-            } else if !is_selected {
-                crate::anim_editor::selection::select_keyframe_range(
-                    state,
-                    &row.instance,
-                    &row.path,
-                    tick,
-                    tick,
-                    multi,
-                );
-            }
-            action = DopeSheetAction::SelectionChanged;
-        }
-
-        if resp.drag_started() && !state.read_only {
-            *hit_keyframe = true;
-            if !is_selected {
-                crate::anim_editor::selection::select_keyframe_range(
-                    state,
-                    &row.instance,
-                    &row.path,
-                    tick,
-                    tick,
-                    multi,
-                );
-            }
-            crate::anim_editor::ops::begin_keyframe_drag(state, tick, None, DragMode::Keyframe);
-        }
-        if resp.dragged() && !state.read_only {
-            *hit_keyframe = true;
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let snapped = snap_drag_tick(state, metrics.x_to_tick(pos.x));
-                crate::anim_editor::ops::update_keyframe_drag(state, snapped, None);
-                action = DopeSheetAction::KeyframesModified;
-            }
-        }
-        if resp.drag_stopped() {
-            crate::anim_editor::ops::end_drag(state, true);
-        }
-
-        if resp.secondary_clicked() {
-            *hit_keyframe = true;
-            state.right_click_context.tick = Some(tick);
-            state.right_click_context.on_keyframe = true;
-            state.right_click_context.instance_name = Some(row.instance.clone());
-            state.right_click_context.path = Some(row.path.clone());
-            if is_selection_empty(&state.selected_keyframes) {
-                crate::anim_editor::selection::select_keyframe_range(
-                    state,
-                    &row.instance,
-                    &row.path,
-                    tick,
-                    tick,
-                    false,
-                );
-            }
-        }
-        let m_act = show_timeline_context_menu(&resp, state, metrics);
-        if m_act != DopeSheetAction::None {
-            action = m_act;
-        }
+        kf_hits.push(DopeKeyframeHit {
+            center,
+            row_y_min: rect.min.y,
+            row_y_max: rect.max.y,
+            tick,
+            kind: DopeKeyframeHitKind::Track {
+                instance: row.instance.clone(),
+                path: row.path.clone(),
+            },
+            tooltip,
+        });
     }
-
-    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1031,7 +1191,7 @@ fn show_timeline_context_menu(
             .add_enabled(can_paste, egui::Button::new("Paste"))
             .clicked()
         {
-            crate::anim_editor::ops::paste_keyframes(state, ctx_tick);
+            crate::anim_editor::ops::paste_keyframes(state, state.playback.playhead);
             action = DopeSheetAction::KeyframesModified;
             ui.close();
         }

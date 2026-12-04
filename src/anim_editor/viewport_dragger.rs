@@ -704,7 +704,19 @@ pub fn handle_viewport_interaction(
     let primary_down = ctx.input(|i| i.pointer.button_down(PointerButton::Primary));
     let primary_released = ctx.input(|i| i.pointer.button_released(PointerButton::Primary));
     let modifiers = ctx.input(|i| i.modifiers);
-    let in_rect = pointer_pos.is_some_and(|p| rect.contains(p));
+    let touch_ui = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
+    // Respect `resp.sense.interactive()` so clicks/drags on overlaying HUD bars,
+    // the Animation Editor bottom sheet, or the mobile fly joystick never leak
+    // through into the full-bleed 3D viewport behind them.
+    let in_rect = resp.sense.interactive() && pointer_pos.is_some_and(|p| rect.contains(p));
+    // On touch/Mobile UI, pick rigs/joints on clean tap (`clicked_by`) rather
+    // than press-down so 1-finger camera look drags anywhere outside gizmo
+    // handles never get stolen or accidentally deselect the current joint.
+    let pick_trigger = if touch_ui {
+        resp.clicked_by(PointerButton::Primary)
+    } else {
+        primary_pressed
+    };
     let has_active_clip = state.animation_data.is_some() && state.rig_cache.root_ref.is_some();
     if has_active_clip {
         state.sync_selected_track_instances();
@@ -786,7 +798,7 @@ pub fn handle_viewport_interaction(
         .map(|piv| build_gizmo_handles(rect, cam, piv, state.viewport_dragger.tool))
         .unwrap_or_default();
 
-    let hovered_handle = if active_drag.is_none() && in_rect {
+    let hovered_handle = if active_drag.is_none() && in_rect && (!primary_down || primary_pressed) {
         pointer_pos.and_then(|p| hit_test_handles(&handles, p))
     } else {
         None
@@ -1004,9 +1016,9 @@ pub fn handle_viewport_interaction(
 
         // 3a. Starting a gizmo handle drag?
         if let (Some(handle), Some(pivot)) = (hovered_handle, gizmo_pivot) {
-            action.consumed_pointer = true;
             if primary_pressed && !state.read_only && state.playback.play_state == PlayState::Pause
             {
+                action.consumed_pointer = true;
                 let dir = pivot.rot.col(handle.axis) * handle.sign;
                 let start_param = ray.closest_on_line(pivot.pos, dir).unwrap_or(0.0);
                 let center_px = cam.project(rect, pivot.pos).unwrap_or(p);
@@ -1105,7 +1117,7 @@ pub fn handle_viewport_interaction(
                 state.viewport_dragger.hovered_part =
                     doc.dom.get_by_ref(cand_ref).map(|inst| inst.name.clone());
 
-                if primary_pressed && !state.ik.is_selecting_target {
+                if pick_trigger && !state.ik.is_selecting_target {
                     action.attach_rig = Some(cand_ref);
                     action.consumed_pointer = true;
                 }
@@ -1119,7 +1131,7 @@ pub fn handle_viewport_interaction(
                 );
                 state.viewport_dragger.hovered_part = picked_joint.clone();
 
-                if primary_pressed {
+                if pick_trigger {
                     let additive = modifiers.ctrl || modifiers.command || modifiers.shift;
                     if let Some(joint_name) = picked_joint {
                         select_joint_in_state(state, &joint_name, additive);

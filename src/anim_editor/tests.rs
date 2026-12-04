@@ -2164,3 +2164,159 @@ fn composite_curve_track_resolves_cubic_orange_and_constant_purple_keyframe_colo
     let t2400 = info[&2400];
     assert!(!t2400.complete);
 }
+
+#[test]
+fn rbxm_bytes_roundtrip_for_web_import_and_export() {
+    let mut state = EditorState::default();
+    ops::create_new_animation(&mut state, "WebClip".to_string());
+    let xf = Xform {
+        pos: Vec3::new(0.25, 0.5, -0.75),
+        rot: Mat3::from_rotation_y(0.5),
+    };
+    ops::value_changed(
+        &mut state,
+        "Root",
+        &["Head".into()],
+        TrackType::CFrame,
+        2400,
+        KeyframeValue::CFrame(xf),
+        false,
+    );
+    let data = state.animation_data.as_ref().unwrap();
+    let bytes = serialization::encode_clip_to_rbxm_bytes(data, None).expect("encode .rbxm");
+    let roundtrip =
+        serialization::import_clip_from_rbxm_bytes(&bytes, "WebClip.rbxm", 30).expect("import .rbxm bytes");
+    assert_eq!(roundtrip.metadata.name, "WebClip");
+    let head = roundtrip
+        .get_track("Root", &["Head".into()])
+        .expect("Head track");
+    assert!(head.data.contains_key(&2400));
+}
+
+#[test]
+fn weld_constraint_weapon_does_not_drift_and_resets_cleanly() {
+    let (mut doc, rig_model) = build_r15_rig_document();
+    let r_hand_ref = doc
+        .dom
+        .get_by_ref(rig_model)
+        .unwrap()
+        .children()
+        .iter()
+        .copied()
+        .find(|&c| doc.dom.get_by_ref(c).is_some_and(|i| i.name == "RightHand"))
+        .expect("RightHand");
+    let rest_hand_xf = doc::xform_of(&doc, r_hand_ref).unwrap();
+
+    // Attach a sword welded to RightHand via WeldConstraint at a fixed offset.
+    let rest_sword_xf = Xform {
+        pos: rest_hand_xf.pos + Vec3::new(0.0, 0.0, -1.5),
+        rot: Mat3::from_rotation_x(0.35),
+    };
+    let sword_ref = doc.dom.insert(
+        rig_model,
+        InstanceBuilder::new("Part")
+            .with_name("Sword")
+            .with_property("CFrame", Variant::CFrame(rest_sword_xf.to_cframe()))
+            .with_property("Size", Variant::Vector3(rbx_dom_weak::types::Vector3::new(0.2, 0.2, 3.0))),
+    );
+    doc.dom.insert(
+        sword_ref,
+        InstanceBuilder::new("WeldConstraint")
+            .with_name("SwordWeld")
+            .with_property("Part0", Variant::Ref(r_hand_ref))
+            .with_property("Part1", Variant::Ref(sword_ref))
+            .with_property("Enabled", Variant::Bool(true)),
+    );
+
+    let rig_cache = rig::build_rig_cache(&doc, rig_model);
+    let mut state = EditorState::default();
+    state.rig_cache = rig_cache;
+    ops::create_new_animation(&mut state, "Swing".to_string());
+    let swing_xf = Xform {
+        pos: Vec3::ZERO,
+        rot: Mat3::from_rotation_x(1.1),
+    };
+    ops::value_changed(
+        &mut state,
+        "Root",
+        &["RightUpperArm".into()],
+        TrackType::CFrame,
+        2400,
+        KeyframeValue::CFrame(swing_xf),
+        false,
+    );
+    let data = state.animation_data.as_ref().unwrap();
+
+    // Stepping twice at the same tick must produce the exact same sword CFrame (no drift).
+    rig::step_rig_animation(&mut doc, &state.rig_cache, data, 2400);
+    let sword_step1 = doc::xform_of(&doc, sword_ref).unwrap();
+    rig::step_rig_animation(&mut doc, &state.rig_cache, data, 2400);
+    let sword_step2 = doc::xform_of(&doc, sword_ref).unwrap();
+    approx_xform(sword_step1, sword_step2, 1e-4);
+
+    // Resetting the rig pose restores both RightHand and Sword to their exact pre-edit world CFrames.
+    rig::reset_rig_pose(&mut doc, &state.rig_cache);
+    approx_xform(doc::xform_of(&doc, r_hand_ref).unwrap(), rest_hand_xf, 1e-4);
+    approx_xform(doc::xform_of(&doc, sword_ref).unwrap(), rest_sword_xf, 1e-4);
+}
+
+#[test]
+fn periodic_autosave_debounces_and_keeps_place_undo_clean() {
+    let (mut doc, rig_model) = build_r15_rig_document();
+    let mut plugin = crate::anim_editor::host::AnimationEditorPlugin::default();
+    let mut reqs = Vec::new();
+    plugin.attach_rig(&mut doc, rig_model, &mut reqs);
+    assert!(plugin.state.active);
+
+    ops::create_new_animation(&mut plugin.state, "Idle".to_string());
+    ops::value_changed(
+        &mut plugin.state,
+        "Root",
+        &["Head".into()],
+        TrackType::CFrame,
+        1200,
+        KeyframeValue::CFrame(Xform {
+            pos: Vec3::ZERO,
+            rot: Mat3::from_rotation_y(0.4),
+        }),
+        true,
+    );
+    assert!(plugin.state.is_dirty);
+
+    // First poll at t=100 observes the dirty fingerprint and starts the 3s debounce.
+    assert!(!plugin.maybe_periodic_autosave(&mut doc, false, 100.0));
+    // Still inside debounce window at t=102.0.
+    assert!(!plugin.maybe_periodic_autosave(&mut doc, false, 102.0));
+    // Past debounce window at t=103.5 -> writes "Automatic Save".
+    assert!(plugin.maybe_periodic_autosave(&mut doc, false, 103.5));
+    assert!(plugin
+        .state
+        .rig_cache
+        .anim_saves
+        .iter()
+        .any(|e| e.name == AUTOMATIC_SAVE_NAME));
+    // No further edit -> subsequent polls must not rewrite.
+    assert!(!plugin.maybe_periodic_autosave(&mut doc, false, 110.0));
+
+    // Another edit while viewport dragging is active must wait until drag finishes.
+    ops::value_changed(
+        &mut plugin.state,
+        "Root",
+        &["Head".into()],
+        TrackType::CFrame,
+        2400,
+        KeyframeValue::CFrame(Xform {
+            pos: Vec3::ZERO,
+            rot: Mat3::from_rotation_y(0.8),
+        }),
+        true,
+    );
+    plugin.state.viewport_dragger.dragging = true;
+    assert!(!plugin.maybe_periodic_autosave(&mut doc, false, 120.0));
+    plugin.state.viewport_dragger.dragging = false;
+    assert!(!plugin.maybe_periodic_autosave(&mut doc, false, 121.0));
+    assert!(plugin.maybe_periodic_autosave(&mut doc, false, 124.5));
+
+    // Periodic autosave replacing "Automatic Save" must never pollute the place undo stack.
+    assert_eq!(doc.undo_len(), 0);
+}

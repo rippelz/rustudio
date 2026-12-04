@@ -774,12 +774,12 @@ impl Account {
     /// The headshot (or an initial on a plate) painted into `r`.
     pub fn paint_head(&self, ui: &egui::Ui, r: egui::Rect, id: u64, name: &str) {
         let size = r.width();
-        ui.painter().circle_filled(r.center(), size * 0.5, theme::PANEL_ALT);
+        ui.painter().circle_filled(r.center(), size * 0.5, theme::panel_alt());
         if let Some(t) = self.heads.get(&id) {
             egui::Image::new(t).corner_radius(size * 0.5).paint_at(ui, r);
         } else {
             let initial = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), theme::TEXT_DIM);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), theme::text_dim());
         }
     }
 
@@ -790,18 +790,18 @@ impl Account {
                 egui::Image::new(t)
                     .fit_to_exact_size(egui::vec2(size, size))
                     .corner_radius(size * 0.5)
-                    .bg_fill(theme::PANEL_ALT),
+                    .bg_fill(theme::panel_alt()),
             );
         } else {
             let (r, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), size * 0.5, theme::PANEL_ALT);
+            ui.painter().circle_filled(r.center(), size * 0.5, theme::panel_alt());
             let initial = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
             ui.painter().text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
                 initial,
                 egui::FontId::proportional(size * 0.45),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
     }

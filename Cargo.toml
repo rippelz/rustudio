@@ -1,11 +1,11 @@
 [workspace]
-members = [".", "crates/rustudio-profiler-ui", "crates/rustudio-core", "crates/rustudio-physics", "crates/rustudio-render", "crates/rustudio-engine", "crates/rustudio-player", "crates/rustudio-account", "crates/rustudio-net", "crates/rustudio-web"]
+members = [".", "crates/rustudio-addons", "crates/rustudio-profiler-ui", "crates/rustudio-core", "crates/rustudio-physics", "crates/rustudio-render", "crates/rustudio-engine", "crates/rustudio-player", "crates/rustudio-account", "crates/rustudio-net", "crates/rustudio-web"]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
 license = "GPL-3.0-only"
-version = "0.8.2"
+version = "0.9.0"
 
 [package]
 name = "rustudio"
@@ -22,6 +22,7 @@ web-editor = []
 
 [dependencies]
 log = "0.4"
+rustudio-addons = { path = "crates/rustudio-addons" }
 rustudio-core = { path = "crates/rustudio-core" }
 rustudio-physics = { path = "crates/rustudio-physics" }
 rustudio-render = { path = "crates/rustudio-render" }
@@ -93,6 +94,14 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# Fast optimized web profile for local / Tailscale iteration (scripts/build-web-fast.sh).
+[profile.web-fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256
+strip = "debuginfo"
+
 # `cargo build --profile profiling` for perf: release speed with symbols.
 [profile.profiling]
 inherits = "release"
@@ -100,14 +109,22 @@ debug = "line-tables-only"
 
 [target.'cfg(windows)'.dependencies]
 # The Recycle Bin (platform.rs); thread/process CPU time, cycles and peak
-# memory for --bench / --result (bench.rs, app.rs).
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_ProcessStatus"] }
+# memory for --bench / --result (bench.rs, app.rs); Roblox Studio clipboard (os_clipboard.rs).
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_ProcessStatus", "Win32_System_DataExchange", "Win32_System_Memory"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The Finder trash (platform.rs), the app menu and Finder's Open (macos.rs).
+# The Finder trash (platform.rs), the app menu and Finder's Open (macos.rs),
+# and the Roblox Studio pasteboard (os_clipboard.rs).
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSEvent"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject", "NSData", "NSArray"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSEvent", "NSPasteboard"] }
+
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
+# Custom-MIME OS clipboard for Roblox Studio interoperability (os_clipboard.rs).
+x11rb = { version = "0.13", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [dev-dependencies]
 proc-macro2 = { version = "1", features = ["span-locations"] }

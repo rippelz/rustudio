@@ -295,24 +295,20 @@ fn env_sky_lod(dir: vec3<f32>, lod_from_base: f32) -> vec3<f32> {
     return sky_color_lod(dir, lod);
 }
 
-/// The drawn sky's time-of-day level in this direction, squared (1 for
-/// Studio's default sky, which sky_tint dims instead): Studio's SkyVS /
-/// AdvSkyVS multiply the skybox texel by mix(c1, c0, clamp(y / 1700, 0, 1)),
-/// y the sky mesh's height there, and the FS squares it (c0, c1 the
-/// SkyGradientTop / Bottom levels, unsquared). The mesh's height isn't read
-/// from Studio; y / 1700 = SKY_LEVEL_Q0 + dir.y was fitted to a Vinegar
-/// Studio (2026-11-15: a game's afternoon sky alone,
-/// EnvironmentDiffuseScale 0, 14:00 / 18:00 / 19:00 / 20:30, camera
-/// pitched 5° and 40°: mean error under 0.6 of 255 per channel; the level
-/// is the same at camera heights 0 to 1400, so the mesh moves with the
-/// camera). Below that height the sky takes c1 (rows under the horizon
-/// match Studio's to the level).
-const SKY_LEVEL_Q0: f32 = 0.27;
+/// The drawn sky's time-of-day level in this direction, squared: Studio's
+/// SkyVS / AdvSkyVS multiply the skybox texel by
+/// mix(c1, c0, clamp(worldY / 1700, 0, 1)) and the FS squares it (c0, c1 from
+/// SkyGradientTop / Bottom, unsquared). The skybox mesh is a cube centered on
+/// the camera with half-extent 1350 for AdvSky (with Atmosphere) and 2700 for
+/// plain Sky (without Atmosphere).
 fn sky_level(dir: vec3<f32>) -> vec3<f32> {
     if (g.sky_rot.w <= 0.0) {
         return vec3<f32>(1.0);
     }
-    let q = clamp(SKY_LEVEL_Q0 + dir.y, 0.0, 1.0);
+    let m = max(max(abs(dir.x), abs(dir.y)), abs(dir.z));
+    let half_extent = select(2700.0, 1350.0, g.atmos.w > 0.5);
+    let cube_y = dir.y * half_extent / max(m, 1e-5);
+    let q = clamp(cube_y * (1.0 / 1700.0), 0.0, 1.0);
     let l = mix(sqrt(max(g.sky_grad[1].rgb, vec3<f32>(0.0))), sqrt(max(g.sky_grad[0].rgb, vec3<f32>(0.0))), q);
     return l * l;
 }
@@ -321,16 +317,16 @@ fn sky_level(dir: vec3<f32>) -> vec3<f32> {
 fn sky_color_lod_k(dir: vec3<f32>, lod: f32, k: vec3<f32>) -> vec3<f32> {
     var c: vec3<f32>;
     if (g.params.w > 0.5) {
-        // Skybox faces (Sky or Studio's default), dimmed at night.
+        // Skybox faces (custom or default sky512_*), dimmed by time-of-day levels.
         let t = textureSampleLevel(sky_tex, sky_sampler, dir, lod).rgb;
-        c = sq(t) * k * select(vec3<f32>(1.0), g.sky_tint.rgb, g.sky_tint.w > 0.5);
+        c = sq(t) * k;
     } else {
         let h = clamp(dir.y, -1.0, 1.0);
         c = mix(g.sky_horizon.rgb, g.sky_top.rgb, pow(clamp(h, 0.0, 1.0), 0.55));
         if (h < 0.0) {
             c = mix(g.sky_horizon.rgb, g.sky_horizon.rgb * 0.55, clamp(-h * 3.0, 0.0, 1.0));
         }
-        c = c * g.sky_tint.rgb;
+        c = c * k;
     }
     if (g.atmos.w < 0.5) {
         return c;
@@ -408,11 +404,12 @@ fn hash3(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
 }
 
-/// Sun celestial body: tangent-plane billboard at the astronomical sun
-/// direction with angular diameter Sky.SunAngularSize, modulated by
-/// Sky.SunTextureId (or a procedural disc fallback), attenuated by Atmosphere
-/// zenith transmittance, and additively blended in sqrt-encoded HDR scene space
-/// so the bright white core clips cleanly into Bloom.
+/// Sun celestial body (Studio's AdvSunVS / AdvSunFS): tangent-plane billboard
+/// at the astronomical sun direction with angular diameter Sky.SunAngularSize,
+/// modulated by Sky.SunTextureId (or a matched procedural disc fallback),
+/// attenuated by Atmosphere zenith transmittance exp2(fogOffset.x), and
+/// additively blended in Studio's sqrt-encoded HDR scene space so the bright
+/// white core clips cleanly into Bloom.
 fn add_sun_disc(c: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     if (g.sun_disc.w <= 0.0) {
         return c;
@@ -452,9 +449,10 @@ fn add_sun_disc(c: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         return c;
     }
 
-    // Modulate texture in squared linear space, apply zenith transmittance,
-    // and blend additively in sqrt(clamp(L * 0.25 * exposure, 0, 1)) encoding.
-    // With Atmosphere, accumulate 3 additive passes; without Atmosphere, 1 pass.
+    // AdvSunFS / SkyFS: (tex.rgb * color)^2 * exp2(fogOffset.x), then additive
+    // blend in Studio's sqrt(clamp(L * 0.25 * exposure, 0, 1)) scene encoding.
+    // With Atmosphere (AdvSky), Studio draws the sun quad 3 consecutive times
+    // with (ONE, ONE) additive blending; legacy Sky (no Atmosphere) draws 1x.
     let atmos_on = g.atmos.w > 0.5;
     let atmos_atten = select(1.0, exp2(g.atmos_sky.x), atmos_on);
     let draws = select(1.0, 3.0, atmos_on);
@@ -533,7 +531,9 @@ fn night_stars(dir: vec3<f32>, px_ang: f32) -> vec3<f32> {
         tint = vec3<f32>(0.68, 0.82, 1.0);
     }
     let horizon = smoothstep(0.0, 0.06, dir.y);
-    return tint * (mag * shape * horizon * (1.0 - g.fog.w) * atmos_t(dir));
+    // AdvStarsFS attenuates stars by zenith transmittance exp2(fogOffset.x).
+    let star_atmos = select(1.0, exp2(g.atmos_sky.x), g.atmos.w > 0.5);
+    return tint * (mag * shape * horizon * (1.0 - g.fog.w) * star_atmos);
 }
 
 @fragment
@@ -562,7 +562,7 @@ struct PartIn {
     @location(4) r2: vec4<f32>,   // back axis, pos.z
     @location(5) size: vec4<f32>, // size, w depth bias
     @location(6) color: vec4<f32>,
-    @location(7) extra: vec4<f32>, // x material (1 neon, 2 smooth, 3 glass, 4 metal), y placeholder, z Reflectance (+ 2 hovered), w texture mode
+    @location(7) extra: vec4<f32>, // x material (1 neon, 2 smooth, 3 glass, 4 metal), y placeholder, z Reflectance, w texture mode
     @location(8) uv: vec2<f32>,
     @location(12) projection: vec4<f32>,
     @location(9) uvt: vec4<f32>,   // uv scale (xy) and offset (zw)
@@ -602,7 +602,7 @@ struct PartOut {
     @location(3) p3: vec4<f32>, // xyz = objn, w = vcol_r
     @location(4) p4: vec4<f32>, // xy = vcol_gb (or oblique face_studs when oblique!=0), zw = mscale.zw
     @location(5) p5: vec4<f32>, // xyz = linear part color, w = part alpha (plain floats, never bit-packed)
-    @location(6) @interpolate(flat) f0: vec4<f32>, // x = emissive_albedo, y = tint(24b), z = flags(7b)|refl(7b) <= 16383, w = code(13b)|hover(1b)|decal_clamp(1b) <= 32767
+    @location(6) @interpolate(flat) f0: vec4<f32>, // x = emissive_albedo, y = tint(24b), z = flags(7b)|refl(7b) <= 16383, w = code(13b)|decal_clamp(1b) <= 32767
     @location(7) @interpolate(flat) f1: vec4<f32>, // x = packed(19b)|em_exp(5b), y = size.y, z = mscale.x, w = em_rgb(24b)
 };
 
@@ -647,10 +647,9 @@ fn unpack_part(in: PartOut) -> PartData {
     d.tint = vec4<f32>(unpack3u8_f(in.f0.y), f32(tint_on));
     let code = f0w & 0x1FFFu;
     d.oblique_uv = in.p4.xy;
-    let hover = (f0w >> 13u) & 1u;
     d.decal_clamp = ((f0w >> 14u) & 1u) != 0u;
     let packed = f1x & 0x7FFFFu;
-    d.extra = vec4<f32>(f32(code), f32(packed), refl + select(0.0, 2.0, hover != 0u), f32(mode));
+    d.extra = vec4<f32>(f32(code), f32(packed), refl, f32(mode));
     d.emissive_albedo = in.f0.x;
     let em_exp = f32((f1x >> 19u) & 31u) - 15.0;
     d.emissive = unpack3u8_f(in.f1.w) * exp2(em_exp);
@@ -786,8 +785,7 @@ fn part_out(v: PartIn) -> PartOut {
     let corner = local + half;
     let code = u32(v.extra.x + 0.5) & 0x1FFFu;
     let packed = u32(v.extra.y + 0.5) & 0x7FFFFu;
-    let hover = select(0u, 1u, v.extra.z >= 1.5);
-    let refl = clamp(v.extra.z - 2.0 * f32(hover), 0.0, 1.0);
+    let refl = clamp(v.extra.z, 0.0, 1.0);
     let refl_u7 = u32(refl * 127.0 + 0.5) & 127u;
     let mode = u32(v.extra.w + 0.5) & 0xFu;
     let oblique = select(0u, 1u, v.projection.x == -99.0);
@@ -816,7 +814,7 @@ fn part_out(v: PartIn) -> PartOut {
         v.emissive.w,
         pack3u8_f(v.tint.rgb),
         f32(refl_u7 | (flags_u7 << 7u)),
-        f32(code | (hover << 13u) | (decal_clamp << 14u)),
+        f32(code | (decal_clamp << 14u)),
     );
     o.f1 = vec4<f32>(
         f32(packed | (em_exp_u << 19u)),
@@ -1514,7 +1512,6 @@ fn part_shade_low(in: PartOut, base: vec3<f32>, alpha: f32, kind: f32) -> vec4<f
         }
         c = base * light;
     }
-    c = c + vec3<f32>(0.004, 0.008, 0.014) * step(1.5, pd.extra.z);
     let see_through_neon = kind > 0.5 && kind < 1.5 && alpha < 0.999;
     var visibility = 1.0;
     if (g.fog.z > 0.5) {
@@ -2122,7 +2119,7 @@ fn part_shade(in: PartOut) -> vec4<f32> {
         let rough = select(flat_rough, ENV_ROUGH_BASE + ENV_ROUGH_SCALE * mat_rough, mat_rough >= 0.0);
         // Reflectance: Studio draws such parts with PlasticReflectionFS: the
         // albedo becomes the sharp sky reflection by Reflectance, no metal.
-        let refl = pd.extra.z - 2.0 * step(1.5, pd.extra.z);
+        let refl = pd.extra.z;
         let reflective = refl > 0.0 && !is_glass;
         let metal = select(mat_metal * sS, 0.0, reflective || is_glass);
         let f0 = mix(vec3<f32>(0.04), base, metal);
@@ -2232,8 +2229,6 @@ fn part_shade(in: PartOut) -> vec4<f32> {
     } else if (g.sky_rot.z > 3.5 && g.sky_rot.z < 4.5) {
         c = vec3<f32>(light_grid(in_world, n));
     }
-    // Hover highlight.
-    c = c + vec3<f32>(0.004, 0.008, 0.014) * step(1.5, pd.extra.z);
     // Premultiplied (see-through parts blend One, OneMinusSrcAlpha).
     let see_through_neon = kind > 0.5 && kind < 1.5 && alpha < 0.999;
     // Fog (FogStart..FogEnd, FogColor); DefaultUnifiedNeonFS mixes Neon

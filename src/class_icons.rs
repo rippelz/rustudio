@@ -302,6 +302,23 @@ pub fn icon_for(class: &str) -> (&'static str, Color32) {
     ("point", MISC)
 }
 
+/// Effective glyph name and colour for `class`, layering any active Icon Pack
+/// glyph/colour override on top of [`icon_for`].
+pub fn effective_icon_for(class: &str) -> (std::borrow::Cow<'static, str>, Color32) {
+    let (default_name, default_color) = icon_for(class);
+    if let Some(crate::addons::ClassIconOverride::Glyph { glyph, color }) =
+        crate::addons::resolve_class_icon(class)
+    {
+        return (
+            glyph
+                .map(std::borrow::Cow::Owned)
+                .unwrap_or(std::borrow::Cow::Borrowed(default_name)),
+            color.unwrap_or(default_color),
+        );
+    }
+    (std::borrow::Cow::Borrowed(default_name), default_color)
+}
+
 #[cfg(test)]
 mod tests {
     /// Every icon the table and the families name exists in the bundled set.

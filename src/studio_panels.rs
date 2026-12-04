@@ -174,11 +174,11 @@ pub fn recommended_children(parent_class: &str) -> Vec<&'static str> {
 fn class_row(ui: &mut egui::Ui, class: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 2.0, theme::HOVER_BG);
+        ui.painter().rect_filled(r, 2.0, theme::hover_bg());
     }
     let icon = egui::Rect::from_min_size(r.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
     crate::icons::paint_class_icon(ui.painter(), icon, class);
-    let col = if resp.hovered() { egui::Color32::WHITE } else { theme::TEXT };
+    let col = if resp.hovered() && theme::is_dark() { theme::selection_text() } else { theme::text() };
     ui.painter().text(
         egui::pos2(r.min.x + 24.0, r.center().y),
         egui::Align2::LEFT_CENTER,
@@ -277,7 +277,7 @@ impl Editor {
         ui.label(RichText::new("Avatar").strong());
         ui.label(
             RichText::new("Saved with the place and synced to Roblox's experience settings on Publish.")
-                .color(theme::TEXT_DIM)
+                .color(theme::text_dim())
                 .small(),
         );
         ui.add_space(6.0);
@@ -296,14 +296,14 @@ impl Editor {
             });
         });
         if !has_sp {
-            ui.label(RichText::new("This place has no StarterPlayer.").color(theme::WARN));
+            ui.label(RichText::new("This place has no StarterPlayer.").color(theme::warn()));
         }
         let (rig, source) = self.game.rig_choice();
         let name = if rig == rustudio_engine::rig::RigType::R15 { "R15" } else { "R6" };
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!("Next Play: {name} (from the {})", source.label()))
-                .color(theme::TEXT_DIM)
+                .color(theme::text_dim())
                 .small(),
         );
     }
@@ -355,7 +355,7 @@ impl Editor {
             .default_size(egui::vec2(pop_w, est_h))
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).fill(theme::PANEL_DARK).show(ui, |ui| {
+                egui::Frame::popup(ui.style()).fill(theme::panel_dark()).show(ui, |ui| {
                     ui.set_width(inner_w);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut pop.query)
@@ -404,7 +404,7 @@ impl Editor {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                         if !recommended.is_empty() {
-                            ui.label(RichText::new("Recommended").color(theme::TEXT_DIM));
+                            ui.label(RichText::new("Recommended").color(theme::text_dim()));
                             for c in &recommended {
                                 if class_row(ui, c).clicked() {
                                     chosen = Some((*c).to_string());
@@ -420,7 +420,7 @@ impl Editor {
                             if q.is_empty() {
                                 let k = category_of(c);
                                 if k != last {
-                                    ui.label(RichText::new(&k).color(theme::TEXT_DIM));
+                                    ui.label(RichText::new(&k).color(theme::text_dim()));
                                     last = k;
                                 }
                             }

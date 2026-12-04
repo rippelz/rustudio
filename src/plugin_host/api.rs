@@ -1004,9 +1004,10 @@ fn set_selection(lua: &Lua, sel: Ref, rule: SelFire, f: impl FnOnce(Vec<Ref>) ->
         // task.wait). The edit VM's host fires them at the end of the frame
         // (PluginHost::tick); a Play copy has no host: at once.
         if w.mode == RunMode::Edit {
+            let seq = w.conn_seq();
             drop(w);
             if let Some(mut v) = vm::vm(lua) {
-                v.selection_fires += 1;
+                v.selection_fires.push(seq);
             }
         } else {
             w.fire(sel, "SelectionChanged", vec![]);
