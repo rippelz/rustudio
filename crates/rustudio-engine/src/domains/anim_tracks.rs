@@ -1446,12 +1446,12 @@ fn dirty_bindings(lua: &Lua) -> mlua::Result<FxHashSet<Ref>> {
     }
     let mut tree_marks: Vec<Ref> = Vec::new();
     let mut prop_marks: Vec<Ref> = Vec::new();
-    thread_local!(static JOINT_KEYS: [Ustr; 6] =
-        ["Part0", "Part1", "Attachment0", "Attachment1", "Enabled", "Name"].map(ustr));
-    let [k_p0, k_p1, k_a0, k_a1, k_enabled, k_name] = JOINT_KEYS.with(|k| *k);
+    thread_local!(static JOINT_KEYS: [Ustr; 5] =
+        ["Part0", "Part1", "Attachment0", "Attachment1", "Enabled"].map(ustr));
+    let [k_p0, k_p1, k_a0, k_a1, k_enabled] = JOINT_KEYS.with(|k| *k);
     if !w.dm().visit_marks_for(Reader::AnimatorBindings, |mark| match *mark {
         Mark::Tree(r) => tree_marks.push(r),
-        Mark::Prop(r, key) if key == k_p0 || key == k_p1 || key == k_a0 || key == k_a1 || key == k_enabled || key == k_name => {
+        Mark::Prop(r, key) if key == k_p0 || key == k_p1 || key == k_a0 || key == k_a1 || key == k_enabled => {
             prop_marks.push(r);
         }
         _ => {}

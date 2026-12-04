@@ -3069,6 +3069,7 @@ mod tool_tests {
     #[test]
     fn pointer_tool_switch_closes_original_press() {
         let mut game = Game::new(None);
+        game.play_shows_client = false;
         let pack = game.doc.find_child(game.doc.dom.root_ref(), "StarterPack").unwrap();
         for name in ["First", "Second"] {
             let tool = game.doc.dom.insert(pack, InstanceBuilder::new("Tool").with_name(name));
