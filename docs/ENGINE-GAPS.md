@@ -94,6 +94,29 @@ Device Simulator):
 | Virtual controller (Controller Emulator): gamepad InputBegan / Changed / Ended from keys, GamepadConnected / Disconnected, GamepadEnabled, PreferredInput Gamepad | **done**: Studio's key map and events; Roblox's PlayerModule walks and jumps from it |
 | GuiObject.TouchTap | open: not fired yet (GuiObjects get the Touch InputBegan / InputEnded and their buttons' MouseButton1Click / Activated) |
 
+## Server Authority
+
+Workspace.AuthorityMode was loaded and saved and nothing read it: a Server
+Authority place played as a classic one. Measured against Studio 0.749 with
+small test places (details in docs/MECHANICS.md, Server
+Authority):
+
+| Member | Status |
+|---|---|
+| AuthorityMode and its five settings (NextGenerationReplication, PlayerScriptsUseInputActionSystem, SignalBehavior, UseFixedSimulation, StreamingEnabled) | **done**: setting Server in Properties sets the five in the same undo step; Play runs a Server place with them whatever the file says (estimate); the PlayerModule's ServerAuthority scripts run (measured) |
+| UseFixedSimulation | **done**: 60 Hz simulation frames, four world ticks each, at most 4 a rendered frame (measured); the Humanoid controller and the Animators step per simulation frame |
+| RunService:BindToSimulation / BindToAnimation at a fixed StepFrequency, priority | **done** under fixed simulation (Studio 0.749's order, deltaTime and tie rule, measured); without it they keep running once a rendered frame, as Studio does (measured in Studio 0.749) |
+| `time()` fixed-step under fixed simulation | **done**: frame / 60 in single precision on both sides (measured in Studio 0.749) |
+| Simulation access errors in BindToSimulation / BindToAnimation callbacks | **done**: Studio 0.749's rule and messages (measured) |
+| InputAction state replication (actions under the Player) | **done**: client → server each simulation frame; the server copy's events fire on a change (estimate) |
+| ControlState replication (Owner = the player) | **done**: the owner's fields become the server's state each simulation frame, no extra frame of delay |
+| Player:GetCameraState | **done** (measured defaults); another player's from a client: estimate |
+| RunService:GetPredictionStatus / SetPredictionMode | **done** (per instance, measured rule and radius growth); IsResimulating stays false and Misprediction never fires (not yet) |
+| The default character under Server Authority | **done**: the server's Humanoid moves it (Roblox's PlayerModule through the ControlState); the server-authority Animate; network owner nil. Which client-side Humanoid values and writes still count is listed in docs/MECHANICS.md (estimates) |
+| Instance stitching (Instance.new / Clone / fromExisting in simulation callbacks) | **done**: one instance on the client, the client's own (measured in Studio 0.749) |
+| Attribute limits under NextGenerationReplication | **done** on the server (measured messages and payload formula) |
+| Workspace.AuthorityMode read by game scripts | **done**: readable on both sides (measured; the API dump still says RobloxScriptSecurity), not writable |
+
 ## Round 19: the whole corpus, and what was wrong rather than missing
 
 Ranked by `RUSTUDIO_GAPS` calls summed over the six fidelity places (Place A's

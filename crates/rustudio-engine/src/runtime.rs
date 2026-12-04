@@ -45,6 +45,8 @@ pub mod domains;
 pub mod security;
 #[path = "runtime_routes.rs"]
 mod routes;
+#[path = "sim_access.rs"]
+pub mod sim_access;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
@@ -136,6 +138,42 @@ pub struct RemoteMsg {
 }
 
 /// Everything Lua callbacks touch, stored as Lua app data.
+/// Fixed simulation on this side (Workspace.UseFixedSimulation, AuthorityMode
+/// Server: rustudio_core::fixed_sim): whether it is on and the simulation
+/// frame now running (or, between frames, the frames run so far). `time()`
+/// is `frame / 60` while it is on (measured in Studio 0.749). Whether a simulation callback
+/// is running is `in_simulation()`, a thread-local flag.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SimState {
+    pub fixed: bool,
+    pub frame: u64,
+}
+
+/// Which callbacks `Runtime::sim_binds` runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BindKind {
+    /// RunService:BindToAnimation.
+    Animation,
+    /// RunService:BindToSimulation.
+    Simulation,
+}
+
+thread_local! {
+    static IN_SIMULATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Callbacks running on any thread: `in_simulation` reads this plain
+/// atomic first, and the thread-local only when some thread is inside a
+/// callback (the full member write and call paths ask it every time).
+static SIM_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a BindToSimulation / BindToAnimation callback is running on this
+/// thread (set around `Runtime::sim_binds`).
+#[inline]
+pub fn in_simulation() -> bool {
+    SIM_RUNNING.load(std::sync::atomic::Ordering::Relaxed) != 0 && IN_SIMULATION.with(|c| c.get())
+}
+
 pub struct World {
     /// A privileged DataModel:Shutdown call asks the host to end Play.
     pub shutdown_requested: bool,
@@ -165,6 +203,20 @@ pub struct World {
     now: Vec<(Ref, String, Vec<Value>, u64)>,
     /// The place's Workspace.SignalBehavior, read when the world is made.
     pub signal_mode: signal_timing::SignalMode,
+    /// The settings Play runs with (Workspace.AuthorityMode Server forces
+    /// its five on: rustudio_core::authority), set at Play start.
+    pub authority: rustudio_core::authority::Effective,
+    /// The fixed simulation's state on this side (Play sets it).
+    pub sim: SimState,
+    /// Server Authority, server: each Player's camera as its client last
+    /// sent it (input_stream.rs; `Player:GetCameraState`).
+    pub camera_states: HashMap<Ref, crate::input_stream::CameraState>,
+    /// Server Authority, client: what it predicts (`RunService:
+    /// GetPredictionStatus` / `SetPredictionMode`, sim_access.rs).
+    pub predicted: crate::prediction::Predicted,
+    /// Server Authority: instances made inside simulation callbacks and
+    /// their stitch keys (stitch.rs), taken by Play each frame.
+    pub stitch: crate::stitch::Stitch,
     /// Re-entrancy depth fires made now get (set while a deferred event's
     /// handlers run).
     defer_depth: u32,
@@ -827,6 +879,11 @@ impl World {
     pub fn new(doc: Document, mode: RunMode) -> Self {
         World {
             signal_mode: signal_timing::SignalMode::of(&doc),
+            authority: rustudio_core::authority::effective(&doc),
+            sim: SimState::default(),
+            camera_states: HashMap::new(),
+            predicted: Default::default(),
+            stitch: Default::default(),
             doc: Some(doc),
             shutdown_requested: false,
             mode,
@@ -1722,6 +1779,11 @@ fn member_self(lua: &Lua, args: &MultiValue, base: &str, name: &str) -> mlua::Re
     if !doc::is_a(&class, base) {
         return Err(expected());
     }
+    // (A method taken as a value, `inst.Destroy(inst)`: the same rule as
+    // `inst:Destroy()` inside a simulation callback, sim_access.rs.)
+    if in_simulation() {
+        sim_access::check_call(lua, routes::route(class, name, -1).sim_call)?;
+    }
     Ok(this)
 }
 
@@ -1815,6 +1877,13 @@ fn namecall(lua: &Lua, name: &str, atom: i32, args: MultiValue) -> mlua::Result<
     let class_u = inst_class(lua, this)?.0;
     rustudio_core::telemetry::touch(class_u.as_str(), name);
     let rt = routes::route(class_u, name, atom);
+    // Inside a simulation callback, a method without simulation access
+    // (sim_access.rs); the fast path stepped aside for this.
+    if in_simulation() {
+        if let Err(e) = sim_access::check_call(lua, rt.sim_call) {
+            return checked(lua, Err(e));
+        }
+    }
     // Capability gates (security.rs) answer for restricted members first,
     // as they do for reads.
     if rt.restricted {
@@ -2640,6 +2709,11 @@ fn store_in_place(w: &mut World, r: Ref, key: rbx_dom_weak::Ustr, value: &Varian
 fn newindex_entry(lua: &Lua, r: Ref, key: &str, value: Value, atom: i32) -> mlua::Result<()> {
     let (class_u, _) = inst_class(lua, r)?;
     let rt = routes::route(class_u, key, atom);
+    // Inside a simulation callback, a property without simulation access on
+    // an instance in the DataModel (sim_access.rs).
+    if in_simulation() {
+        sim_access::check_write(lua, r, rt.sim_write)?;
+    }
     if rt.restricted {
         security::newindex_hook(lua, r, key)?;
     }
@@ -5786,6 +5860,94 @@ fn check_attribute_name(n: &str) -> mlua::Result<()> {
     Ok(())
 }
 
+/// Stitch keys for a copy made inside a simulation callback: each instance
+/// of the copy keyed by its source (both trees list in the same order).
+/// (Out of line: kept off the instance methods' hot dispatch.)
+#[inline(never)]
+fn record_clone_keys(lua: &Lua, this: Ref, r: Ref) -> mlua::Result<()> {
+    if !in_simulation() {
+        return Ok(());
+    }
+    let mut w = world(lua)?;
+    if !w.authority.server {
+        return Ok(());
+    }
+    let pairs: Vec<(Ref, Ref, rbx_dom_weak::Ustr)> = {
+        let d = w.d();
+        d.dom.descendants_of(this).zip(d.dom.descendants_of(r)).map(|(s, c)| (s.referent(), c.referent(), c.class)).collect()
+    };
+    let frame = w.sim.frame;
+    for (s, c, class) in pairs {
+        w.stitch.record(c, class, crate::stitch::Source::Instance(s), frame);
+    }
+    Ok(())
+}
+
+/// An attribute's bytes in Server Authority's payload limit (mech::
+/// SA_ATTR_VALUE_BYTES).
+fn attribute_payload_bytes(v: &Variant) -> usize {
+    let kind = match v {
+        Variant::String(s) => return mech::SA_ATTR_STRING_OVERHEAD + s.len(),
+        Variant::BinaryString(s) => return mech::SA_ATTR_STRING_OVERHEAD + AsRef::<[u8]>::as_ref(s).len(),
+        Variant::Bool(_) => "bool",
+        Variant::Float64(_) | Variant::Float32(_) | Variant::Int32(_) | Variant::Int64(_) => "number",
+        Variant::Vector2(_) => "Vector2",
+        Variant::Vector3(_) => "Vector3",
+        Variant::Color3(_) => "Color3",
+        Variant::UDim2(_) => "UDim2",
+        Variant::CFrame(_) => "CFrame",
+        Variant::UDim(_) => "UDim",
+        Variant::NumberRange(_) => "NumberRange",
+        Variant::Rect(_) => "Rect",
+        Variant::BrickColor(_) => "BrickColor",
+        Variant::EnumItem(_) => "EnumItem",
+        _ => "other",
+    };
+    mech::SA_ATTR_VALUE_BYTES.iter().find(|(k, _)| *k == kind).map_or(16, |(_, b)| *b)
+}
+
+/// Server Authority (NextGenerationReplication), on the server only:
+/// SetAttribute errors and stores nothing past 64 attributes, a name or a
+/// string value longer than 50 characters, or 1024 bytes of attribute
+/// payload (Studio 0.749; the client has no limits).
+#[inline(never)]
+fn check_server_attribute_limits(lua: &Lua, r: Ref, name: &str, var: Option<&Variant>) -> mlua::Result<()> {
+    let w = world(lua)?;
+    if w.side != Side::Server || !w.authority.next_gen_replication {
+        return Ok(());
+    }
+    if name.chars().count() > mech::SA_ATTR_NAME_MAX {
+        return Err(rt_err(format!("Attribute name exceeds {} character limit (\"{name}\")", mech::SA_ATTR_NAME_MAX)));
+    }
+    let Some(var) = var else { return Ok(()) };
+    let long_string = match var {
+        Variant::String(s) => s.chars().count() > mech::SA_ATTR_STRING_MAX,
+        Variant::BinaryString(s) => AsRef::<[u8]>::as_ref(s).len() > mech::SA_ATTR_STRING_MAX,
+        _ => false,
+    };
+    if long_string {
+        return Err(rt_err(format!(
+            "Attribute string value exceeds {} character limit (\"{name}\")",
+            mech::SA_ATTR_STRING_MAX
+        )));
+    }
+    let empty = Attributes::new();
+    let attrs = match w.d().dom.get_by_ref(r).and_then(|i| i.properties.get(&ustr("Attributes"))) {
+        Some(Variant::Attributes(a)) => a,
+        _ => &empty,
+    };
+    let count = attrs.iter().filter(|(k, _)| k.as_str() != name).count() + 1;
+    if count > mech::SA_ATTR_MAX {
+        return Err(rt_err(format!("Attribute count exceeds {} attributes", mech::SA_ATTR_MAX)));
+    }
+    let entry = |k: &str, v: &Variant| k.len() + mech::SA_ATTR_ENTRY_OVERHEAD + attribute_payload_bytes(v);
+    let payload: usize = attrs.iter().filter(|(k, _)| k.as_str() != name).map(|(k, v)| entry(k, v)).sum::<usize>() + entry(name, var);
+    if payload > mech::SA_ATTR_PAYLOAD_MAX {
+        return Err(rt_err(format!("Attribute total payload exceeds {} bytes", mech::SA_ATTR_PAYLOAD_MAX)));
+    }
+    Ok(())
+}
+
 fn attribute_value(v: &Value) -> mlua::Result<Option<Variant>> {
     Ok(match v {
         Value::Nil => None,
@@ -5974,6 +6136,9 @@ fn call_method_routed(
             // clone_within leaves the copy unparented, like Instance:Clone().
             let r = world(lua)?.dm().dom.clone_within(this);
             domains::assets_cloud::scene::track_instance(lua,r)?;
+            // Inside a simulation callback under Server Authority each
+            // instance of the copy gets a stitch key (stitch.rs).
+            record_clone_keys(lua, this, r)?;
             // Descendants with Archivable = false aren't copied (Roblox).
             {
                 let mut w = world(lua)?;
@@ -6056,8 +6221,11 @@ fn call_method_routed(
         }
         "SetAttribute" => {
             let n = arg_str(&args, 1, "string")?;
-            check_attribute_name(&n)?;
             let var = attribute_value(&arg(&args, 2))?;
+            // (Server Authority's limits on the server come first, with
+            // Studio's 50-character message for a long name.)
+            check_server_attribute_limits(lua, this, &n, var.as_ref())?;
+            check_attribute_name(&n)?;
             set_attr(lua, this, &n, var)?;
             none()
         }
@@ -6844,6 +7012,9 @@ impl Runtime {
                         "Unable to create an Instance of type \"{class}\""
                     )));
                 }
+                // (Inside a simulation callback under Server Authority the
+                // instance gets a stitch key: stitch.rs.)
+                let script = in_simulation().then(|| running_script(lua)).flatten();
                 let r = {
                     let mut w = world(lua)?;
                     // The constructor's Name (BindableEvent "Event", BloomEffect "Bloom" …).
@@ -6852,6 +7023,15 @@ impl Runtime {
                         InstanceBuilder::new(class.as_str()).with_name(doc::default_instance_name(&class)),
                     );
                     w.structure_changed = true;
+                    // (Server Authority: the client's own instances are never
+                    // predicted automatically, prediction.rs.)
+                    if w.side == Side::Client && w.authority.server {
+                        w.predicted.client_made.insert(r);
+                    }
+                    if let (Some(s), true) = (script, w.authority.server) {
+                        let frame = w.sim.frame;
+                        w.stitch.record(r, ustr(&class), crate::stitch::Source::Script(s), frame);
+                    }
                     r
                 };
                 domains::assets_cloud::scene::track_instance(lua,r)?;
@@ -6882,6 +7062,10 @@ impl Runtime {
                     let b = InstanceBuilder::new(class.as_str()).with_name(name).with_prop_map(props);
                     let r = w.dm().dom.insert(Ref::none(), b);
                     w.structure_changed = true;
+                    if in_simulation() && w.authority.server {
+                        let frame = w.sim.frame;
+                        w.stitch.record(r, ustr(&class), crate::stitch::Source::Instance(src), frame);
+                    }
                     r
                 };
                 domains::assets_cloud::scene::track_instance(lua, r)?;
@@ -6958,7 +7142,15 @@ impl Runtime {
             "time",
             lua.create_function(|lua, ()| {
                 let w = world(lua)?;
-                Ok(if w.mode == RunMode::Edit { 0.0 } else { w.time })
+                Ok(if w.mode == RunMode::Edit {
+                    0.0
+                } else if w.sim.fixed {
+                    // Fixed simulation: the simulation frame / 60 in single
+                    // precision, inside callbacks and out (Studio 0.749).
+                    rustudio_core::fixed_sim::FixedSim::time_of(w.sim.frame)
+                } else {
+                    w.time
+                })
             })?,
         )?;
         g.set(
@@ -7868,6 +8060,37 @@ impl Runtime {
         if let Some(mut w) = self.lua.app_data_mut::<World>() {
             w.fire(r, name, args);
         }
+    }
+
+    /// Runs this side's `kind` callbacks due at simulation `frame`, in
+    /// priority order (services.luau `run_binds`), with the simulation flag
+    /// set (`in_simulation`); what they fire is dispatched after it is
+    /// cleared.
+    pub fn sim_binds(&self, kind: BindKind, frame: u64) {
+        if let Some(mut w) = self.world_mut() {
+            w.sim.frame = frame;
+        }
+        let name = match kind {
+            BindKind::Animation => "anim",
+            BindKind::Simulation => "sim",
+        };
+        // (Every member write and call takes the full path meanwhile, where
+        // sim_access.rs checks it.)
+        let fast = routes::FastPaths::off(&self.lua);
+        SIM_RUNNING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        IN_SIMULATION.with(|c| c.set(true));
+        let r = domains::services::run_sim_binds(&self.lua, name, frame);
+        IN_SIMULATION.with(|c| c.set(false));
+        SIM_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(fast) = fast {
+            fast.on(&self.lua);
+        }
+        if let Err(e) = r {
+            if let Some(mut w) = self.world_mut() {
+                w.output.push((Level::Error, describe_error(&e)));
+            }
+        }
+        self.dispatch();
     }
 
     /// Queues the native frame step that follows `after` (the Animator after

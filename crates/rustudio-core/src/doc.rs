@@ -2062,11 +2062,17 @@ impl Document {
         let mut edits = edits;
         let twins: Vec<_> = edits
             .iter()
-            .filter_map(|(r, name, value)| {
-                let class = self.dom.get_by_ref(*r)?.class;
-                screen_insets_twin(class.as_str(), name.as_str(), value)
-                    .or_else(|| lighting_time_twin(class.as_str(), name.as_str(), value))
-                    .map(|(n, v)| (*r, ustr(n), v))
+            .flat_map(|(r, name, value)| {
+                let Some(inst) = self.dom.get_by_ref(*r) else { return Vec::new() };
+                let class = inst.class.as_str();
+                let mut out: Vec<(&'static str, Variant)> = screen_insets_twin(class, name.as_str(), value)
+                    .or_else(|| lighting_time_twin(class, name.as_str(), value))
+                    .into_iter()
+                    .collect();
+                out.extend(crate::authority::authority_twins(class, name.as_str(), value));
+                out.into_iter()
+                    .map(|(n, v)| (*r, ustr(stored_twin_name(inst, n)), v))
+                    .collect()
             })
             .collect();
         edits.extend(twins);
@@ -3241,6 +3247,19 @@ pub fn screen_insets_twin(class: &str, name: &str, value: &Variant) -> Option<(&
     }
 }
 
+/// The key a twin edit is stored under: Workspace.SignalBehavior goes to
+/// `SignalBehavior2` when that is the name the file keeps it under (and
+/// not the other), so the value runtime_signals.rs reads is the new one.
+fn stored_twin_name(inst: &rbx_dom_weak::Instance, name: &'static str) -> &'static str {
+    if name == "SignalBehavior"
+        && !inst.properties.contains_key(&ustr("SignalBehavior"))
+        && inst.properties.contains_key(&ustr("SignalBehavior2"))
+    {
+        return "SignalBehavior2";
+    }
+    name
+}
+
 /// Lighting.ClockTime and TimeOfDay are one value in Studio (the time of day
 /// in whole seconds; files and Team Create carry only TimeOfDay): setting
 /// either sets the other.
@@ -3428,6 +3447,64 @@ mod lighting_time_tests {
         assert_eq!(d.prop(l, "TimeOfDay"), Some(Variant::String("24:00:00".into())));
         assert_eq!(lighting_time_twin("Part", "ClockTime", &Variant::Float32(1.0)), None);
         assert_eq!(crate::mech::parse_time_of_day("07:45:30"), Some(7.0 + 45.0 / 60.0 + 30.0 / 3600.0));
+    }
+}
+
+#[cfg(test)]
+mod authority_twin_tests {
+    use super::*;
+    use rbx_dom_weak::types::Enum;
+
+    const SIX: [&str; 6] = [
+        "AuthorityMode",
+        "NextGenerationReplication",
+        "PlayerScriptsUseInputActionSystem",
+        "SignalBehavior",
+        "UseFixedSimulation",
+        "StreamingEnabled",
+    ];
+
+    fn saved(d: &Document, ws: Ref) -> Vec<Option<Variant>> {
+        let inst = d.dom.get_by_ref(ws).unwrap();
+        SIX.iter().map(|n| inst.properties.get(&ustr(n)).cloned()).collect()
+    }
+
+    #[test]
+    fn authority_mode_server_sets_its_twins_in_one_undo_step() {
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        let before = saved(&d, ws);
+        d.set_props("Set AuthorityMode", vec![(ws, ustr("AuthorityMode"), Variant::Enum(Enum::from_u32(0)))], None);
+        for (name, value) in crate::authority::server_twins() {
+            assert_eq!(d.dom.get_by_ref(ws).unwrap().properties.get(&ustr(name)), Some(&value), "{name}");
+        }
+        assert!(crate::authority::effective(&d).server);
+        d.undo();
+        assert_eq!(saved(&d, ws), before);
+        assert_eq!(crate::authority::mode(&d), crate::authority::Mode::Automatic);
+    }
+
+    #[test]
+    fn authority_mode_automatic_leaves_the_rest() {
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        d.set_props("Set AuthorityMode", vec![(ws, ustr("AuthorityMode"), Variant::Enum(Enum::from_u32(0)))], None);
+        d.set_props("Set AuthorityMode", vec![(ws, ustr("AuthorityMode"), Variant::Enum(Enum::from_u32(1)))], None);
+        for (name, value) in crate::authority::server_twins() {
+            assert_eq!(d.dom.get_by_ref(ws).unwrap().properties.get(&ustr(name)), Some(&value), "{name}");
+        }
+        assert_eq!(crate::authority::mode(&d), crate::authority::Mode::Automatic);
+    }
+
+    #[test]
+    fn signal_behavior_twin_follows_the_saved_name() {
+        let mut d = Document::new_place();
+        let ws = d.workspace().unwrap();
+        d.dom.get_by_ref_mut(ws).unwrap().properties.insert(ustr("SignalBehavior2"), Variant::Enum(Enum::from_u32(1)));
+        d.set_props("Set AuthorityMode", vec![(ws, ustr("AuthorityMode"), Variant::Enum(Enum::from_u32(0)))], None);
+        let inst = d.dom.get_by_ref(ws).unwrap();
+        assert_eq!(inst.properties.get(&ustr("SignalBehavior2")), Some(&Variant::Enum(Enum::from_u32(2))));
+        assert_eq!(inst.properties.get(&ustr("SignalBehavior")), None);
     }
 }
 

@@ -1101,7 +1101,13 @@ impl Game {
                 }
             }
         }
+        // (Server Authority: the client's Humanoid.Jump moves nothing; the
+        // server's Jump comes from the player's ControlState.)
+        let server_authority = self.server_authority();
         for h in reqs.jumps {
+            if mine(h, self) && side == Side::Client && server_authority {
+                continue;
+            }
             if mine(h, self) {
                 if let Some(s) = self.play.as_mut() {
                     s.game.jump = true;

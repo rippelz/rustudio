@@ -344,6 +344,40 @@ pub const JUMP_POWER: f32 = 50.0; // Humanoid.JumpPower default (used when UseJu
 #[allow(dead_code)] // used by library.luau __rs_seat (same number)
 pub const SEAT_WELD_MIN_ROOT_HEIGHT: f32 = 0.05; // R6 SeatWeld C1.Y = -(max(root.Size.Y, 0.05) × 0.5 + 0.5); R15 from the rig attachments (library.luau __rs_seat)
 pub const PLAYER_SCRIPTS_DEFAULT_IAS: bool = false; // Workspace.PlayerScriptsUseInputActionSystem Default means the classic PlayerScripts (Roblox's rollout phase 1, 2026; phase 2 — Default = Enabled — not before early 2027; devforum "Input Action System: PlayerScripts rollout" t/4678416). Flip when Roblox does.
+// Server Authority (crates/rustudio-core/src/authority.rs)
+pub const USE_FIXED_SIMULATION_DEFAULT: bool = false; // Workspace.UseFixedSimulation Default: off. RolloutState Default tracks the engine's rollout phase and fixed simulation is opt-in today (Roblox's RolloutState docs; the Server Authority "Full Release" post). Flip when Roblox does
+pub const NEXT_GEN_REPLICATION_DEFAULT: bool = false; // Workspace.NextGenerationReplication Default: off, for the same reason (opt-in today)
+pub const SIM_HZ: f64 = 60.0; // fixed simulation (UseFixedSimulation, AuthorityMode Server): simulation frames per second. Roblox's docs, Enum.StepFrequency: "the Roblox simulation pipeline runs at 60 Hz"; Studio 0.749: 1/60 s frames, time() = frame / 60
+pub const SIM_MAX_FRAMES_PER_TICK: u32 = 4; // fixed simulation: most simulation frames one rendered frame runs; the time past them is dropped, not owed (measured, Studio 0.749: frames of 0.9-1.0 s ran 4 on the server; equals MAX_FRAME_DT of 1/15 s)
+pub const SIM_STEP_FRAMES: [u32; 6] = [1, 2, 4, 6, 12, 60]; // Enum.StepFrequency Hz60, Hz30, Hz15, Hz10, Hz5, Hz1: simulation frames between BindToSimulation / BindToAnimation calls, due when the frame number is a multiple (Roblox's docs: each "divides that base rate"; Studio 0.749: deltaTime = this / 60, Hz30 at frames 0, 2, 4…)
+pub const SA_PREDICTION_RADIUS_GROWTH: f32 = 5.3; // Server Authority: the automatic prediction radius grows this many studs a second from 0 when the character spawns (measured, Studio 0.749: ~10 studs at 8 s, ~39 at 14 s, ~202 at 46 s)
+pub const SA_PREDICTION_RADIUS_MAX: f32 = 1024.0; // Server Authority: the prediction radius stops growing here (estimate: the default StreamingTargetRadius; the measurement never reached a cap)
+// Server Authority's attribute limits (NextGenerationReplication, the server's SetAttribute; the client has none): measured, Studio 0.749
+pub const SA_ATTR_MAX: usize = 64; // attributes an instance may hold: "Attribute count exceeds 64 attributes" (64 bools set, the 65th errors)
+pub const SA_ATTR_NAME_MAX: usize = 50; // characters in a name: "Attribute name exceeds 50 character limit (\"name\")"
+pub const SA_ATTR_STRING_MAX: usize = 50; // characters in a string value: "Attribute string value exceeds 50 character limit (\"name\")"
+pub const SA_ATTR_PAYLOAD_MAX: usize = 1024; // bytes of Σ (name length + SA_ATTR_ENTRY_OVERHEAD + value bytes): "Attribute total payload exceeds 1024 bytes" (fitted to 13 measured counts: 60 numbers, 44 ten-character strings, 17 CFrames …)
+pub const SA_ATTR_ENTRY_OVERHEAD: usize = 6; // bytes per attribute besides its name and value (the same fit)
+/// Value bytes per attribute type for SA_ATTR_PAYLOAD_MAX (the same fit:
+/// bool 1, number 8, string length + 4, Vector2 8, Vector3 12, Color3 12,
+/// UDim2 16, CFrame 48, measured; the others estimated from their binary
+/// size). A string is `SA_ATTR_STRING_OVERHEAD` + its length.
+pub const SA_ATTR_VALUE_BYTES: &[(&str, usize)] = &[
+    ("bool", 1),
+    ("number", 8),
+    ("Vector2", 8),
+    ("Vector3", 12),
+    ("Color3", 12),
+    ("UDim2", 16),
+    ("CFrame", 48),
+    ("UDim", 8),
+    ("NumberRange", 8),
+    ("Rect", 16),
+    ("BrickColor", 4),
+    ("EnumItem", 4),
+    ("other", 16),
+];
+pub const SA_ATTR_STRING_OVERHEAD: usize = 4;
 pub const PROJECT_DEBOUNCE_MS: u64 = 150; // a project folder's disk changes are applied once the folder has been quiet this long (well inside the 1 s promise)
 pub const SEAT_COOLDOWN_S: f32 = 1.0; // after leaving a seat the humanoid doesn't sit again for this long (estimated; Roblox debounces re-sitting)
 

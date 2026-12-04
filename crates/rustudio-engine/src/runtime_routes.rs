@@ -179,6 +179,13 @@ pub(super) struct Route {
     /// The member writes Parent, runtime_ext doesn't take it and no gate
     /// applies (claiming domains are still asked first).
     pub plain_parent_write: bool,
+    /// Inside a simulation callback (sim_access.rs): a write of this
+    /// property, or a call of this method, is refused (Some: the member as
+    /// the message names it).
+    /// (A reference: Route is copied on every member access, so it stays
+    /// small.)
+    pub sim_write: Option<&'static super::sim_access::Deny>,
+    pub sim_call: Option<&'static super::sim_access::Deny>,
 }
 
 fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
@@ -251,6 +258,18 @@ fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
         Disp::Method(m, _) => m,
         _ => key,
     };
+    // (Worked out once per class and member: leaked, a few hundred at most.)
+    let sim_write = match special {
+        Special::Name => super::sim_access::deny_write(c, "Name"),
+        Special::Parent => super::sim_access::deny_write(c, "Parent"),
+        _ => super::sim_access::deny_write(c, key),
+    }
+    .map(|d| &*Box::leak(Box::new(d)));
+    let sim_call = match d {
+        Disp::Method(m, _) | Disp::LuaMethod(m, _) => super::sim_access::deny_call(c, m),
+        _ => None,
+    }
+    .map(|d| &*Box::leak(Box::new(d)));
     Route {
         special,
         disp: d,
@@ -286,6 +305,8 @@ fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
             && !capitalized(key).is_some_and(|k| real_member(c, &k)),
         quiet: quiet && !restricted,
         plain_parent_write: special == Special::Parent && !ni_ext && !restricted,
+        sim_write,
+        sim_call,
     }
 }
 
@@ -926,6 +947,43 @@ unsafe fn fast_newindex(l: *mut mlua::ffi::lua_State, atom: std::ffi::c_int) -> 
                 }
             }
         })
+    }
+}
+
+/// The member write and method call fast paths, turned off while
+/// simulation callbacks run (`Runtime::sim_binds`) so every write and call
+/// takes the full path, which checks simulation access (sim_access.rs).
+/// Switching them off and on is a few upvalue writes per call of
+/// `sim_binds`; the fast paths themselves never test for it, so classic
+/// places pay nothing (a test of the flag in them cost ~4 % of a
+/// write-and-call loop).
+pub(super) struct FastPaths {
+    newindex: Value,
+    namecall: Value,
+}
+
+impl FastPaths {
+    /// Upvalue of the `__newindex` trampoline holding its `Fast`
+    /// (cmeta::set_fast) and of `__namecall` holding its `FastCall`
+    /// (cmeta::set_fast_call).
+    const NEWINDEX_SLOT: std::ffi::c_int = 6;
+    const NAMECALL_SLOT: std::ffi::c_int = 3;
+
+    pub(super) fn off(lua: &Lua) -> Option<FastPaths> {
+        let ni: Function = lua.named_registry_value("rs_inst_newindex").ok()?;
+        let nc: Function = lua.named_registry_value("rs_inst_namecall").ok()?;
+        let newindex = crate::cmeta::swap_upvalue(lua, &ni, Self::NEWINDEX_SLOT, Value::Nil).ok()?;
+        let namecall = crate::cmeta::swap_upvalue(lua, &nc, Self::NAMECALL_SLOT, Value::Nil).ok()?;
+        Some(FastPaths { newindex, namecall })
+    }
+
+    pub(super) fn on(self, lua: &Lua) {
+        if let Ok(ni) = lua.named_registry_value::<Function>("rs_inst_newindex") {
+            let _ = crate::cmeta::swap_upvalue(lua, &ni, Self::NEWINDEX_SLOT, self.newindex);
+        }
+        if let Ok(nc) = lua.named_registry_value::<Function>("rs_inst_namecall") {
+            let _ = crate::cmeta::swap_upvalue(lua, &nc, Self::NAMECALL_SLOT, self.namecall);
+        }
     }
 }
 

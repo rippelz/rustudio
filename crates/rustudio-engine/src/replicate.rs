@@ -86,6 +86,12 @@ pub struct RepMap {
     frame_budget: Option<Duration>,
     /// Bumped by every link / unlink (readers caching a mapped set).
     revision: u64,
+    /// Server Authority stitching (stitch.rs): the client's instances made
+    /// in simulation callbacks by key (keys in the server's refs) with
+    /// their frame, and the server's made ones' keys. Play fills both
+    /// before each frame's replication (`add_stitch_keys`).
+    stitch_client: HashMap<crate::stitch::StitchKey, (Ref, u64)>,
+    stitch_server: HashMap<Ref, crate::stitch::StitchKey>,
 }
 
 /// One unit of replication work.
@@ -168,6 +174,43 @@ impl RepMap {
     /// Changes each time a server ↔ client pair is made or dropped.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The frame's stitch keys: the server's made instances, and the
+    /// client's (their sources mapped to the server's refs; one whose
+    /// source the server doesn't have keeps its own and never stitches).
+    pub fn add_stitch_keys(&mut self, server: Vec<(Ref, crate::stitch::StitchKey)>, client: Vec<(Ref, crate::stitch::StitchKey)>) {
+        for (r, key) in server {
+            self.stitch_server.insert(r, key);
+        }
+        for (c, key) in client {
+            let frame = key.frame;
+            let key = match key.source.mapped(&self.c2s) {
+                Some(source) => crate::stitch::StitchKey { source, ..key },
+                None => key,
+            };
+            self.stitch_client.insert(key, (c, frame));
+        }
+    }
+
+    /// After a frame's replication: once nothing older is still queued
+    /// (budgeted replication can leave a server copy waiting),
+    /// the client's made instances that found no server copy go (Studio
+    /// 0.749: a client-only one is removed once the server's
+    /// state for its frame arrives), and the server's keys that never
+    /// arrived (an unparented instance) are forgotten. Returns the client
+    /// instances to destroy.
+    pub fn unmatched_stitches(&mut self) -> Vec<Ref> {
+        if !self.queue.is_empty() || (self.stitch_client.is_empty() && self.stitch_server.is_empty()) {
+            return Vec::new();
+        }
+        self.stitch_server.clear();
+        self.stitch_client.drain().map(|(_, (c, _))| c).collect()
+    }
+
+    /// Whether any stitch key is waiting (a new Play starts with none).
+    pub fn stitches_pending(&self) -> bool {
+        !self.stitch_client.is_empty() || !self.stitch_server.is_empty()
     }
 
     fn link(&mut self, s: Ref, c: Ref) {
@@ -770,6 +813,11 @@ fn arrive(
     seq: u64,
     created: &mut Vec<Ref>,
 ) -> bool {
+    // Server Authority: the client already made this instance in a
+    // simulation callback (stitch.rs); the two become one.
+    if stitch_arrive(server, client, map, r, cp, seq) {
+        return true;
+    }
     // The client made its own PlayerGui as it joined (Roblox: the join's
     // Preloaded::loadFromBuffer runs Player::createPlayerGui on the local
     // player before ReplicatedFirst starts). The server's, when it arrives,
@@ -855,6 +903,65 @@ fn arrive(
         }
     }
     if big {
+        map.queue.push_front(Pending { seq, at: Instant::now(), kind: PendingKind::Attach { s: r, next: 0 } });
+    }
+    true
+}
+
+/// A stitch arrival (Server Authority, stitch.rs): the server's
+/// `r` has the key of an instance the client made in the same simulation
+/// frame. The client's instance becomes `r`'s copy: linked, given the
+/// server's properties (Refs mapped as on any arrival) and attributes,
+/// parented under `cp`, its children paired by key as they arrive (an
+/// Attach), and no longer "client made" for prediction. The client keeps
+/// its own object (Studio 0.749).
+fn stitch_arrive(server: &Document, client: &Runtime, map: &mut RepMap, r: Ref, cp: Ref, seq: u64) -> bool {
+    if map.stitch_server.is_empty() {
+        return false;
+    }
+    let Some(key) = map.stitch_server.remove(&r) else { return false };
+    let Some(&(c, _)) = map.stitch_client.get(&key) else { return false };
+    let Some(inst) = server.dom.get_by_ref(r) else { return false };
+    let ok = client.world_mut().is_some_and(|w| {
+        w.d().dom.get_by_ref(c).is_some_and(|ci| ci.class == inst.class) && !map.c2s.contains_key(&c)
+    });
+    if !ok {
+        return false;
+    }
+    map.stitch_client.remove(&key);
+    map.link(r, c);
+    let attrs = ustr("Attributes");
+    let props: Vec<(rbx_dom_weak::Ustr, Variant)> = inst
+        .properties
+        .iter()
+        .filter(|(k, _)| **k != attrs && k.as_str() != "Tags")
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+    let name = inst.name.clone();
+    for (k, v) in props {
+        let same = client.world_mut().is_some_and(|w| w.d().dom.get_by_ref(c).and_then(|i| i.properties.get(&k)) == Some(&v));
+        if same {
+            continue;
+        }
+        let v = remap_value(server, c, k.as_str(), v, map);
+        client.apply_prop(c, k.as_str(), v);
+    }
+    if client.world_mut().is_some_and(|w| w.d().dom.get_by_ref(c).is_some_and(|i| i.name != name)) {
+        client.apply_prop(c, "Name", Variant::String(name));
+    }
+    if let Some(Variant::Attributes(a)) = inst.properties.get(&attrs) {
+        for (k, v) in a.iter() {
+            client.apply_attr(c, k, Some(v.clone()));
+        }
+    }
+    let parent = client.world_mut().and_then(|w| w.d().dom.get_by_ref(c).map(|i| i.parent()));
+    if parent != Some(cp) {
+        client.apply_parent_replicated(c, cp);
+    }
+    if let Some(mut w) = client.world_mut() {
+        w.predicted.client_made.remove(&c);
+    }
+    if !inst.children().is_empty() {
         map.queue.push_front(Pending { seq, at: Instant::now(), kind: PendingKind::Attach { s: r, next: 0 } });
     }
     true

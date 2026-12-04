@@ -1557,6 +1557,10 @@ pub struct Physics {
     throttle: crate::throttle::Throttle,
     /// Play steps by wall time (not --fixed-dt): the throttle may adapt.
     realtime: bool,
+    /// Fixed simulation (UseFixedSimulation, AuthorityMode Server): each
+    /// step is one 1/60 s simulation frame of exactly its whole world ticks,
+    /// with nothing carried over or run early (`prepare_frame`).
+    fixed_step: bool,
     /// Set by `PhysicsJob::hurry` while this world runs as a job.
     hurry: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The running job's own ticks done (`PhysicsJob::should_hurry`).
@@ -1792,6 +1796,7 @@ impl Physics {
             census: std::env::var_os("RUSTUDIO_SOLVER_STATS").is_some().then(Default::default),
             throttle: Default::default(),
             realtime: false,
+            fixed_step: false,
             hurry: Default::default(),
             progress: Default::default(),
             tick_full_ms: 0.0,
@@ -1976,6 +1981,7 @@ impl Physics {
             census: std::env::var_os("RUSTUDIO_SOLVER_STATS").is_some().then(Default::default),
             throttle: Default::default(),
             realtime: false,
+            fixed_step: false,
             hurry: Default::default(),
             progress: Default::default(),
             tick_full_ms: 0.0,
@@ -4738,6 +4744,12 @@ impl Physics {
         self.realtime = on;
     }
 
+    /// Fixed simulation: every `step` / `start_frame` is a whole simulation
+    /// frame of exactly dt × PHYSICS_HZ world ticks (4 at 1/60 s).
+    pub fn set_fixed_step(&mut self, on: bool) {
+        self.fixed_step = on;
+    }
+
     pub fn sync_gravity(&mut self, doc: &Document) {
         let g = doc
             .workspace()
@@ -4939,10 +4951,20 @@ impl Physics {
         // Studio's cyclic executive caps this frame and remembers less
         // than four steps for the next. The worker and inline paths use
         // the same frame budget, including the opening fractional tick.
-        let max_steps = self.throttle.max_world_steps();
+        let mut max_steps = self.throttle.max_world_steps();
         let wanted = self.accum + dt.max(0.0);
         self.accum = wanted.min(h * (max_steps as f32 + mech::PHYSICS_CARRY_MAX_STEPS));
-        let owed = ((wanted - self.accum) * 60.0) as u32;
+        let mut owed = ((wanted - self.accum) * 60.0) as u32;
+        if self.fixed_step {
+            // A simulation frame is its whole ticks, no more and no fewer:
+            // nothing carried in from the last frame, no partly covered
+            // tick run early (fixed simulation; Rustudio keeps 240 Hz ticks,
+            // so a 1/60 s frame is four).
+            let ticks = (dt.max(0.0) / h).round() as usize;
+            self.accum = ticks as f32 * h;
+            max_steps = max_steps.max(ticks);
+            owed = 0;
+        }
         let jsc = rustudio_core::bench::scope("ph_joints");
         {
             let _a = rustudio_core::bench::scope("pj_apply_joints");
@@ -6887,6 +6909,21 @@ mod tests {
         assert!((rest - 1.0).abs() < 0.05 && (rest4 - 1.0).abs() < 0.05, "resting block held: {rest} {rest4}");
         let (always, _, _) = fall(2);
         assert_eq!(always, 0.0, "Always: the environment never steps");
+    }
+
+    /// Fixed simulation: a 1/60 s step is exactly four 240 Hz ticks, whatever
+    /// the frames before it left over (a plain frame runs a partly covered
+    /// tick early and the next one fewer).
+    #[test]
+    fn fixed_step_runs_whole_simulation_frames() {
+        let (mut doc, mut physics) = hum_world(vec![part("Block", Vec3::Y * 100.0, false)]);
+        physics.step(&mut doc, 0.007); // leaves a part of a tick behind
+        physics.set_fixed_step(true);
+        for _ in 0..10 {
+            let before = physics.steps;
+            physics.step(&mut doc, 1.0 / 60.0);
+            assert_eq!(physics.steps - before, 4);
+        }
     }
 
     /// A hurried job (`PhysicsJob::hurry`) holds the environment still for the rest of its

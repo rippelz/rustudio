@@ -1658,24 +1658,29 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
         }
         "GetNetworkOwner" | "GetNetworkOwnershipAuto" if part => {
             (|| {
-                let (owner, doc_id, root) = {
+                let (owner, doc_id, root, server_authority) = {
                     let w = world(lua)?;
                     let d = w.d();
                     let root = ownership_check(d, this).map_err(rt_err)?;
                     let set = OWNERS.with(|o| o.borrow().get(&(d.id, root)).copied());
+                    // Server Authority: the server owns everything (Studio 0.749,
+                    // measured: nil and auto for the character and a car).
+                    let set = if w.authority.server { None } else { set };
                     let owner = match set {
+                        _ if w.authority.server => Ref::none(),
                         Some(o) if !o.auto => o.player,
                         _ if in_dead_character(d, this) => Ref::none(),
                         _ => character_owner(d, this)
                             .or_else(|| auto_owner(&w, d, root))
                             .unwrap_or_else(Ref::none),
                     };
-                    (owner, d.id, root)
+                    (owner, d.id, root, w.authority.server)
                 };
                 if name == "GetNetworkOwner" {
                     inst_value(lua, owner).and_then(one)
                 } else {
-                    let auto = OWNERS.with(|o| o.borrow().get(&(doc_id, root)).is_none_or(|o| o.auto));
+                    let auto = server_authority
+                        || OWNERS.with(|o| o.borrow().get(&(doc_id, root)).is_none_or(|o| o.auto));
                     one(Value::Boolean(auto))
                 }
             })()

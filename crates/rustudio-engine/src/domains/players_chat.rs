@@ -292,6 +292,43 @@ fn color(lua: &Lua, r: f32, g: f32, b: f32) -> mlua::Result<Value> {
     variant_to_lua(lua, &Variant::Color3(rbx_dom_weak::types::Color3::new(r, g, b)), None)
 }
 
+/// `Player:GetCameraState()` under Server Authority: `{ CFrame,
+/// FieldOfView, ViewportSize }`. The server answers the camera the player's
+/// client last sent (input_stream.rs), identity / 70 / (1, 1) before the
+/// first one (measured, Studio 0.749); a client answers its
+/// own camera, for its LocalPlayer only (another player: estimate, not
+/// measured in a solo Play).
+fn camera_state(lua: &Lua, this: Ref) -> mlua::Result<MultiValue> {
+    let (side, server) = {
+        let w = world(lua)?;
+        (w.side, w.authority.server)
+    };
+    if !server {
+        return Err(rt_err("GetCameraState requires Server Authority to be enabled"));
+    }
+    let state = if side == Side::Server {
+        world(lua)?.camera_states.get(&this).copied().unwrap_or_default()
+    } else {
+        let local = {
+            let w = world(lua)?;
+            let d = w.d();
+            d.find_child(d.dom.root_ref(), "Players").and_then(|p| match d.prop(p, "LocalPlayer") {
+                Some(Variant::Ref(r)) => Some(r),
+                _ => None,
+            })
+        };
+        if local != Some(this) {
+            return Err(rt_err("GetCameraState can only be called on the LocalPlayer"));
+        }
+        crate::input_stream::client_camera(lua).unwrap_or_default()
+    };
+    let t = lua.create_table()?;
+    t.set("CFrame", LCFrame(state.cframe))?;
+    t.set("FieldOfView", state.fov as f64)?;
+    t.set("ViewportSize", vec2(lua, state.viewport.to_array())?)?;
+    one(Value::Table(t))
+}
+
 fn vec2(lua: &Lua, v: [f32; 2]) -> mlua::Result<Value> {
     Ok(Value::UserData(lua.create_userdata(LVector2(glam::Vec2::new(v[0], v[1])))?))
 }
@@ -403,7 +440,7 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resu
         }
         "ClearCachedAvatarAppearance" | "PromptAgeCheck" => none(),
         "SetSuperSafeChat" => none(),
-        "GetCameraState" => Err(rt_err("GetCameraState requires Server Authority to be enabled")),
+        "GetCameraState" => camera_state(lua, this),
         "GetData" => Err(rt_err("Player:GetData() is not yet enabled!")),
         // A Play joined without a teleport has no data; after a play-testing
         // teleport: SourcePlaceId, SourceGameId, TeleportData, Members (play_teleport.rs).
