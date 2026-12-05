@@ -21,7 +21,7 @@
 //! Play and never in the middle of a session.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::RwLock;
 use crate::time::Instant;
 
@@ -1414,6 +1414,29 @@ pub fn pointer_lock() -> bool {
 
 pub fn set_pointer_lock(enabled: bool) {
     POINTER_LOCK_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Number of simulated clients in Play (`--clients N` or `RUSTUDIO_CLIENTS`).
+/// 0 = unset (defaults to 1).
+static CLI_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_clients(n: usize) {
+    CLI_CLIENTS.store(n.max(1), Ordering::Relaxed);
+}
+
+pub fn clients() -> usize {
+    let n = CLI_CLIENTS.load(Ordering::Relaxed);
+    if n > 0 {
+        return n;
+    }
+    if let Ok(v) = std::env::var("RUSTUDIO_CLIENTS") {
+        if let Ok(parsed) = v.trim().parse::<usize>() {
+            if parsed >= 1 {
+                return parsed;
+            }
+        }
+    }
+    1
 }
 
 #[cfg(test)]
