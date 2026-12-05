@@ -3405,6 +3405,17 @@ impl ViewportPipelines {
             let mut map = self.plain_spec.lock().unwrap_or_else(|e| e.into_inner());
             match map.get(&mask) {
                 Some(p) => p.clone(),
+                // One GPU thread (OpenGL): made here, once per mask. On a
+                // worker the compile held the one GL context for over a
+                // second on an Intel HD 4000 (the frame waited for it all
+                // the same) and the render thread's wait for it panicked.
+                None if egui_wgpu::prewarm::one_gpu_thread() => {
+                    let _b = rustudio_core::bench::scope("plain_spec_pipeline");
+                    let src = (std::sync::Arc::new(spec_source(&self.plain_src.0, false, false, Some(mask))), self.plain_src.1.clone(), self.plain_src.2.clone());
+                    let pipes = [Some(wgpu::Face::Back), None].map(|cull| opaque_part_pipeline(device, &src, cull));
+                    map.insert(mask, Some(pipes.clone()));
+                    Some(pipes)
+                }
                 None => {
                     map.insert(mask, None);
                     let (device, src, cache) = (device.clone(), self.plain_src.clone(), self.plain_spec.clone());
@@ -3709,6 +3720,9 @@ impl Renderer {
     /// textures per stage (OpenGL) it builds the reduced binding set
     /// (REDUCED_BINDINGS) and skips the passes that only fed those bindings.
     pub fn with_caps(device: &wgpu::Device, queue: &wgpu::Queue, caps: &crate::gpu_caps::GpuCaps) -> Self {
+        // (a device not made by egui_wgpu::RenderState::create, as in tests
+        // and gpu_check, keeps to one GPU thread on OpenGL all the same)
+        egui_wgpu::prewarm::note_backend(caps.backend);
         let reduced = caps.reduced_bindings();
         let storage_lights = caps.storage_buffers();
         let full_mat = full_mat_params(caps);
@@ -4615,9 +4629,14 @@ impl Renderer {
         // On a backend that already starts at one sample (OpenGL) the prebuilt
         // set is the viewport's own: compiling it on a second thread holds the
         // shared GL context, and wgpu-hal's context lock gives up after 1 s
-        // ("Could not lock adapter context").
+        // ("Could not lock adapter context"); nor does any GPU work leave
+        // that thread there (egui_wgpu::prewarm::one_gpu_thread).
         let start = startup_samples(&r.caps);
-        if !cfg!(target_arch = "wasm32") && start != 1 && std::env::var_os("RUSTUDIO_NO_PIPELINE_PREBUILD").is_none() {
+        if !cfg!(target_arch = "wasm32")
+            && !egui_wgpu::prewarm::one_gpu_thread()
+            && start != 1
+            && std::env::var_os("RUSTUDIO_NO_PIPELINE_PREBUILD").is_none()
+        {
             // The set the first frame draws with, made while the window,
             // the place and the first frame's draw lists are (0.7 s with
             // a primed pipeline cache, seconds without, that frame waited

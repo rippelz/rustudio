@@ -3,8 +3,38 @@
 //! large one (the driver allocating and zeroing its memory) costs the
 //! submitting thread tens of milliseconds. A texture taken from here holds
 //! transparent black (all zero) in every mip level, as a new texture does.
+//!
+//! It also keeps whether the device may be used from more than one thread
+//! at all ([`one_gpu_thread`]): not on OpenGL.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once a device on the OpenGL backend is made (see [`one_gpu_thread`]).
+static ONE_GPU_THREAD: AtomicBool = AtomicBool::new(false);
+
+/// Notes the backend of a device just made; `RenderState::create` calls it,
+/// as does anything else that makes a device rustudio draws with.
+pub fn note_backend(backend: wgpu::Backend) {
+    if backend == wgpu::Backend::Gl {
+        ONE_GPU_THREAD.store(true, Ordering::Release);
+    }
+}
+
+/// True when the GPU must only be used from the thread that draws: the
+/// OpenGL backend. A GL device is one context that wgpu-hal hands from
+/// thread to thread behind a lock (`gles::AdapterContext`), so work on a
+/// second thread runs no sooner, only takes turns with the frame; and on
+/// Windows that lock panics after waiting one second (wgl.rs
+/// `CONTEXT_LOCK_TIMEOUT_SECS`, "Could not lock adapter context. This is
+/// most-likely a deadlock."), which an Intel HD 4000 compiling a pipeline
+/// or uploading a light grid on another thread outlasts. Code that would
+/// make, write, submit or drop GPU objects on a worker does it on the
+/// calling thread instead when this is set (rustudio-render's
+/// `render_thread` describes the threads involved).
+pub fn one_gpu_thread() -> bool {
+    ONE_GPU_THREAD.load(Ordering::Acquire)
+}
 
 /// What a pooled texture is (2D, one layer, one sample).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +72,11 @@ pub fn prewarm_once(device: &wgpu::Device, queue: &wgpu::Queue, key: Key) {
 }
 
 fn prewarm_inner(device: &wgpu::Device, queue: &wgpu::Queue, key: Key, once: bool) {
+    // (on one GPU thread a prewarm thread only waits for the frame's hold
+    // of the context and then makes the texture as the frame would)
+    if one_gpu_thread() {
+        return;
+    }
     {
         let mut p = pool();
         if p.making.contains(&key) || p.ready.iter().any(|(k, _)| *k == key) || (once && p.served.contains(&key)) {
@@ -127,8 +162,21 @@ pub fn drop_except(keep: &[Key]) {
 
 /// Drops `value` (textures, views, bind groups no longer used) on a thread:
 /// freeing a large texture's memory can cost an integrated GPU's driver
-/// tens of milliseconds.
+/// tens of milliseconds. On one GPU thread ([`one_gpu_thread`]) `value` is
+/// dropped here: freeing a GPU object there takes the context, and the drop
+/// thread waiting on a frame that holds it for over a second panics.
+/// Values with no GPU objects in them go to [`drop_data_later`].
 pub fn drop_later<T: Send + 'static>(value: T) {
+    if one_gpu_thread() {
+        drop(value);
+        return;
+    }
+    drop_data_later(value);
+}
+
+/// Drops `value` on the drop thread on every backend: only for values that
+/// hold no GPU objects (a multi-MB voxel grid, a scene's inputs).
+pub fn drop_data_later<T: Send + 'static>(value: T) {
     type Job = Box<dyn Send>;
     static DROPPER: Mutex<Option<std::sync::mpsc::Sender<Job>>> = Mutex::new(None);
     let mut d = DROPPER.lock().unwrap_or_else(|e| e.into_inner());

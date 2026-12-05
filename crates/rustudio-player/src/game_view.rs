@@ -3580,7 +3580,7 @@ impl Game {
                         st.lightgrid_shown = Some(grid.origin);
                         // (the last grid's bytes are let go on the drop thread)
                         if let Some(old) = st.fx.grid.replace(std::sync::Arc::new(grid)) {
-                            egui_wgpu::prewarm::drop_later(old);
+                            egui_wgpu::prewarm::drop_data_later(old);
                         }
                         st.lightgrid_local_dirty = !locals.matches_lights(&st.lightgrid_lights);
                         st.lightgrid_locals = Some(locals);
@@ -3795,7 +3795,7 @@ impl Game {
                 break 'build;
             }
             if let Some(old_inputs) = st.lightgrid_inputs.replace((inputs, terrain.clone())) {
-                egui_wgpu::prewarm::drop_later(old_inputs);
+                egui_wgpu::prewarm::drop_data_later(old_inputs);
             }
             let local_lights = lights.to_vec();
             // The last build's state, occupancy and local lights go to the
@@ -3807,7 +3807,7 @@ impl Game {
             let kept = match (st.lightgrid_state.take(), st.lightgrid_occ.take(), st.lightgrid_locals.take()) {
                 (Some(s), Some(o), Some(l)) if st.lightgrid_shown == Some(origin) => Some((s, o, l)),
                 old => {
-                    egui_wgpu::prewarm::drop_later(old);
+                    egui_wgpu::prewarm::drop_data_later(old);
                     None
                 }
             };
@@ -3819,8 +3819,10 @@ impl Game {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             let mut prims = prims;
-            // (the GPU-ready bytes are written on the job's thread too)
-            let device = self.render_state.as_ref().map(|rs| rs.device.clone());
+            // (the GPU-ready bytes are written on the job's thread too: into a
+            // staging buffer, or packed for this thread's queue where only it
+            // may use the device, egui_wgpu::prewarm::one_gpu_thread)
+            let device = self.render_state.as_ref().map(|rs| (!egui_wgpu::prewarm::one_gpu_thread()).then(|| rs.device.clone()));
             let _ = rustudio_core::task::spawn_named("lightgrid-build", move || {
                 // (no new GPU work once the process exits; render_thread::quiesce)
                 let Some(_gpu) = rustudio_render::render_thread::gpu_work() else { return };
@@ -3855,7 +3857,7 @@ impl Game {
                     }
                 }
                 let mut build = rustudio_render::lightgrid::build_grid(origin, &prims, terrain, shadows, sun, &local_lights, kept);
-                let upload = device.map(|d| rustudio_render::lightgrid_gpu::GridUpload::of_build(&d, &mut build));
+                let upload = device.map(|d| rustudio_render::lightgrid_gpu::GridUpload::of_build(d.as_ref(), &mut build));
                 let _ = tx.send((build, upload, t0.elapsed().as_secs_f64() * 1e3, learnt, pending));
             });
             st.lightgrid_job = Some(rx);
@@ -3884,7 +3886,7 @@ impl Game {
                     match locals.update(&occ, &st.lightgrid_lights, mech::LIGHTGRID_LOCAL_PATCH_MAX) {
                         Ok(patches) => {
                             if let (Some(renderer), Some(rs)) = (self.renderer.as_mut(), self.render_state.as_ref()) {
-                                renderer.upload_lightgrid(rustudio_render::lightgrid_gpu::GridUpload::of_patches(&rs.device, &patches));
+                                renderer.upload_lightgrid(rustudio_render::lightgrid_gpu::GridUpload::of_patches(Some(&rs.device), &patches));
                             }
                             st.lightgrid_local_dirty = false;
                         }
@@ -3893,14 +3895,14 @@ impl Game {
                             // lights' fields), handed back with its patches.
                             let lights = st.lightgrid_lights.clone();
                             let mut locals = st.lightgrid_locals.take().expect("locals");
-                            let device = self.render_state.as_ref().map(|rs| rs.device.clone());
+                            let device = self.render_state.as_ref().map(|rs| (!egui_wgpu::prewarm::one_gpu_thread()).then(|| rs.device.clone()));
                             let (tx, rx) = std::sync::mpsc::channel();
                             let _ = rustudio_core::task::spawn_named("lightgrid-build", move || {
                                 let Some(_gpu) = rustudio_render::render_thread::gpu_work() else { return };
                                 let device = device;
                                 let t0 = rustudio_core::time::Instant::now();
                                 let patches = locals.update(&occ, &lights, usize::MAX).unwrap_or_default();
-                                let upload = device.map(|d| rustudio_render::lightgrid_gpu::GridUpload::of_patches(&d, &patches));
+                                let upload = device.map(|d| rustudio_render::lightgrid_gpu::GridUpload::of_patches(d.as_ref(), &patches));
                                 let _ = tx.send((locals, upload, t0.elapsed().as_secs_f64() * 1e3));
                             });
                             st.lightgrid_local_job = Some(rx);

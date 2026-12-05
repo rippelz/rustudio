@@ -2247,11 +2247,13 @@ impl WorldGuiPass {
             }
             // (a static image's mip copy is made on another thread the first
             // time it is drawn; until it is, it draws as an image still
-            // loading does: not at all. Fixed-step runs make it here.)
+            // loading does: not at all. Fixed-step runs make it here, as does
+            // one GPU thread, OpenGL: egui_wgpu::prewarm::one_gpu_thread.)
             if mipped
                 && revision == TextureRevision::Static
                 && !this.mips.contains_key(&tex)
                 && !rustudio_core::sim_clock::on()
+                && !egui_wgpu::prewarm::one_gpu_thread()
                 && !crate::gpu_health::oom_seen()
                 && this.mips_vram_bytes().saturating_add(mip_tex_bytes(&tex))
                     <= crate::gpu_caps::world_gui_mips_budget()

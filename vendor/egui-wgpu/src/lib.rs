@@ -304,6 +304,8 @@ impl RenderState {
         };
 
         log_adapter_info(&adapter.get_info());
+        // rustudio: before anything uses the device off this thread.
+        prewarm::note_backend(adapter.get_info().backend);
 
         let surface_formats = {
             profiling::scope!("get_capabilities");

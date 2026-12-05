@@ -17,4 +17,8 @@ fn renderer_builds_on_opengl() {
         return;
     };
     rustudio_render::render::gpu_check::build_and_draw(&instance, &adapter, None);
+    // One GL context: nothing uses the device off the drawing thread now
+    // (prewarm::one_gpu_thread; on Windows a second thread waiting a second
+    // for the context panicked, "Could not lock adapter context").
+    assert!(egui_wgpu::prewarm::one_gpu_thread());
 }

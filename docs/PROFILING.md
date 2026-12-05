@@ -89,7 +89,10 @@ chain (`finish_frame`, after the world GUIs and effects) in one submit.
 egui's paint and the next frame's first upload join it first, so no frame
 of latency is added. Bench sections: `render_thread_perform` (the thread's
 time, a call a job) and `render_thread_wait` (the main thread waiting for
-it, category Wait). `RUSTUDIO_RENDER_THREAD=0` performs on the main thread.
+it, category Wait). `RUSTUDIO_RENDER_THREAD=0` performs on the main thread,
+as an OpenGL device always does (one GL context: no GPU work leaves the
+main thread there, `egui_wgpu::prewarm::one_gpu_thread`);
+`RUSTUDIO_RENDER_THREAD=1` keeps the thread on OpenGL too, for comparison.
 
 ## Categories
 

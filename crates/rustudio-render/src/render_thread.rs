@@ -14,7 +14,13 @@
 //! first). Between the hand-over and the join the main thread records the
 //! rest of the frame and builds egui's.
 //!
-//! RUSTUDIO_RENDER_THREAD=0 performs on the calling thread.
+//! RUSTUDIO_RENDER_THREAD=0 performs on the calling thread, and so does an
+//! OpenGL device (`egui_wgpu::prewarm::one_gpu_thread`): `finish` there only
+//! records, and `submit` replays the frame into the one GL context the main
+//! thread also needs for its uploads and pipelines, so the two threads took
+//! turns at wgpu-hal's context lock, which on Windows panics after a second
+//! ("Could not lock adapter context", Intel HD 4000 on opening a place).
+//! RUSTUDIO_RENDER_THREAD=1 keeps the thread there anyway.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -39,7 +45,11 @@ struct Thread {
 }
 
 static THREAD: LazyLock<Option<Thread>> = LazyLock::new(|| {
-    if cfg!(target_arch = "wasm32") || std::env::var("RUSTUDIO_RENDER_THREAD").is_ok_and(|v| v == "0") {
+    let wanted = std::env::var("RUSTUDIO_RENDER_THREAD").ok();
+    if cfg!(target_arch = "wasm32")
+        || wanted.as_deref() == Some("0")
+        || (egui_wgpu::prewarm::one_gpu_thread() && wanted.as_deref() != Some("1"))
+    {
         return None;
     }
     // (the window's painter joins this thread before egui's paint)
@@ -77,6 +87,9 @@ static SENT: AtomicU64 = AtomicU64::new(0);
 /// (here, now, without one).
 pub fn run(job: impl FnOnce() + Send + 'static) {
     let Some(t) = THREAD.as_ref() else {
+        // (the perform half's time where it runs here: bench section
+        // `render_inline_perform`, as `render_thread_perform` with the thread)
+        let _p = rustudio_core::bench::scope("render_inline_perform");
         job();
         return;
     };
@@ -219,6 +232,8 @@ pub fn wait() {
 /// rest before the process exits, as `wait` does for the render thread: an
 /// exit tearing the driver down under a worker's `create_buffer` crashed the
 /// process (SIGSEGV in libnvidia-glcore under `GridUpload::of_build`).
+/// On one GPU thread (`egui_wgpu::prewarm::one_gpu_thread`, OpenGL) none of
+/// them touches the device: each does its GPU part on the calling thread.
 static WORKERS: Workers = Workers::new();
 
 struct Workers {
